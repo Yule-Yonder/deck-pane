@@ -4,7 +4,6 @@ import type {
   LoadedTheme,
   ThemeAmbientSpec,
   ThemeChromeKind,
-  ThemeChromeSpec,
   ThemeChromeVisibility,
   ThemeItemSurface,
   ThemeLayoutPresetSpec,

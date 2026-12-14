@@ -31,15 +31,15 @@ afterEach(() => {
 function makeCard(overrides: Partial<CardInstance> = {}): CardInstance {
   return {
     id: "card-1",
-    kind: "todo",
+    kind: "plugin",
+    pluginTypeId: "todo-list",
     title: "今日待办",
     pinnedInDrawer: false,
     hidden: false,
     collapsed: false,
     drawerOrder: 0,
-    desktopLayout: { xPct: 0.1, yPct: 0.1, width: 320, height: 240, z: 1 },
+    desktopLayout: { xPct: 0.1, yPct: 0.1, width: 320, height: 240 },
     items: [],
-    todos: [],
     ...overrides,
   };
 }
@@ -59,7 +59,7 @@ describe("Stage 3 卡片原语与无框语义挂钩", () => {
       </CardShell>,
     );
     const section = container.querySelector("section") as HTMLElement;
-    expect(section.dataset.tdCard).toBe("todo");
+    expect(section.dataset.tdCard).toBe("todo-list");
     expect(section.dataset.tdLocked).toBe("true");
     expect(section.dataset.collapsed).toBe("true");
     expect(section.style.boxShadow).toBe("var(--td-card-shadow)");
@@ -74,13 +74,17 @@ describe("Stage 3 卡片原语与无框语义挂钩", () => {
       <EntryRow
         item={{
           id: "entry-1",
-          kind: "app",
+          type: "tool",
           title: "VS Code",
           subtitle: "C:/Apps/Code.exe",
           targetPath: "C:/Apps/Code.exe",
+          createdAt: "2026-12-14T00:00:00.000Z",
+          updatedAt: "2026-12-14T00:00:00.000Z",
         }}
-        view="flow"
-        actions={<button type="button">x</button>}
+        tileView="flow"
+        onLaunch={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onCopyVault={vi.fn()}
       />,
     );
     const row = container.querySelector('[data-selectable-tile="true"]');
@@ -112,7 +116,6 @@ describe("Stage 3 卡片原语与无框语义挂钩", () => {
 
     const card = makeCard({
       kind: "plugin",
-      pluginId: "builtin.organizer",
       pluginTypeId: "desktop-organizer",
       title: "工作",
     });

@@ -968,7 +968,7 @@ export function useCardWorkspace({
       const vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
       const arranged =
-        options?.preset === "minimal-symmetric"
+        options?.preset?.kind === "minimal-symmetric"
           ? arrangeMinimalSymmetricLayout(prev, vp, options?.safeInsets)
           : arrangeCompactPagedLayout(prev, vp, options?.safeInsets);
       if (!arranged) {

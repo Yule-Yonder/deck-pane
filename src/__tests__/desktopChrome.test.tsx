@@ -19,7 +19,8 @@ function makeCard(
 ): CardInstance {
   return {
     id,
-    kind: "todo",
+    kind: "plugin",
+    pluginTypeId: "todo-list",
     title: id,
     pinnedInDrawer: false,
     hidden: false,
@@ -51,8 +52,8 @@ describe("BottomCapsuleDock 底部胶囊控制岛", () => {
     pageNames: { "0": "极简桌面", "1": "磨砂玻璃" },
     pageCardCounts: [3, 2],
     pageThumbs: [
-      { rects: [{ x: 8, y: 10, width: 30, height: 40 }], empty: false },
-      { rects: [{ x: 20, y: 15, width: 35, height: 30 }], empty: false },
+      { page: 0, rects: [{ x: 8, y: 10, width: 30, height: 40 }], empty: false },
+      { page: 1, rects: [{ x: 20, y: 15, width: 35, height: 30 }], empty: false },
     ],
     canRemoveCurrentPage: false,
     allCardsHidden: false,
@@ -111,9 +112,7 @@ describe("OrbPluginSkin 象限防出界与扩展动作支持", () => {
     const onAction = vi.fn();
     const skin: OrbSkinAssets = {
       id: "test.halo",
-      pluginId: "builtin.orb",
       name: "Halo",
-      description: "",
       html: `
         <button data-orb="drag" type="button">orb</button>
         <div data-orb="panel">
@@ -134,7 +133,14 @@ describe("OrbPluginSkin 象限防出界与扩展动作支持", () => {
         xPct={0.92}
         yPct={0.86}
         data={{
-          pages: [{ index: 0, name: "P1", cardCount: 1, thumb: { rects: [], empty: true } }],
+          pages: [
+            {
+              index: 0,
+              name: "P1",
+              cardCount: 1,
+              thumb: { page: 0, rects: [], empty: true },
+            },
+          ],
           currentPage: 0,
           explicitPages: 1,
           allCardsHidden: false,
@@ -179,7 +185,6 @@ describe("安全区避让与 minimal-symmetric 对称留白编排", () => {
     const cards: CardInstance[] = [
       makeCard("org", {
         kind: "plugin",
-        pluginId: "builtin.organizer",
         pluginTypeId: "desktop-organizer",
         desktopLayout: { xPct: 0.02, yPct: 0.1, width: 380, height: 500 },
       }),
