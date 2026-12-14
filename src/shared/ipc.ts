@@ -12,12 +12,44 @@ import type { PluginManifest } from "./types";
 import type { OrbSkinAssets } from "./orbSkin";
 import type { Recurrence } from "./reminderTypes";
 
-/** 已加载的主题插件资产 */
+export type ThemeSurfaceMode = "card" | "minimal" | "frameless";
+export type ThemeItemSurface = "pill" | "bare";
+export type ThemeTileStyle = "badge" | "icon-only";
+export type ThemeChromeVisibility = "always" | "hover";
+export type ThemeChromeKind = "orb" | "bottom-dock";
+
+export interface ThemeSurfaceSpec {
+  mode?: ThemeSurfaceMode;
+  itemSurface?: ThemeItemSurface;
+  tileStyle?: ThemeTileStyle;
+  chromeVisibility?: ThemeChromeVisibility;
+}
+
+export interface ThemeChromeSpec {
+  kind?: ThemeChromeKind;
+  orbId?: string;
+}
+
+export interface ThemeAmbientSpec {
+  clock?: boolean;
+  clockStyle?: "thin" | "regular";
+  scrim?: boolean;
+}
+
+export interface ThemeLayoutPresetSpec {
+  kind: "compact-bento" | "minimal-symmetric" | string;
+}
+
+/** 已加载的主题插件资产（兼容 v1 配色包与 v2 Theme Pack 套件） */
 export interface LoadedTheme {
   id: string;
   name: string;
   tokens: Record<string, string>;
   css: string;
+  surface?: ThemeSurfaceSpec;
+  chrome?: ThemeChromeSpec;
+  ambient?: ThemeAmbientSpec;
+  layoutPreset?: ThemeLayoutPresetSpec;
 }
 
 /** 后端扫描并校验通过的已加载插件 */

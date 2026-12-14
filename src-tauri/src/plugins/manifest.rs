@@ -39,13 +39,65 @@ pub struct PluginContributes {
     pub orb: Option<OrbContribution>,
 }
 
-/// 主题插件贡献项
+/// 主题表面渲染规格（默认磨砂盒 card / 极简描边 minimal / 无框浮空 frameless）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeSurfaceSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome_visibility: Option<String>,
+}
+
+/// 主题配套桌面控制岛规格（悬浮球 orb / 底部居中胶囊 Dock）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeChromeSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orb_id: Option<String>,
+}
+
+/// 主题配套桌面环境微件开关（居中数字时钟与边缘对比衬底）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeAmbientSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrim: Option<bool>,
+}
+
+/// 主题推荐的桌面布局预设（用户切换主题时可选一键应用，旧布局自动留快照）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeLayoutPresetSpec {
+    pub kind: String,
+}
+
+/// 主题插件贡献项（兼容 v1 tokens + css，并支持 v2 Theme Pack 形态扩展）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ThemeContribution {
     pub id: String,
     pub name: String,
     pub tokens: String,
     pub css: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<ThemeSurfaceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<ThemeChromeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient: Option<ThemeAmbientSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_preset: Option<ThemeLayoutPresetSpec>,
 }
 
 /// 卡片类型插件贡献项
@@ -425,5 +477,71 @@ mod tests {
             parsed.contributes.orb.as_ref().map(|orb| orb.id.as_str()),
             Some("demo.deck-orb")
         );
+    }
+
+    #[test]
+    fn parses_theme_pack_v2_and_preserves_v1_compat() {
+        let manifest_v2 = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.frameless",
+            "name": "极简主题",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "themes": [
+                    {
+                        "id": "minimal-frameless",
+                        "name": "极简无框",
+                        "tokens": "themes/minimal.json",
+                        "css": "themes/minimal.css",
+                        "surface": {
+                            "mode": "frameless",
+                            "itemSurface": "bare",
+                            "tileStyle": "icon-only",
+                            "chromeVisibility": "hover"
+                        },
+                        "chrome": {
+                            "kind": "bottom-dock",
+                            "orbId": "builtin.orb-halo"
+                        },
+                        "ambient": {
+                            "clock": true,
+                            "clockStyle": "thin",
+                            "scrim": true
+                        },
+                        "layoutPreset": {
+                            "kind": "minimal-symmetric"
+                        }
+                    },
+                    {
+                        "id": "legacy-v1",
+                        "name": "旧版主题",
+                        "tokens": "themes/legacy.json",
+                        "css": "themes/empty.css"
+                    }
+                ]
+            }
+        }"#;
+        let parsed =
+            parse_and_validate_manifest(manifest_v2).expect("Theme Pack v2 与 v1 混合清单应通过");
+        assert_eq!(parsed.contributes.themes.len(), 2);
+        let v2 = &parsed.contributes.themes[0];
+        assert_eq!(
+            v2.surface.as_ref().and_then(|s| s.mode.as_deref()),
+            Some("frameless")
+        );
+        assert_eq!(
+            v2.chrome.as_ref().and_then(|c| c.orb_id.as_deref()),
+            Some("builtin.orb-halo")
+        );
+        assert_eq!(v2.ambient.as_ref().and_then(|a| a.clock), Some(true));
+        assert_eq!(
+            v2.layout_preset.as_ref().map(|p| p.kind.as_str()),
+            Some("minimal-symmetric")
+        );
+
+        let v1 = &parsed.contributes.themes[1];
+        assert!(v1.surface.is_none());
+        assert!(v1.chrome.is_none());
     }
 }

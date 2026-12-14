@@ -11,6 +11,8 @@ export const ORB_ACTION_IDS = [
   "cycle-theme",
   "align-desktop",
   "toggle-hide-all",
+  "toggle-collapse-all",
+  "toggle-ambient",
   "open-settings",
 ] as const;
 
@@ -20,6 +22,8 @@ export type OrbActionId = (typeof ORB_ACTION_IDS)[number];
 export const ORB_BINDINGS = [
   "drag",
   "panel",
+  "dock-bar",
+  "collapse",
   "actions",
   "pager",
   "dots",

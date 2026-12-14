@@ -142,6 +142,28 @@ fn default_orb_style() -> String {
     "stack".to_string()
 }
 
+fn default_auto_mode() -> String {
+    "auto".to_string()
+}
+
+/// 归一桌面控制岛覆写值：仅允许 auto / orb / bottom-dock
+pub fn normalize_desktop_chrome_mode(raw: &str) -> String {
+    match raw.trim() {
+        "orb" => "orb".to_string(),
+        "bottom-dock" => "bottom-dock".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+/// 归一环境时钟开关覆写值：仅允许 auto / on / off
+pub fn normalize_ambient_clock_mode(raw: &str) -> String {
+    match raw.trim() {
+        "on" => "on".to_string(),
+        "off" => "off".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
 /// 全局字号缩放的合法区间与步进（与前端 clampFontScale 完全一致）
 pub const FONT_SCALE_MIN: f64 = 0.85;
 pub const FONT_SCALE_MAX: f64 = 1.30;
@@ -238,6 +260,12 @@ pub struct DockSettingsData {
     /// 全局字号缩放（0.85 ~ 1.30，步进 0.05）
     #[serde(default = "default_font_scale")]
     pub font_scale: f64,
+    /// 桌面控制岛偏好：auto（跟随主题）/ orb（悬浮球）/ bottom-dock（底部胶囊）
+    #[serde(default = "default_auto_mode")]
+    pub desktop_chrome_mode: String,
+    /// 桌面环境时钟微件开关：auto（跟随主题）/ on / off
+    #[serde(default = "default_auto_mode")]
+    pub ambient_clock: String,
 }
 
 impl Default for DockSettingsData {
@@ -271,18 +299,22 @@ impl Default for DockSettingsData {
             ignored_plugin_versions: Default::default(),
             font_family: String::new(),
             font_scale: default_font_scale(),
+            desktop_chrome_mode: default_auto_mode(),
+            ambient_clock: default_auto_mode(),
         }
     }
 }
 
 impl DockSettingsData {
-    /// 归一字体相关字段：字号钳位 + 字体名清洗
+    /// 归一字体与桌面外观相关字段：字号钳位、字体名清洗与模式枚举校验
     ///
     /// 读盘与 save_settings 入参两处共用，保证手改配置文件或旧客户端传上来的
-    /// 非法值（越界缩放、带分号/花括号的注入串）不会落进 settings.json。
+    /// 非法值不会落进 settings.json。
     pub fn normalize_font_settings(&mut self) {
         self.font_scale = clamp_font_scale(self.font_scale);
         self.font_family = sanitize_font_family(&self.font_family);
+        self.desktop_chrome_mode = normalize_desktop_chrome_mode(&self.desktop_chrome_mode);
+        self.ambient_clock = normalize_ambient_clock_mode(&self.ambient_clock);
     }
 }
 
@@ -4584,6 +4616,15 @@ mod tests {
         // 新字段走默认值
         assert!(settings.ignored_plugin_versions.is_empty());
         assert!(settings.custom_data_dir.is_none());
+        assert_eq!(settings.desktop_chrome_mode, "auto");
+        assert_eq!(settings.ambient_clock, "auto");
+
+        let mut invalid = settings.clone();
+        invalid.desktop_chrome_mode = "invalid-chrome".to_string();
+        invalid.ambient_clock = "invalid-clock".to_string();
+        invalid.normalize_font_settings();
+        assert_eq!(invalid.desktop_chrome_mode, "auto");
+        assert_eq!(invalid.ambient_clock, "auto");
     }
 
     #[test]

@@ -109,6 +109,9 @@ export interface OrganizerTileSize {
 /** 桌面悬浮控制球样式：内置兜底 builtin.orb-stack，其余为已装插件提供的皮肤 id */
 export type OrbStyle = string;
 
+export type DesktopChromeMode = "auto" | "orb" | "bottom-dock";
+export type AmbientClockMode = "auto" | "on" | "off";
+
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
@@ -128,6 +131,10 @@ export interface DockSettings {
   orbPosition: OrbPosition;
   /** 桌面悬浮球交互与视觉样式（默认 stack） */
   orbStyle?: OrbStyle;
+  /** 桌面控制岛呈现方式：跟随主题 / 悬浮球 / 底部胶囊 Dock */
+  desktopChromeMode?: DesktopChromeMode;
+  /** 桌面环境时钟开关：跟随主题 / 开启 / 关闭 */
+  ambientClock?: AmbientClockMode;
   hotkeys: HotkeyConfig;
   enabledPlugins: string[];
   /** 已忽略的插件更新：插件 id → 被忽略的版本号 */

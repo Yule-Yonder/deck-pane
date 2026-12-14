@@ -1,6 +1,10 @@
 // 插件目录扫描、主题资源加载与 CSS 安全净化
 use super::manifest::parse_and_validate_manifest;
 use super::manifest::PluginManifest;
+use super::manifest::ThemeAmbientSpec;
+use super::manifest::ThemeChromeSpec;
+use super::manifest::ThemeLayoutPresetSpec;
+use super::manifest::ThemeSurfaceSpec;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -9,7 +13,7 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// 已加载的主题数据（供前端应用 CSS 变量与样式覆盖）
+/// 已加载的主题数据（供前端应用 CSS 变量、表面模式与控制岛配置）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedTheme {
@@ -17,6 +21,14 @@ pub struct LoadedTheme {
     pub name: String,
     pub tokens: HashMap<String, String>,
     pub css: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<ThemeSurfaceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<ThemeChromeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient: Option<ThemeAmbientSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_preset: Option<ThemeLayoutPresetSpec>,
 }
 
 /// 已加载的悬浮球外观（HTML 模板 + 清洗后的皮肤 CSS + 主题令牌）
@@ -200,6 +212,59 @@ pub fn sanitize_theme_css(css_text: &str) -> String {
     }
 
     out
+}
+
+/// 剥离指定 CSS 属性声明（守住桌面透明层禁用 backdrop-filter 的 GPU 红线）
+fn strip_css_property(css_text: &str, prop_name: &str) -> String {
+    let mut out = String::with_capacity(css_text.len());
+    let lower = css_text.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let prop_len = prop_name.len();
+    let mut i: usize = 0;
+
+    while i < css_text.len() {
+        if lower[i..].starts_with(prop_name) {
+            let prev_ok = i == 0
+                || lower_bytes[i - 1].is_ascii_whitespace()
+                || matches!(lower_bytes[i - 1], b'{' | b';' | b'*' | b'/');
+            if prev_ok {
+                let mut k = i + prop_len;
+                while k < lower_bytes.len() && lower_bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if lower_bytes.get(k) == Some(&b':') {
+                    // 跳到当前声明结束分号或块闭合右花括号前
+                    k += 1;
+                    while k < lower_bytes.len() {
+                        if lower_bytes[k] == b';' {
+                            k += 1;
+                            break;
+                        }
+                        if lower_bytes[k] == b'}' {
+                            break;
+                        }
+                        k += 1;
+                    }
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        if let Some(ch) = css_text[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// 桌面主题包的专用 CSS 净化器：在安全清洗之上剥离 backdrop-filter，防止全屏合成显存飙升
+pub fn sanitize_desktop_theme_css(css_text: &str) -> String {
+    let safe = sanitize_theme_css(css_text);
+    let no_std = strip_css_property(&safe, "backdrop-filter");
+    strip_css_property(&no_std, "-webkit-backdrop-filter")
 }
 
 /// 从 `at` 起找到标签 `>` 之后的下一字节（跳过引号内的 `>`）
@@ -559,7 +624,11 @@ fn load_plugin_themes(plugin_dir: &Path, manifest: &PluginManifest) -> Vec<Loade
             id: contrib.id.clone(),
             name: contrib.name.clone(),
             tokens,
-            css: sanitize_theme_css(&css_raw),
+            css: sanitize_desktop_theme_css(&css_raw),
+            surface: contrib.surface.clone(),
+            chrome: contrib.chrome.clone(),
+            ambient: contrib.ambient.clone(),
+            layout_preset: contrib.layout_preset.clone(),
         });
     }
     themes
@@ -1203,6 +1272,70 @@ mod tests {
         let loaded = scan_plugins(&root);
         assert_eq!(loaded.len(), 2, "超限只影响 orb 资源，不应丢插件");
         assert!(loaded.iter().all(|plugin| plugin.orb.is_none()));
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn desktop_theme_css_strips_backdrop_filter_and_preserves_other_rules() {
+        let raw = ".card { color: #fff; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(12px); background: rgba(15,23,42,0.5) }";
+        let sanitized = sanitize_desktop_theme_css(raw);
+        assert!(
+            !sanitized.contains("backdrop-filter"),
+            "桌面主题 CSS 必须剥离 backdrop-filter: {sanitized}"
+        );
+        assert!(sanitized.contains("color: #fff;"));
+        assert!(sanitized.contains("background: rgba(15,23,42,0.5)"));
+    }
+
+    #[test]
+    fn loads_theme_pack_v2_fields_from_plugin_manifest() {
+        let root = create_temp_dir("theme_v2");
+        let dir = root.join("demo.frameless");
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            r#"{
+                "apiVersion": "1.0",
+                "id": "demo.frameless",
+                "name": "极简主题",
+                "version": "1.0.0",
+                "permissions": [],
+                "contributes": {
+                    "themes": [{
+                        "id": "demo.minimal",
+                        "name": "极简",
+                        "tokens": "themes/t.json",
+                        "css": "themes/t.css",
+                        "surface": { "mode": "frameless", "itemSurface": "bare" },
+                        "chrome": { "kind": "bottom-dock", "orbId": "builtin.orb-halo" },
+                        "ambient": { "clock": true, "clockStyle": "thin" },
+                        "layoutPreset": { "kind": "minimal-symmetric" }
+                    }]
+                }
+            }"#,
+        )
+        .unwrap();
+        fs::write(dir.join("themes/t.json"), r##"{"--td-accent":"#e0f7fa"}"##).unwrap();
+        fs::write(
+            dir.join("themes/t.css"),
+            ".x { backdrop-filter: blur(10px); border: none; }",
+        )
+        .unwrap();
+
+        let loaded = scan_plugins(&root);
+        assert_eq!(loaded.len(), 1);
+        let theme = &loaded[0].themes[0];
+        assert_eq!(
+            theme.surface.as_ref().and_then(|s| s.mode.as_deref()),
+            Some("frameless")
+        );
+        assert_eq!(
+            theme.chrome.as_ref().and_then(|c| c.kind.as_deref()),
+            Some("bottom-dock")
+        );
+        assert!(!theme.css.contains("backdrop-filter"));
+        assert!(theme.css.contains("border: none;"));
 
         fs::remove_dir_all(&root).ok();
     }
