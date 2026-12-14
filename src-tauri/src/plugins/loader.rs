@@ -835,15 +835,34 @@ mod tests {
             .iter()
             .find(|p| p.manifest.id == "builtin.themes")
             .expect("应加载 builtin.themes 官方主题插件");
-        assert_eq!(builtin.themes.len(), 3);
+        assert_eq!(builtin.themes.len(), 4);
         let ids: Vec<&str> = builtin.themes.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["light-frosted", "adaptive-clear", "soft-mica"]);
+        assert_eq!(
+            ids,
+            vec![
+                "light-frosted",
+                "adaptive-clear",
+                "soft-mica",
+                "minimal-frameless"
+            ]
+        );
         assert_eq!(
             builtin.themes[2]
                 .tokens
                 .get("--td-accent")
                 .map(String::as_str),
             Some("#38bdf8")
+        );
+        assert_eq!(
+            builtin.themes[3]
+                .surface
+                .as_ref()
+                .and_then(|s| s.mode.as_deref()),
+            Some("frameless")
+        );
+        assert_eq!(
+            builtin.orb.as_ref().map(|o| o.id.as_str()),
+            Some("builtin.orb-halo")
         );
     }
 

@@ -1,0 +1,16 @@
+/* 极简无框雪镜：仅作用于桌面画布卡片，抽屉/设置保持高对比暗色半透表面；严禁大面积 backdrop-filter */
+[data-window="desktop"] [data-td-card] [data-td-chrome="title"] {
+  letter-spacing: 0.02em;
+}
+
+[data-window="desktop"] .td-metro-icon-plate,
+[data-window="desktop"] .td-metro-icon-glyph {
+  border-radius: 14px;
+  box-shadow: 0 6px 14px rgb(15 23 42 / 0.28);
+}
+
+[data-window="desktop"] [data-td-card]:hover .td-metro-icon-plate,
+[data-window="desktop"] .td-metro-tile:hover .td-metro-icon-plate {
+  transform: translateY(-1px) scale(1.04);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}

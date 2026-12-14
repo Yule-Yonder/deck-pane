@@ -1,0 +1,186 @@
+.halo-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: translate(-50%, -50%);
+}
+
+.halo-ball {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--halo-ring-border, rgba(224, 247, 250, 0.68));
+  background: var(--halo-ball-bg, rgba(15, 23, 42, 0.82));
+  color: var(--halo-text, #ffffff);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  box-shadow:
+    0 0 16px rgba(224, 247, 250, 0.42),
+    0 8px 22px rgba(15, 23, 42, 0.42);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.halo-ball:hover {
+  transform: scale(1.06);
+  box-shadow:
+    0 0 20px rgba(224, 247, 250, 0.62),
+    0 10px 26px rgba(15, 23, 42, 0.48);
+}
+
+.halo-ball:active {
+  cursor: grabbing;
+}
+
+.halo-ball-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 9999px;
+  border: 1px solid rgba(224, 247, 250, 0.25);
+  pointer-events: none;
+}
+
+.halo-ball-badge {
+  position: relative;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.halo-panel {
+  position: absolute;
+  width: 268px;
+  border-radius: 18px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--halo-panel-bg, rgba(15, 23, 42, 0.9));
+  color: var(--halo-text, #ffffff);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+[data-orb-quadrant-x="right"] .halo-panel {
+  right: 56px;
+}
+[data-orb-quadrant-x="left"] .halo-panel {
+  left: 56px;
+}
+[data-orb-quadrant-y="bottom"] .halo-panel {
+  bottom: 0;
+}
+[data-orb-quadrant-y="top"] .halo-panel {
+  top: 0;
+}
+
+.halo-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--halo-muted, rgba(226, 232, 240, 0.72));
+}
+
+.halo-pager-mini {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.halo-pager-mini button {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  cursor: pointer;
+}
+
+.halo-pager-mini button:hover {
+  background: rgba(224, 247, 250, 0.22);
+}
+
+.halo-stage {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.halo-page-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.halo-page-card[data-orb-state="current"] {
+  border-color: var(--halo-accent, #e0f7fa);
+  background: rgba(224, 247, 250, 0.14);
+}
+
+.halo-thumb {
+  height: 36px;
+  width: 100%;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.halo-page-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10px;
+}
+
+.halo-page-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.halo-page-count {
+  color: var(--halo-muted, rgba(226, 232, 240, 0.72));
+  flex-shrink: 0;
+}
+
+.halo-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.halo-actions button {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--halo-text, #ffffff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.halo-actions button:hover {
+  background: rgba(224, 247, 250, 0.22);
+  color: var(--halo-accent, #e0f7fa);
+}

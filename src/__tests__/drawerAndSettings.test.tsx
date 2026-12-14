@@ -1255,4 +1255,26 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     const badge = await screen.findByTestId("nav-layout-badge");
     expect(badge).toHaveTextContent("1");
   });
+
+  it("支持在主题与外观中独立覆写控制岛形态与居中时钟开关", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+
+    expect(await screen.findByTestId("desktop-chrome-mode-group")).toBeInTheDocument();
+    expect(screen.getByTestId("ambient-clock-mode-group")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("chrome-mode-bottom-dock"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ desktopChromeMode: "bottom-dock" }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("ambient-clock-on"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ambientClock: "on" }),
+      );
+    });
+  });
 });

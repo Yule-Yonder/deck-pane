@@ -1619,6 +1619,28 @@ export function DesktopApp() {
     }
   }, [desktopSafeInsets, goToPage, handleApplyRecommendedLayout, themeAppearance.layoutPreset]);
 
+  const prevThemeIdForPromptRef = useRef<string | null>(null);
+  const [layoutPresetPromptTheme, setLayoutPresetPromptTheme] = useState<{
+    themeId: string;
+    themeName: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const prevThemeId = prevThemeIdForPromptRef.current;
+    prevThemeIdForPromptRef.current = activeTheme.id;
+    if (prevThemeId === null || prevThemeId === activeTheme.id) {
+      return;
+    }
+    if (themeAppearance.layoutPreset?.kind) {
+      setLayoutPresetPromptTheme({
+        themeId: activeTheme.id,
+        themeName: activeTheme.name,
+      });
+    } else {
+      setLayoutPresetPromptTheme(null);
+    }
+  }, [activeTheme.id, activeTheme.name, themeAppearance.layoutPreset?.kind]);
+
   const allCardsCollapsed = useMemo(
     () => visibleCards.length > 0 && visibleCards.every((card) => Boolean(card.collapsed)),
     [visibleCards],
@@ -2009,6 +2031,43 @@ export function DesktopApp() {
 
 
 
+
+      {layoutPresetPromptTheme && !layoutNotice && (
+        <div
+          data-testid="theme-layout-preset-toast"
+          data-hit-region="modal"
+          style={{
+            borderColor: "var(--td-card-border)",
+            color: "var(--td-text-primary)",
+          }}
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[78] flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-2xl border td-modal-surface shadow-xl text-xs max-w-[92vw]"
+        >
+          <span className="font-medium">
+            「{layoutPresetPromptTheme.themeName}」提供极简对称留白排版，是否一键应用？（旧布局将自动备份）
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="theme-preset-apply"
+              onClick={() => {
+                setLayoutPresetPromptTheme(null);
+                handleAlignDesktopCompact();
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-[var(--td-on-accent)] text-[0.6875rem] font-medium hover:brightness-110"
+            >
+              应用推荐排版
+            </button>
+            <button
+              type="button"
+              data-testid="theme-preset-dismiss"
+              onClick={() => setLayoutPresetPromptTheme(null)}
+              className="px-2.5 py-1 rounded-lg border td-border-soft td-surface-hover text-[0.6875rem] font-medium"
+            >
+              保持当前布局
+            </button>
+          </div>
+        </div>
+      )}
 
       {layoutNotice && (
 

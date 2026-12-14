@@ -301,7 +301,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     fireEvent.mouseEnter(orb);
     const cycleBtn = screen.getByTestId("orb-action-cycle-theme");
 
-    // 依次切换应遍历内置 3 个主题 + 1 个已启用插件主题，且绝不切换到 disabled-theme
+    // 依次切换应遍历内置 4 个主题 + 1 个已启用插件主题，且绝不切换到 disabled-theme
     fireEvent.click(cycleBtn);
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
@@ -317,10 +317,23 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     fireEvent.click(cycleBtn);
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ themeId: "minimal-frameless" }),
+      );
+    });
+    // 切换到带 layoutPreset 的极简无框主题后弹出可选提示（不强制打乱现有卡片，点应用才重排）
+    expect(screen.getByTestId("theme-layout-preset-toast")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("theme-preset-dismiss"));
+    expect(screen.queryByTestId("theme-layout-preset-toast")).toBeNull();
+    // minimal-frameless 默认联动底部胶囊控制岛，通过控制岛更多菜单继续切换主题
+    fireEvent.click(screen.getByTestId("dock-more-toggle"));
+    fireEvent.click(screen.getByTestId("dock-action-cycle-theme"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ themeId: "custom-neon" }),
       );
     });
-    fireEvent.click(cycleBtn);
+    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+    fireEvent.click(screen.getByTestId("orb-action-cycle-theme"));
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ themeId: "light-frosted" }),

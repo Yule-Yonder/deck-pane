@@ -34,6 +34,8 @@ import type { LoadedPlugin } from "../shared/ipc";
 import type { LoadedTheme } from "../shared/ipc";
 import {
   applyThemeTokens,
+  resolveEffectiveAmbientClock,
+  resolveEffectiveDesktopChrome,
   resolveThemeAppearance,
 } from "../shared/themeEngine";
 import { privacySetOptions, privacySetTimeout } from "../shared/ipc";
@@ -1651,6 +1653,16 @@ export function SettingsApp({
                         <span className="truncate text-[0.625rem] font-mono text-[var(--td-text-secondary)]">
                           {theme.id}
                         </span>
+                        {theme.surface?.mode === "frameless" && (
+                          <span className="shrink-0 rounded px-1 py-0.5 text-[0.5625rem] bg-[var(--td-item-bg)] text-[var(--td-text-secondary)]">
+                            无框
+                          </span>
+                        )}
+                        {theme.chrome?.kind === "bottom-dock" && (
+                          <span className="shrink-0 rounded px-1 py-0.5 text-[0.5625rem] bg-[var(--td-item-bg)] text-[var(--td-text-secondary)]">
+                            底栏
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
@@ -1783,6 +1795,127 @@ export function SettingsApp({
                 })}
               </div>
             </div>
+
+            {/* 4) 桌面控制岛与环境微件独立覆写（不绑死主题包，可按习惯随时覆盖） */}
+            {(() => {
+              const activeAppearance = resolveThemeAppearance(activeTheme);
+              const themeDefaultChrome =
+                activeAppearance.chrome.kind === "bottom-dock"
+                  ? "底部胶囊控制岛"
+                  : "悬浮控制球";
+              const effectiveChrome = resolveEffectiveDesktopChrome(
+                settings.desktopChromeMode,
+                activeTheme,
+              );
+              const effectiveClock = resolveEffectiveAmbientClock(
+                settings.ambientClock,
+                activeTheme,
+              );
+              return (
+                <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-3">
+                  <div>
+                    <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
+                      桌面控制岛与环境微件
+                    </h3>
+                    <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                      默认跟随当前主题（控制岛：{themeDefaultChrome}，居中时钟：
+                      {activeAppearance.ambient.clock ? "开启" : "关闭"}），也可单独强制覆盖
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[0.6875rem]">
+                      <span className="font-medium text-[var(--td-text-secondary)]">
+                        控制岛形态
+                      </span>
+                      <span className="font-mono text-[0.625rem] text-[var(--td-text-muted)]">
+                        当前生效：
+                        {effectiveChrome === "bottom-dock" ? "底部胶囊控制岛" : "悬浮控制球"}
+                      </span>
+                    </div>
+                    <div
+                      data-testid="desktop-chrome-mode-group"
+                      className="grid grid-cols-3 gap-2"
+                    >
+                      {(
+                        [
+                          { id: "auto", label: "跟随主题默认" },
+                          { id: "orb", label: "悬浮控制球" },
+                          { id: "bottom-dock", label: "底部胶囊控制岛" },
+                        ] as const
+                      ).map((item) => {
+                        const active = (settings.desktopChromeMode ?? "auto") === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            data-testid={`chrome-mode-${item.id}`}
+                            onClick={() =>
+                              void updateAndSaveSettings(
+                                { ...settings, desktopChromeMode: item.id },
+                                `控制岛形态已设为「${item.label}」`,
+                              )
+                            }
+                            className={`px-2.5 py-2 rounded-xl border text-[0.6875rem] font-medium transition cursor-pointer ${
+                              active
+                                ? "border-[var(--td-accent)] bg-[var(--td-item-bg)] text-[var(--td-text-primary)]"
+                                : "border-[var(--td-card-border)] text-[var(--td-text-secondary)] hover:border-[var(--td-accent)]"
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[0.6875rem]">
+                      <span className="font-medium text-[var(--td-text-secondary)]">
+                        桌面居中数字时钟
+                      </span>
+                      <span className="font-mono text-[0.625rem] text-[var(--td-text-muted)]">
+                        当前生效：{effectiveClock ? "开启（居中顶部安全区）" : "关闭"}
+                      </span>
+                    </div>
+                    <div
+                      data-testid="ambient-clock-mode-group"
+                      className="grid grid-cols-3 gap-2"
+                    >
+                      {(
+                        [
+                          { id: "auto", label: "跟随主题默认" },
+                          { id: "on", label: "始终显示" },
+                          { id: "off", label: "隐藏时钟" },
+                        ] as const
+                      ).map((item) => {
+                        const active = (settings.ambientClock ?? "auto") === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            data-testid={`ambient-clock-${item.id}`}
+                            onClick={() =>
+                              void updateAndSaveSettings(
+                                { ...settings, ambientClock: item.id },
+                                `桌面居中时钟已设为「${item.label}」`,
+                              )
+                            }
+                            className={`px-2.5 py-2 rounded-xl border text-[0.6875rem] font-medium transition cursor-pointer ${
+                              active
+                                ? "border-[var(--td-accent)] bg-[var(--td-item-bg)] text-[var(--td-text-primary)]"
+                                : "border-[var(--td-card-border)] text-[var(--td-text-secondary)] hover:border-[var(--td-accent)]"
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </section>
         )}
 

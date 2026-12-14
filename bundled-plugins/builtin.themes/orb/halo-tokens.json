@@ -1,0 +1,8 @@
+{
+  "--halo-ball-bg": "rgba(15, 23, 42, 0.82)",
+  "--halo-panel-bg": "rgba(15, 23, 42, 0.90)",
+  "--halo-ring-border": "rgba(224, 247, 250, 0.68)",
+  "--halo-accent": "#e0f7fa",
+  "--halo-text": "#ffffff",
+  "--halo-muted": "rgba(226, 232, 240, 0.72)"
+}
