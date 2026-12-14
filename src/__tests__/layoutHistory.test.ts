@@ -43,6 +43,55 @@ function makeCard(
 }
 
 describe("layoutHistory", () => {
+  it("保存分区、图标顺序、折叠与壁纸，恢复时保留当前文件和系统图标设置", () => {
+    const wallpaper = { id: "a".repeat(64), opacity: 0 };
+    const area = { id: "dev", name: "开发", x: 25, y: 16, width: 200, height: 160, paths: ["b", "a"], wallpaper };
+    const organizerLayout = { areas: [area], loose: ["c"], looseCollapsed: true, sizes: { b: "large" } };
+    const card = {
+      ...makeCard("desk", 0.1, 0.1), pluginTypeId: "desktop-organizer",
+      pluginConfig: {
+        organizerLayout, organizerMode: "orbit", tileView: "grid", hideSystemIcons: true,
+        orbitStyle: "fan", orbitBackground: { id: "stars", opacity: 73 },
+      },
+    };
+    const entry = createLayoutSnapshotEntry([card], "manual_save", VP);
+    expect(entry.cards[0].organizer).not.toHaveProperty("hideSystemIcons");
+    area.paths.reverse();
+    wallpaper.opacity = 82;
+    card.pluginConfig.orbitBackground.id = "meadow";
+    card.pluginConfig.orbitStyle = "gallery";
+    card.pluginConfig.hideSystemIcons = false;
+    const { nextCards } = restoreCardsFromLayoutSnapshot([card], entry);
+    expect(nextCards[0].pluginConfig).toMatchObject({
+      hideSystemIcons: false, organizerMode: "orbit", tileView: "grid",
+      orbitStyle: "fan", orbitBackground: { id: "stars", opacity: 73 },
+      organizerLayout: {
+        looseCollapsed: true, loose: ["c"], sizes: { b: "large" },
+        areas: [{ ...area, paths: ["b", "a"], wallpaper: { ...wallpaper, opacity: 0 } }],
+      },
+    });
+    expect(nextCards[0].items).toBe(card.items);
+    const backup = appendLayoutHistorySnapshot({
+      history: [entry], beforeCards: [card], afterCards: nextCards, reason: "before_restore", viewport: VP,
+    });
+    expect(backup.recorded).toBe(true);
+    delete entry.cards[0].organizer;
+    expect(restoreCardsFromLayoutSnapshot([card], entry).nextCards[0].pluginConfig).toEqual(card.pluginConfig);
+  });
+
+  it("只改 3D 背景也会记录，导入时拒绝任意资源地址和非法样式", () => {
+    const card = { ...makeCard("scene", 0, 0), pluginTypeId: "desktop-organizer", pluginConfig: { organizerMode: "orbit" } };
+    const withScene = (id: string) => ({
+      ...card, pluginConfig: { ...card.pluginConfig, orbitStyle: "invalid", orbitBackground: { id, opacity: 160 } },
+    });
+    expect(isLayoutMeaningfullyDifferent([card], [withScene("ocean")], VP)).toBe(true);
+    const detail = (id: string) => createLayoutSnapshotEntry([withScene(id)], "manual_save", VP).cards[0].organizer;
+    expect(detail("https://example.org/image")?.orbitBackground).toBeUndefined();
+    expect(detail("__proto__")?.orbitBackground).toBeUndefined();
+    expect(detail("ocean")?.orbitStyle).toBe("ring");
+    expect(detail("a".repeat(64))?.orbitBackground?.opacity).toBe(100);
+  });
+
   it("跨页移动或画布纵坐标移动会记录为布局变化", () => {
     const before = makeCard("c1", 0.1, 0.1);
     before.desktopLayout = { ...before.desktopLayout, page: 0, canvasY: 100 };
