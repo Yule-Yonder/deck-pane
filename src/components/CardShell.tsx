@@ -17,6 +17,7 @@ interface Props {
   onDeleteCard: (cardId: string) => void;
   onOpenAddEntry?: () => void;
   extraHeaderActions?: ReactNode;
+  background?: ReactNode;
   children: ReactNode;
 }
 
@@ -41,6 +42,7 @@ export function CardShell({
   onDeleteCard,
   onOpenAddEntry,
   extraHeaderActions,
+  background,
   children,
 }: Props) {
   const isDrawer = variant === "drawer";
@@ -351,8 +353,9 @@ export function CardShell({
       data-card-id={card.id}
       onMouseDownCapture={!isDrawer ? bringToFront : undefined}
       style={sectionStyle}
-      className={sectionClassName}
+      className={background ? `${sectionClassName} isolate` : sectionClassName}
     >
+      {background}
       <header
         onMouseDown={handleHeaderMouseDown}
         className={`flex items-center justify-between gap-2 px-3.5 shrink-0 ${
