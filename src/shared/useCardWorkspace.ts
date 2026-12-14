@@ -19,11 +19,13 @@ import { saveLayoutHistory } from "./ipc";
 import { saveSettings } from "./ipc";
 import type { LoadedPlugin } from "./ipc";
 import type { LoadedTheme } from "./ipc";
+import type { ThemeLayoutPresetSpec } from "./ipc";
 import { desktopRectsOverlap } from "./layoutEngine";
-import { findEmptyDesktopSlot, type SlotBounds } from "./layoutEngine";
+import { findEmptyDesktopSlot, type SafeInsets, type SlotBounds } from "./layoutEngine";
 import { switchViewportLayout } from "./responsiveLayout";
 import {
   arrangeCompactPagedLayout,
+  arrangeMinimalSymmetricLayout,
   findCrossPageSlot,
   MAX_DESKTOP_PAGES,
   PAGE_BAR_RESERVE_PX,
@@ -957,23 +959,32 @@ export function useCardWorkspace({
     }
   }, [commitHistorySnapshot]);
 
-  // 将现有桌面卡片一键重排为推荐紧凑布局（左侧桌面整理卡归位 + 右侧按页自适应多列 Bento 紧致排布）
-  const handleApplyRecommendedLayout = useCallback((): number | null => {
-    const vp = getViewportSizeRef.current();
-    const prev = cardsRef.current;
-    const arranged = arrangeCompactPagedLayout(prev, vp);
-    if (!arranged) {
-      setViewportError("当前屏幕空间不足，无法安全重排布局；已有布局未改变。");
-      return null;
-    }
-    setViewportError(null);
-    const next = arranged.cards;
-    cardsRef.current = next;
-    setCards(next);
-    void saveCards(next);
-    commitHistorySnapshot(prev, next, "compact_bento");
-    return arranged.pageCount;
-  }, [commitHistorySnapshot]);
+  // 将现有桌面卡片一键重排为推荐紧凑布局（支持主题预设模板与环境微件安全区避让）
+  const handleApplyRecommendedLayout = useCallback(
+    (options?: {
+      preset?: ThemeLayoutPresetSpec;
+      safeInsets?: SafeInsets;
+    }): number | null => {
+      const vp = getViewportSizeRef.current();
+      const prev = cardsRef.current;
+      const arranged =
+        options?.preset === "minimal-symmetric"
+          ? arrangeMinimalSymmetricLayout(prev, vp, options?.safeInsets)
+          : arrangeCompactPagedLayout(prev, vp, options?.safeInsets);
+      if (!arranged) {
+        setViewportError("当前屏幕空间不足，无法安全重排布局；已有布局未改变。");
+        return null;
+      }
+      setViewportError(null);
+      const next = arranged.cards;
+      cardsRef.current = next;
+      setCards(next);
+      void saveCards(next);
+      commitHistorySnapshot(prev, next, "compact_bento");
+      return arranged.pageCount;
+    },
+    [commitHistorySnapshot],
+  );
 
   const handleCreateCard = useCallback(
     (draft: CardTemplateDraft, slotBounds?: SlotBounds) => {

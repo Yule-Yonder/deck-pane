@@ -10,11 +10,13 @@ import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
 
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
-
+import { AmbientClock } from "../components/AmbientClock";
+import { BottomCapsuleDock } from "../components/BottomCapsuleDock";
 import { FloatingStack } from "../components/FloatingStack";
 import { OrbPluginSkin } from "../components/orb/OrbPluginSkin";
 import { pageThumbnails } from "../shared/pageThumbs";
 import {
+  BUILTIN_ORB_SKIN_ID,
   resolveOrbSkinId,
   type OrbSkinAssets,
 } from "../shared/orbSkin";
@@ -58,7 +60,12 @@ import type { HitRect } from "../shared/ipc";
 
 import type { CardInstance, DesktopRect, DockSettings } from "../shared/types";
 
-import { buildRuntimeFontTokens } from "../shared/themeEngine";
+import {
+  buildRuntimeFontTokens,
+  resolveEffectiveAmbientClock,
+  resolveEffectiveDesktopChrome,
+  resolveThemeAppearance,
+} from "../shared/themeEngine";
 
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 
@@ -575,31 +582,66 @@ export function DesktopApp() {
     };
   }, []);
 
-  const resolvedOrbSkinId = useMemo(
+  const themeAppearance = useMemo(
+    () => resolveThemeAppearance(activeTheme),
+    [activeTheme],
+  );
+  const effectiveChrome = useMemo(
+    () => resolveEffectiveDesktopChrome(settings.desktopChromeMode, activeTheme),
+    [settings.desktopChromeMode, activeTheme],
+  );
+  const effectiveClock = useMemo(
+    () => resolveEffectiveAmbientClock(settings.ambientClock, activeTheme),
+    [settings.ambientClock, activeTheme],
+  );
+  const desktopSafeInsets = useMemo(
+    () => ({
+      top: effectiveClock ? 116 : 24,
+      bottom: effectiveChrome === "bottom-dock" ? 76 : PAGE_BAR_RESERVE_PX,
+    }),
+    [effectiveChrome, effectiveClock],
+  );
+
+  const persistedOrbSkinId = useMemo(
     () => resolveOrbSkinId(settings.orbStyle, orbSkins.map((skin) => skin.id)),
     [orbSkins, settings.orbStyle],
   );
+  const effectiveOrbSkinId = useMemo(() => {
+    const themeOrb = themeAppearance.chrome.orbId;
+    if (
+      settings.orbStyle === BUILTIN_ORB_SKIN_ID &&
+      themeOrb &&
+      orbSkins.some(
+        (skin) =>
+          skin.id === themeOrb &&
+          (settings.enabledPlugins ?? []).includes(skin.pluginId),
+      )
+    ) {
+      return themeOrb;
+    }
+    return persistedOrbSkinId;
+  }, [orbSkins, persistedOrbSkinId, settings.enabledPlugins, settings.orbStyle, themeAppearance.chrome.orbId]);
   // 禁用插件不参与渲染：已安装但被禁用的皮肤保留存储值，渲染回退内置（不覆写选择）
   const activeOrbSkin = useMemo(
     () =>
       orbSkins.find(
         (skin) =>
-          skin.id === resolvedOrbSkinId &&
+          skin.id === effectiveOrbSkinId &&
           (settings.enabledPlugins ?? []).includes(skin.pluginId),
       ),
-    [orbSkins, resolvedOrbSkinId, settings.enabledPlugins],
+    [effectiveOrbSkinId, orbSkins, settings.enabledPlugins],
   );
 
   // 未命中（插件被卸载/禁用、或旧值 stack/radial-stack）→ 写回内置 id，避免每次启动重复回退
   useEffect(() => {
-    if ((settings.orbStyle ?? "") === resolvedOrbSkinId) return;
+    if ((settings.orbStyle ?? "") === persistedOrbSkinId) return;
     setSettings((prev) => {
-      if ((prev.orbStyle ?? "") === resolvedOrbSkinId) return prev;
-      const next: DockSettings = { ...prev, orbStyle: resolvedOrbSkinId };
+      if ((prev.orbStyle ?? "") === persistedOrbSkinId) return prev;
+      const next: DockSettings = { ...prev, orbStyle: persistedOrbSkinId };
       void saveSettings(next);
       return next;
     });
-  }, [resolvedOrbSkinId, setSettings, settings.orbStyle]);
+  }, [persistedOrbSkinId, setSettings, settings.orbStyle]);
 
   // 页名与内置堆叠面板共用同一个存储键，切皮肤不丢名字
   const [orbPageNames, setOrbPageNames] = useState<Record<string, string>>(() => {
@@ -1562,17 +1604,42 @@ export function DesktopApp() {
     ],
   );
 
-  // 一键重排紧凑布局：归位左栏、每页按紧凑 Bento 网格排布，并同步收紧多余空尾页
+  // 一键重排紧凑布局：归位左栏、按当前主题与微件安全区重排，并同步收紧多余空尾页
   const handleAlignDesktopCompact = useCallback(() => {
     setLeftPaneWidth(0);
-    const arrangedCount = handleApplyRecommendedLayout();
+    const arrangedCount = handleApplyRecommendedLayout({
+      preset: themeAppearance.layoutPreset,
+      safeInsets: desktopSafeInsets,
+    });
     if (arrangedCount !== null) {
       setExplicitPages(arrangedCount);
       if (currentPageRef.current >= arrangedCount) {
         goToPage(arrangedCount - 1, arrangedCount);
       }
     }
-  }, [handleApplyRecommendedLayout, goToPage]);
+  }, [desktopSafeInsets, goToPage, handleApplyRecommendedLayout, themeAppearance.layoutPreset]);
+
+  const allCardsCollapsed = useMemo(
+    () => visibleCards.length > 0 && visibleCards.every((card) => Boolean(card.collapsed)),
+    [visibleCards],
+  );
+
+  const handleToggleCollapseAll = useCallback(() => {
+    const nextCollapsed = !allCardsCollapsed;
+    const next = cards.map((card) =>
+      card.hidden ? card : { ...card, collapsed: nextCollapsed },
+    );
+    handleBatchUpdateCards(next, "card_change");
+  }, [allCardsCollapsed, cards, handleBatchUpdateCards]);
+
+  const handleToggleAmbientClock = useCallback(() => {
+    const nextClock: DockSettings["ambientClock"] = effectiveClock ? "off" : "on";
+    setSettings((prev) => {
+      const next: DockSettings = { ...prev, ambientClock: nextClock };
+      void saveSettings(next);
+      return next;
+    });
+  }, [effectiveClock, setSettings]);
 
   // 恢复隐藏卡片时若自动流转到了其他页，同步翻过去方便立刻看到
   const handleRestoreCardOnPage = useCallback(
@@ -1778,6 +1845,12 @@ export function DesktopApp() {
         case "toggle-hide-all":
           setAllCardsHidden((prev) => !prev);
           break;
+        case "toggle-collapse-all":
+          handleToggleCollapseAll();
+          break;
+        case "toggle-ambient":
+          handleToggleAmbientClock();
+          break;
         case "open-settings":
           void openSettingsWindow();
           break;
@@ -1785,7 +1858,12 @@ export function DesktopApp() {
           break;
       }
     },
-    [handleAlignDesktopCompact, handleCycleTheme],
+    [
+      handleAlignDesktopCompact,
+      handleCycleTheme,
+      handleToggleAmbientClock,
+      handleToggleCollapseAll,
+    ],
   );
 
   return (
@@ -1794,6 +1872,22 @@ export function DesktopApp() {
       data-window="desktop"
       className="relative w-screen h-screen overflow-hidden bg-transparent select-none"
     >
+      {themeAppearance.ambient.scrim && (
+        <div
+          data-testid="ambient-scrim"
+          aria-hidden="true"
+          style={{
+            background:
+              "radial-gradient(ellipse at center, transparent 48%, rgb(15 23 42 / 0.28) 100%)",
+          }}
+          className="fixed inset-0 z-[5] pointer-events-none"
+        />
+      )}
+
+      <AmbientClock
+        visible={effectiveClock}
+        styleMode={themeAppearance.ambient.clockStyle}
+      />
       {viewportError && (
         <div
           role="alert"
@@ -2026,7 +2120,36 @@ export function DesktopApp() {
 
 
 
-      {activeOrbSkin ? (
+      {effectiveChrome === "bottom-dock" ? (
+        <BottomCapsuleDock
+          currentPage={currentPage}
+          pageCount={pagedLayout.pageCount}
+          pageNames={orbPageNames}
+          pageCardCounts={pageCardCounts}
+          pageThumbs={stackPageThumbs}
+          canRemoveCurrentPage={canRemoveCurrentPage}
+          allCardsHidden={allCardsHidden}
+          allCardsCollapsed={allCardsCollapsed}
+          ambientClockEnabled={effectiveClock}
+          onPageChange={(target) => goToPage(target)}
+          onAddPage={() => {
+            const next = Math.min(
+              MAX_DESKTOP_PAGES,
+              Math.max(explicitPages, pagedLayout.pageCount) + 1,
+            );
+            setExplicitPages(next);
+            goToPage(next - 1, next);
+          }}
+          onRemovePage={handleRemoveCurrentEmptyPage}
+          onToggleCollapseAll={handleToggleCollapseAll}
+          onToggleHideAll={() => setAllCardsHidden((prev) => !prev)}
+          onToggleAmbientClock={handleToggleAmbientClock}
+          onNewCard={() => setGalleryOpen(true)}
+          onCycleTheme={handleCycleTheme}
+          onAlignDesktop={handleAlignDesktopCompact}
+          onOpenSettings={() => void openSettingsWindow()}
+        />
+      ) : activeOrbSkin ? (
         <OrbPluginSkin
           skin={activeOrbSkin}
           xPct={settings.orbPosition.xPct}

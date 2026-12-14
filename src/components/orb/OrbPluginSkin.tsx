@@ -49,6 +49,8 @@ const ICON_PATHS: Record<string, string> = {
   grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Zm10 2.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
   gear: "M12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm8 3.5-2-.6.6-2-1.9-1.1-1.4 1.5-2-.8L12 4h-2l-.7 2.3-2 .8-1.4-1.5L4 6.7l.6 2L2.6 9.3v2l2 .6-.6 2 1.9 1.1 1.4-1.5 2 .8L10 17h2l.7-2.3 2-.8 1.4 1.5 1.9-1.1-.6-2 2-.6v-2Z",
+  collapse: "M7 10l5-5 5 5M7 14l5 5 5-5",
+  clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
 };
 
 /** 移除可能截断 <style> 的闭合序列（HTML 已由 Rust 侧清洗，这里只兜底） */
@@ -176,6 +178,21 @@ export function OrbPluginSkin({
 
       if (binding === "drag") {
         node.addEventListener("pointerdown", handleDragStart as EventListener);
+      }
+
+      if (binding === "collapse") {
+        if (node.dataset.orbWired !== "1") {
+          node.dataset.orbWired = "1";
+          node.addEventListener("click", (event) => {
+            event.stopPropagation();
+            const rootEl = rootRef.current;
+            if (!rootEl) return;
+            const next = rootEl.getAttribute("data-orb-collapsed") !== "true";
+            rootEl.setAttribute("data-orb-collapsed", next ? "true" : "false");
+            if (next) setOpen(false);
+            onRequestHitRects?.();
+          });
+        }
       }
 
       if (binding === "actions") {
@@ -376,11 +393,19 @@ export function OrbPluginSkin({
     [],
   );
 
+  const quadrantX = xPct > 0.5 ? "right" : "left";
+  const quadrantY = yPct > 0.5 ? "bottom" : "top";
+
   return (
     <div
       data-testid="orb-plugin-skin"
       data-orb-skin-id={skin.id}
-      style={{ left: `${xPct * 100}%`, top: `${yPct * 100}%` }}
+      data-orb-quadrant-x={quadrantX}
+      data-orb-quadrant-y={quadrantY}
+      style={{
+        left: `clamp(24px, ${xPct * 100}%, calc(100vw - 24px))`,
+        top: `clamp(24px, ${yPct * 100}%, calc(100vh - 24px))`,
+      }}
       className="fixed z-[70]"
       onMouseEnter={() => {
         cancelClose();
@@ -402,6 +427,8 @@ export function OrbPluginSkin({
         data-testid="orb-plugin-skin-root"
         className={rootClass}
         data-orb-open="false"
+        data-orb-quadrant-x={quadrantX}
+        data-orb-quadrant-y={quadrantY}
         data-hit-region="orb"
       />
     </div>
@@ -413,6 +440,8 @@ const ACTION_LABELS: Record<string, string> = {
   "cycle-theme": "切换主题外观",
   "align-desktop": "重排紧凑布局",
   "toggle-hide-all": "隐藏卡片显示桌面",
+  "toggle-collapse-all": "一键折叠/展开全卡",
+  "toggle-ambient": "切换桌面时钟",
   "open-settings": "设置与插件中心",
 };
 

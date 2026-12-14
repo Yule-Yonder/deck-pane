@@ -1,4 +1,5 @@
 // 视口翻页几何：页数 / 整页平移偏移 / 骑缝吸附 / 抽屉分页切片 / 多页自动落位与删空页重排
+import { resolveSafeInsets, type SafeInsets } from "./layoutEngine";
 import { findSmartSlot, type SmartRect } from "./smartSlot";
 import type { CardInstance } from "./types";
 
@@ -316,12 +317,18 @@ function placeCompactRect(
 export function arrangeCompactPagedLayout(
   cards: readonly CardInstance[],
   vp: { width: number; height: number },
+  safeInsets?: SafeInsets,
 ): { cards: CardInstance[]; pageCount: number } | null {
   const vpW = Math.max(320, Math.round(vp.width));
   const vpH = Math.max(240, Math.round(vp.height));
   if (!Number.isFinite(vpW) || !Number.isFinite(vpH)) {
     return null;
   }
+
+  const topInset = safeInsets?.top !== undefined ? Math.max(COMPACT_MARGIN, Math.round(safeInsets.top)) : COMPACT_MARGIN;
+  const bottomInset = safeInsets?.bottom !== undefined ? Math.max(PAGE_BAR_RESERVE_PX, Math.round(safeInsets.bottom)) : PAGE_BAR_RESERVE_PX;
+  const leftInset = safeInsets?.left !== undefined ? Math.max(COMPACT_MARGIN, Math.round(safeInsets.left)) : COMPACT_MARGIN;
+  const rightInset = safeInsets?.right !== undefined ? Math.max(COMPACT_MARGIN, Math.round(safeInsets.right)) : COMPACT_MARGIN;
 
   const viewportKey = `${vpW}x${vpH}`;
   const organizer = cards.find(
@@ -330,7 +337,7 @@ export function arrangeCompactPagedLayout(
   const useFixedLeftPane = Boolean(organizer && vpW >= 960);
 
   let organizerLayout: CardInstance["desktopLayout"] | null = null;
-  let rightLeft = COMPACT_MARGIN;
+  let rightLeft = leftInset;
   let oldPaneLeft = 0;
 
   if (organizer) {
@@ -345,13 +352,13 @@ export function arrangeCompactPagedLayout(
     // 保留用户自定义的整理卡宽高，仅在超过安全区（需为右栏留出至少一张最小卡宽）时夹取
     const maxLeftW = Math.max(
       COMPACT_MIN_ORGANIZER_W,
-      vpW - COMPACT_MARGIN * 2 - COMPACT_GAP - COMPACT_MIN_CARD_W,
+      vpW - leftInset - rightInset - COMPACT_GAP - COMPACT_MIN_CARD_W,
     );
     const leftW = Math.max(
       COMPACT_MIN_ORGANIZER_W,
       Math.min(maxLeftW, Math.round(organizer.desktopLayout.width || vpW * 0.44)),
     );
-    const maxLeftH = Math.max(COMPACT_MIN_ORGANIZER_H, vpH - COMPACT_MARGIN * 2);
+    const maxLeftH = Math.max(COMPACT_MIN_ORGANIZER_H, vpH - topInset - bottomInset);
     const leftH = Math.max(
       COMPACT_MIN_ORGANIZER_H,
       Math.min(maxLeftH, Math.round(organizer.desktopLayout.height || maxLeftH)),
@@ -359,19 +366,19 @@ export function arrangeCompactPagedLayout(
     organizerLayout = {
       ...organizer.desktopLayout,
       page: 0,
-      xPct: Number((COMPACT_MARGIN / vpW).toFixed(4)),
-      yPct: Number((COMPACT_MARGIN / vpH).toFixed(4)),
-      canvasY: COMPACT_MARGIN,
+      xPct: Number((leftInset / vpW).toFixed(4)),
+      yPct: Number((topInset / vpH).toFixed(4)),
+      canvasY: topInset,
       width: leftW,
       height: leftH,
     };
-    rightLeft = COMPACT_MARGIN + leftW + COMPACT_GAP;
+    rightLeft = leftInset + leftW + COMPACT_GAP;
   }
 
-  const rightWidth = vpW - rightLeft - COMPACT_MARGIN;
+  const rightWidth = vpW - rightLeft - rightInset;
   const usableHeight = Math.max(
     COMPACT_MIN_CARD_H,
-    vpH - COMPACT_MARGIN - PAGE_BAR_RESERVE_PX,
+    vpH - topInset - bottomInset,
   );
   if (rightWidth < COMPACT_MIN_CARD_W) {
     return null;
@@ -470,7 +477,7 @@ export function arrangeCompactPagedLayout(
   nonEmptyPages.forEach((items, compactPageIdx) => {
     for (const { card, rect } of items) {
       const screenX = rightLeft + rect.x;
-      const screenY = COMPACT_MARGIN + rect.y;
+      const screenY = topInset + rect.y;
       nextLayouts.set(card.id, {
         ...card.desktopLayout,
         page: compactPageIdx,
@@ -499,5 +506,82 @@ export function arrangeCompactPagedLayout(
   return {
     cards: nextCards,
     pageCount: Math.max(1, nonEmptyPages.length),
+  };
+}
+
+/**
+ * 极简留白对称布局（Theme Pack v2 `minimal-symmetric` 预设）：
+ * 左侧整理卡收拢为精致图标栏、顶部留出居中环境时钟区、底部预留控制岛，其余卡片优先靠右列齐整垂落，留白中央视景。
+ */
+export function arrangeMinimalSymmetricLayout(
+  cards: readonly CardInstance[],
+  vp: { width: number; height: number },
+  safeInsets?: SafeInsets,
+): { cards: CardInstance[]; pageCount: number } | null {
+  const insets = resolveSafeInsets({
+    top: safeInsets?.top ?? 116,
+    bottom: safeInsets?.bottom ?? 76,
+    left: safeInsets?.left ?? 28,
+    right: safeInsets?.right ?? 28,
+  });
+  const compact = arrangeCompactPagedLayout(cards, vp, insets);
+  if (!compact) return null;
+
+  const vpW = Math.max(320, Math.round(vp.width));
+  const vpH = Math.max(240, Math.round(vp.height));
+  const usableH = Math.max(COMPACT_MIN_CARD_H, vpH - insets.top - insets.bottom);
+  const viewportKey = `${vpW}x${vpH}`;
+
+  // 只对单右列场景做右对齐靠边精修（中景留白），多列高密度页保持紧凑不重叠
+  const organizer = compact.cards.find(
+    (c) => !c.hidden && c.pluginTypeId === "desktop-organizer",
+  );
+  const adjusted = compact.cards.map((card) => {
+    if (card.hidden || card.id === organizer?.id) return card;
+    const p = card.desktopLayout.page ?? 0;
+    const samePage = compact.cards.filter(
+      (c) => !c.hidden && c.id !== organizer?.id && (c.desktopLayout.page ?? 0) === p,
+    );
+    const totalH = samePage.reduce(
+      (sum, c, idx) => sum + c.desktopLayout.height + (idx > 0 ? COMPACT_GAP : 0),
+      0,
+    );
+    if (totalH > usableH || samePage.length > 3) {
+      return card;
+    }
+    const ordered = [...samePage].sort(
+      (a, b) =>
+        (a.desktopLayout.canvasY ?? a.desktopLayout.yPct * vpH) -
+        (b.desktopLayout.canvasY ?? b.desktopLayout.yPct * vpH),
+    );
+    let cursorY = insets.top;
+    for (const item of ordered) {
+      if (item.id === card.id) {
+        const rightW = Math.min(340, Math.max(COMPACT_MIN_CARD_W, card.desktopLayout.width));
+        const rightX = Math.max(insets.left, vpW - rightW - insets.right);
+        const layout: CardInstance["desktopLayout"] = {
+          ...card.desktopLayout,
+          xPct: Number((rightX / vpW).toFixed(4)),
+          yPct: Number((cursorY / vpH).toFixed(4)),
+          canvasY: cursorY,
+          width: rightW,
+        };
+        return {
+          ...card,
+          desktopLayout: layout,
+          desktopLayoutsByViewport: {
+            ...(card.desktopLayoutsByViewport ?? {}),
+            [viewportKey]: { ...layout },
+          },
+        };
+      }
+      cursorY += item.desktopLayout.height + COMPACT_GAP;
+    }
+    return card;
+  });
+
+  return {
+    cards: adjusted,
+    pageCount: compact.pageCount,
   };
 }
