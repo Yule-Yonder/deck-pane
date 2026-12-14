@@ -345,7 +345,7 @@ export function CardShell({
             ? "w-full shrink-0"
             : "w-full shrink-0 min-h-[240px] max-h-[340px]"
       }`
-    : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col border shadow-[0_12px_30px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.42)] transition-shadow`;
+    : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col border shadow-[0_4px_12px_rgb(15_23_42/0.09)] transition-shadow`;
 
   return (
     <section
