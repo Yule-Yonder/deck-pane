@@ -520,8 +520,58 @@ fn setup_tray_icon(
     Ok(autostart_item)
 }
 
+/// 启动整理阈值：上次异常退出可能留下大 WAL，超过 512 KB 就先整理一次
+const WAL_STARTUP_TRUNCATE_BYTES: u64 = 512 * 1024;
+
+/// 后台周期整理阈值：1 MB 才值得做一次 TRUNCATE
+const WAL_PERIODIC_TRUNCATE_BYTES: u64 = 1024 * 1024;
+
+/// 后台周期检查间隔：10 分钟
+const WAL_PERIODIC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// 尝试整理一次共享主库的 WAL：体积未达阈值或锁正忙就直接跳过，绝不阻塞前台
+fn try_checkpoint_wal(app: &AppHandle, min_bytes: u64) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    if !crate::storage::wal_exceeds_threshold(&state.paths.db_file, min_bytes) {
+        return false;
+    }
+    let Ok(mail_db) = state.mail_db.try_lock() else {
+        return false;
+    };
+    // 只有 busy == 0 才算真的整理完成；busy == 1 说明别的连接正在写，留给下个周期
+    matches!(
+        mail_db.checkpoint_wal(),
+        Ok((0, _log_frames, _checkpointed))
+    )
+}
+
+/// 后台线程：每 10 分钟检查一次 WAL 体积，超阈值才做一次 TRUNCATE 整理
+///
+/// 检查与整理都放在阻塞线程池里执行，`try_lock` 拿不到锁就跳过本周期，
+/// 因此用户正在收发邮件时不会多等一毫秒。
+fn start_wal_checkpoint_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(WAL_PERIODIC_INTERVAL).await;
+            let handle = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                try_checkpoint_wal(&handle, WAL_PERIODIC_TRUNCATE_BYTES);
+            })
+            .await;
+        }
+    });
+}
+
 /// 应用退出前统一恢复桌面图标状态并释放全部 Win32 句柄
 fn cleanup_on_exit(app: &AppHandle) {
+    // 退出前做一次非阻塞 WAL 收尾整理，避免下轮启动背着上一轮的日志文件跑
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mail_db) = state.mail_db.try_lock() {
+            let _ = mail_db.checkpoint_wal();
+        }
+    }
     if let Some(state) = app.try_state::<AppState>() {
         let _ = shell_ops::restore_desktop_icons_if_dirty(&state.icon_flag_file);
     }
@@ -637,6 +687,18 @@ pub fn run() {
                 loaded_plugins,
             );
             app.manage(state);
+
+            // 启动整理 + 10 分钟周期整理：都投递到后台，setup 主线程只负责发车
+            {
+                let startup_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        try_checkpoint_wal(&startup_handle, WAL_STARTUP_TRUNCATE_BYTES);
+                    })
+                    .await;
+                });
+                start_wal_checkpoint_loop(app.handle().clone());
+            }
 
             // 胶囊常驻：启动时就把胶囊挂上去（无待提醒时保持折叠态），必须在 manage(AppState) 之后
             if settings.reminders.capsule_pinned.unwrap_or(false) {
