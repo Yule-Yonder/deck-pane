@@ -78,6 +78,8 @@ const ipcMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../shared/ipc", () => ({
+  // 组件只用到图标地址解析：测试环境没有 tdicon 协议，直接回退内联 data URL
+  resolveShortcutIconSrc: (item: { iconDataUrl?: string | null }) => item.iconDataUrl ?? undefined,
   listenReminderActed: async () => () => {},
   listenRemindersUpdated: async () => () => {},
   reminderDeleteBySource: async () => {},

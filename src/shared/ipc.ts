@@ -1,5 +1,5 @@
 // 类型安全的 Tauri IPC 命令调用与事件监听封装（含浏览器预览降级保护）
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
@@ -121,7 +121,32 @@ export interface DesktopShortcut {
   path: string;
   kind: string;
   scope: string;
+  /** 旧版内联图标（base64 Data URL）：仅兼容旧数据与单测，正常扫描为空 */
   iconDataUrl?: string | null;
+  /** 本地图标缓存文件名 `<hash>.png`，经 `tdicon` 协议按需加载 */
+  iconCacheKey?: string | null;
+}
+
+/**
+ * 解析快捷方式图标的最终 URL
+ *
+ * 优先把 `iconCacheKey` 转成 `tdicon://` 自定义协议地址，让 WebView 自己按需解码并走 HTTP 缓存；
+ * 只有在没有缓存键（旧数据 / 单测 / 浏览器环境）时才回退到内联 `iconDataUrl`。
+ */
+export function resolveShortcutIconSrc(item: {
+  iconCacheKey?: string | null;
+  iconDataUrl?: string | null;
+}): string | undefined {
+  const cacheKey = item.iconCacheKey?.trim();
+  if (cacheKey) {
+    try {
+      return convertFileSrc(cacheKey, "tdicon");
+    } catch {
+      // 非 Tauri 运行环境（如 jsdom 单测）拿不到协议实现，退回内联图标
+    }
+  }
+  const dataUrl = item.iconDataUrl?.trim();
+  return dataUrl ? dataUrl : undefined;
 }
 
 /** 外部拖入路径分类元数据 */

@@ -103,6 +103,8 @@ pub struct DataPaths {
     /// 旧位置（1.0.0 及以前市场装到数据根下）：只读扫描 + 一次性迁移来源
     pub legacy_plugins_dir: PathBuf,
     pub cache_dir: PathBuf,
+    /// 桌面快捷方式图标的本地 PNG 缓存目录（由 `tdicon` 自定义协议只读对外提供）
+    pub icon_cache_dir: PathBuf,
 }
 
 impl DataPaths {
@@ -132,6 +134,7 @@ impl DataPaths {
             plugins_dir: exe_dir.join("plugins"),
             legacy_plugins_dir: root.join("plugins"),
             cache_dir: root.join("cache"),
+            icon_cache_dir: root.join("icon-cache"),
             config_dir,
             root,
         }
@@ -148,6 +151,7 @@ impl DataPaths {
             vault_parent,
             &self.legacy_plugins_dir,
             &self.cache_dir,
+            &self.icon_cache_dir,
         ];
 
         for dir in dirs {

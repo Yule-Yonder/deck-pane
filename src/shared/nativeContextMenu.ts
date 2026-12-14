@@ -40,6 +40,8 @@ export type DeckContextMenuRequest =
       isDir: boolean;
       title?: string;
       iconDataUrl?: string | null;
+      /** 本地图标缓存文件名，经 `tdicon` 协议按需加载（优先于 iconDataUrl） */
+      iconCacheKey?: string | null;
       shiftKey?: boolean;
       onRemove?: () => void;
       onExecuted?: (action?: ContextMenuAction | "moreOptions") => void;

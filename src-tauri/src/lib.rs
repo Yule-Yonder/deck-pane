@@ -538,6 +538,10 @@ pub fn run() {
     let app = tauri::Builder::default()
         // 提醒到点的系统通知通道（失败由调度器降级为应用内 reminder:due 事件）
         .plugin(tauri_plugin_notification::init())
+        // 桌面图标只读协议：只放行 icon-cache 内的 `<hash>.png`，图标本体不再经 IPC 传 base64
+        .register_uri_scheme_protocol("tdicon", |ctx, request| {
+            commands::respond_icon_protocol(ctx.app_handle(), &request)
+        })
         .setup(|app| {
             let (paths, bootstrap_file) = resolve_runtime_paths()?;
             let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");

@@ -32,6 +32,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { executeContextMenuAction } from "../shared/ipc";
+import { resolveShortcutIconSrc } from "../shared/ipc";
 import type { ContextMenuAction } from "../shared/ipc";
 import {
   openNativeShellContextMenu,
@@ -253,9 +254,14 @@ export function DeckContextMenuHost() {
         ? "应用"
         : meta.extension || "文件";
 
-    const headerIcon: ReactNode = request.iconDataUrl ? (
+    // 图标统一走 tdicon 协议解析（旧数据回退内联 data URL）
+    const headerIconSrc = resolveShortcutIconSrc({
+      iconCacheKey: request.iconCacheKey,
+      iconDataUrl: request.iconDataUrl,
+    });
+    const headerIcon: ReactNode = headerIconSrc ? (
       <img
-        src={request.iconDataUrl}
+        src={headerIconSrc}
         alt=""
         className="w-4 h-4 object-contain rounded-sm"
       />
