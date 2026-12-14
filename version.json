@@ -8,5 +8,20 @@
     "修复桌面右栏平滑分页容器劫持 fixed 包含块，导致邮件详情/全屏查看、写信、随笔与卡片配置弹窗被限制在右半屏的问题，并屏蔽弹窗内滚轮误翻页",
     "修复提醒胶囊多日积压未处理提醒需连点多次才能消解、点完最后一条后常驻胶囊被撑成巨型椭圆的问题，并延续 v1.1.1 的真实触发点校正与按钮反馈优化"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v1.1.2-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "6b8d2399eb71ae4797e60c02e1aeb6c54f5bee25300641e49eb5097f90c9c478",
+      "size": 5705274,
+      "sizeText": "5.44 MiB"
+    },
+    {
+      "name": "DeckPane-v1.1.2-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "7a246cc44f3495391663c515ba53d5eeffe104d59c6c6735a1a3a93616612696",
+      "size": 4660717,
+      "sizeText": "4.44 MiB"
+    }
+  ]
 }
