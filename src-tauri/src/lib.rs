@@ -783,6 +783,7 @@ pub fn run() {
             commands::sync_mail_accounts,
             commands::query_mail_overview,
             commands::read_mail_detail,
+            commands::fetch_mail_attachments,
             commands::set_mail_seen,
             commands::get_mail_channel_settings,
             commands::save_mail_channel_settings,

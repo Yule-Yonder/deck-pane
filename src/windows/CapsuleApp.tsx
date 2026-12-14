@@ -44,6 +44,11 @@ export function CapsuleApp() {
   const [settings, setSettings] = useState<DockSettings | null>(null);
   const [plugins, setPlugins] = useState<LoadedPlugin[]>([]);
   const collapseTimer = useRef<number | null>(null);
+  /** 展开态标记 ref，供 items.length 缩减时决定是否调整展开高度 */
+  const expandedRef = useRef(false);
+  expandedRef.current = state.expanded;
+  /** 上一帧待提醒条数：区分「0→N 首次弹出」与「N→M 消解缩窗」 */
+  const prevItemCountRef = useRef(0);
   /** 胶囊常驻：没有待提醒时也保持折叠显示，不自动隐藏/销毁 */
   const pinned = settings?.reminders?.capsulePinned ?? false;
   const pinnedRef = useRef(false);
@@ -54,6 +59,23 @@ export function CapsuleApp() {
   const hiddenSince = useRef<number | null>(null);
   /** 正在提交动作的那一条：给即时反馈并防连点 */
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const clearCollapseTimer = useCallback(() => {
+    if (collapseTimer.current !== null) {
+      window.clearTimeout(collapseTimer.current);
+      collapseTimer.current = null;
+    }
+  }, []);
+
+  /** 没有待提醒时同步窗口形态：常驻缩回 220×44 并居中，非常驻缩回后隐藏 */
+  const syncEmptyWindow = useCallback(async (isPinned: boolean) => {
+    if (isPinned) {
+      await capsuleShow(CAPSULE_COLLAPSED_WIDTH, CAPSULE_COLLAPSED_HEIGHT);
+      return;
+    }
+    await applyWindowSize(CAPSULE_COLLAPSED_WIDTH, CAPSULE_COLLAPSED_HEIGHT);
+    await capsuleHide();
+  }, []);
 
   const activeTheme = useMemo(() => {
     if (!settings) {
@@ -113,21 +135,23 @@ export function CapsuleApp() {
         });
       setItems(pending);
       dispatch({ type: "sync", unread: pending.length });
-      if (pending.length === 0 && !pinnedRef.current) {
-        await capsuleHide();
+      if (pending.length === 0) {
+        clearCollapseTimer();
+        await syncEmptyWindow(pinnedRef.current);
       }
       return pending;
     } catch {
       // 非 Tauri 环境下静默降级
       return [];
     }
-  }, []);
+  }, [clearCollapseTimer, syncEmptyWindow]);
 
   // 初始加载设置与插件，然后拉一次数据
   useEffect(() => {
     void (async () => {
       try {
         const [nextSettings, nextPlugins] = await Promise.all([loadSettings(), listPlugins()]);
+        pinnedRef.current = nextSettings.reminders?.capsulePinned ?? false;
         setSettings(nextSettings);
         setPlugins(nextPlugins);
       } catch {
@@ -136,13 +160,6 @@ export function CapsuleApp() {
       await refresh();
     })();
   }, [refresh]);
-
-  const clearCollapseTimer = useCallback(() => {
-    if (collapseTimer.current !== null) {
-      window.clearTimeout(collapseTimer.current);
-      collapseTimer.current = null;
-    }
-  }, []);
 
   const scheduleCollapse = useCallback(() => {
     if (collapseTimer.current !== null) {
@@ -155,7 +172,7 @@ export function CapsuleApp() {
     }
     collapseTimer.current = window.setTimeout(() => {
       dispatch({ type: "collapse" });
-      void applyWindowSize(CAPSULE_COLLAPSED_WIDTH, CAPSULE_COLLAPSED_HEIGHT);
+      void capsuleShow(CAPSULE_COLLAPSED_WIDTH, CAPSULE_COLLAPSED_HEIGHT);
     }, AUTO_COLLAPSE_MS);
   }, []);
 
@@ -164,6 +181,7 @@ export function CapsuleApp() {
     const unlisteners: Array<Promise<() => void>> = [
       listenRemindersUpdated(() => void refresh()),
       listenSettingsUpdated((nextSettings) => {
+        pinnedRef.current = nextSettings.reminders?.capsulePinned ?? false;
         setSettings(nextSettings);
         void refresh();
       }),
@@ -175,11 +193,10 @@ export function CapsuleApp() {
           return;
         }
         if (pending.length === 0) {
-          await capsuleHide();
+          await syncEmptyWindow(pinnedRef.current);
           return;
         }
         const height = capsuleExpandedHeight(pending.length);
-        await applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
         await capsuleShow(CAPSULE_EXPANDED_WIDTH, height);
         scheduleCollapse();
       }),
@@ -187,34 +204,39 @@ export function CapsuleApp() {
     return () => {
       void Promise.all(unlisteners).then((fns) => fns.forEach((fn) => fn()));
     };
-  }, [refresh, scheduleCollapse]);
+  }, [refresh, scheduleCollapse, syncEmptyWindow]);
 
 
-  // 窗口刚创建时事件可能已错过：只要有待处理项就主动展开并显示
+  // 窗口刚创建时事件可能已错过：从 0 条进入待处理时主动弹出；仅条数增减时只调整高度不重复 show
   useEffect(() => {
+    const prev = prevItemCountRef.current;
+    prevItemCountRef.current = items.length;
     if (items.length === 0) {
       return;
     }
-    dispatch({ type: "expand" });
     const height = capsuleExpandedHeight(items.length);
-    void applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
-    void capsuleShow(CAPSULE_EXPANDED_WIDTH, height);
-    scheduleCollapse();
+    if (prev === 0) {
+      dispatch({ type: "expand" });
+      void capsuleShow(CAPSULE_EXPANDED_WIDTH, height);
+      scheduleCollapse();
+    } else if (expandedRef.current) {
+      void applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
+    }
     // 只在条数变化时触发，避免用户手动收起后被立刻弹开
   }, [items.length, scheduleCollapse]);
 
   const expand = useCallback(async () => {
     dispatch({ type: "expand" });
     const height = capsuleExpandedHeight(items.length);
-    await applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
     await capsuleShow(CAPSULE_EXPANDED_WIDTH, height);
     scheduleCollapse();
   }, [items.length, scheduleCollapse]);
 
   const collapse = useCallback(async () => {
+    clearCollapseTimer();
     dispatch({ type: "collapse" });
-    await applyWindowSize(CAPSULE_COLLAPSED_WIDTH, CAPSULE_COLLAPSED_HEIGHT);
-  }, []);
+    await capsuleShow(CAPSULE_COLLAPSED_WIDTH, CAPSULE_COLLAPSED_HEIGHT);
+  }, [clearCollapseTimer]);
 
   const act = useCallback(
     async (item: ReminderView, action: "done" | "skip" | "snooze", minutes = 10) => {
@@ -241,9 +263,7 @@ export function CapsuleApp() {
         }
         // 用本次 refresh 的真实结果判断是否还有待处理项，避免读到旧闭包里的 items
         const pending = await refresh();
-        if (pending.length === 0) {
-          await capsuleHide();
-        } else {
+        if (pending.length > 0) {
           // 还有待处理项：保持展开并把窗口尺寸校正回展开态，不依赖上一帧状态
           dispatch({ type: "expand" });
           const height = capsuleExpandedHeight(pending.length);
@@ -259,10 +279,15 @@ export function CapsuleApp() {
     [refresh],
   );
 
-  const openSource = useCallback(async (item: ReminderView) => {
-    await revealCard(item.producerCardId);
-    await capsuleHide();
-  }, []);
+  const openSource = useCallback(
+    async (item: ReminderView) => {
+      await revealCard(item.producerCardId);
+      clearCollapseTimer();
+      dispatch({ type: "collapse" });
+      await syncEmptyWindow(pinnedRef.current);
+    },
+    [clearCollapseTimer, syncEmptyWindow],
+  );
 
   // 隐藏超过 5 分钟自毁窗口：下次到点由 ensure_capsule_window 重新创建，避免常驻空窗口
   useEffect(() => {

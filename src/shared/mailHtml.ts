@@ -58,7 +58,8 @@ const TAG_STYLES: Record<string, string> = {
   li: "margin:0 0 4px",
   blockquote:
     "margin:0 0 12px;padding-left:12px;border-left:3px solid #cbd5e1;color:#475569",
-  hr: "border:0;border-top:1px solid #e2e8f0;margin:16px 0",
+  hr: "border:0;border-top:1px solid #cbd5e1;margin:14px 0",
+  img: "max-width:100%;height:auto",
   code: "font-family:Consolas,Menlo,monospace;font-size:13px;background:#f1f5f9;padding:1px 4px;border-radius:4px",
   pre: "margin:0 0 12px;padding:10px 12px;background:#f1f5f9;border-radius:8px;font-family:Consolas,Menlo,monospace;font-size:13px;overflow:auto",
 };
@@ -264,12 +265,122 @@ export function buildReplySubject(subject: string): string {
   return `Re: ${trimmed}`;
 }
 
+/** 构造不重复叠加 `Fwd:` 前缀的转发主题 */
+export function buildForwardSubject(subject: string): string {
+  const trimmed = subject.trim();
+  if (!trimmed) {
+    return "Fwd: (无主题)";
+  }
+  if (/^(fwd?|转发)\s*[:：]/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `Fwd: ${trimmed}`;
+}
+
+/** 判断 HTML 是否包含实质内容（文本或内嵌图片，兼容纯图签名） */
+export function hasSignatureContent(html: string): boolean {
+  if (!html.trim()) {
+    return false;
+  }
+  return htmlToPlainText(html).length > 0 || /<img\b/i.test(html);
+}
+
+/** 为签名片段补上与正文区隔开的分隔横线（避免重复叠加） */
+function withSignatureDivider(signatureHtml: string): string {
+  if (!signatureHtml) {
+    return "";
+  }
+  return /^<hr\b[^>]*>/i.test(signatureHtml)
+    ? signatureHtml
+    : `<hr>${signatureHtml}`;
+}
+
+/**
+ * 将账号签名插入或替换为新账号签名（正文与签名之间保留横线分隔，参考 Foxmail）。
+ * - 回复/转发场景下插在首个 `<blockquote>` 引用块之前；
+ * - 新建邮件场景下保留顶部空行，把横线与签名附在正文末尾；
+ * - 切换账号或剥离签名时连带其紧邻前置 `<hr>` 一并替换/移除。
+ */
+export function applySignatureToBodyHtml(
+  currentHtml: string,
+  previousSignatureHtml: string,
+  nextSignatureHtml: string,
+): string {
+  const prevClean = hasSignatureContent(previousSignatureHtml)
+    ? previousSignatureHtml.trim()
+    : "";
+  const nextClean = hasSignatureContent(nextSignatureHtml)
+    ? nextSignatureHtml.trim()
+    : "";
+  const nextBlock = withSignatureDivider(nextClean);
+
+  let base = currentHtml;
+  if (prevClean) {
+    const idx = base.lastIndexOf(prevClean);
+    if (idx >= 0) {
+      const before = base.slice(0, idx);
+      const hrMatch = before.match(/<hr\b[^>]*>\s*$/i);
+      const replaceStart = hrMatch ? idx - hrMatch[0].length : idx;
+      return `${base.slice(0, replaceStart)}${nextBlock}${base.slice(idx + prevClean.length)}`;
+    }
+  }
+  if (!nextBlock) {
+    return base;
+  }
+
+  const quoteIdx = base.search(/<blockquote\b/i);
+  if (quoteIdx >= 0) {
+    return `${base.slice(0, quoteIdx)}${nextBlock}${base.slice(quoteIdx)}`;
+  }
+  const leading = base.trim() ? base : "<p></p>";
+  return `${leading}${nextBlock}`;
+}
+
 function escapeQuoteHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function buildQuotedBody(params: {
+  label: string;
+  sender: string;
+  recipients: string;
+  subject: string;
+  dateDisplay: string;
+  bodyHtml?: string | null;
+  bodyText?: string | null;
+}): { bodyHtml: string; bodyText: string } {
+  const plainSource = (
+    params.bodyText?.trim() ||
+    htmlToPlainText(params.bodyHtml ?? "")
+  ).slice(0, 6000);
+
+  const metaHtml = [
+    `发件人：${escapeQuoteHtml(params.sender || "（未知）")}`,
+    params.dateDisplay ? `时间：${escapeQuoteHtml(params.dateDisplay)}` : "",
+    params.recipients ? `收件人：${escapeQuoteHtml(params.recipients)}` : "",
+    `主题：${escapeQuoteHtml(params.subject || "（无主题）")}`,
+  ]
+    .filter(Boolean)
+    .join("<br>");
+
+  const quotedBodyHtml = plainSource
+    ? plainSource
+        .split(/\r?\n/)
+        .map((line) => `<p>${escapeQuoteHtml(line) || "<br>"}</p>`)
+        .join("")
+    : "<p></p>";
+
+  const bodyHtml = `<p></p><blockquote><p><strong>-------- ${params.label} --------</strong></p><p>${metaHtml}</p>${quotedBodyHtml}</blockquote>`;
+  const bodyText = `\n\n-------- ${params.label} --------\n发件人：${params.sender}\n${
+    params.dateDisplay ? `时间：${params.dateDisplay}\n` : ""
+  }${params.recipients ? `收件人：${params.recipients}\n` : ""}主题：${
+    params.subject
+  }\n\n${plainSource}`;
+  return { bodyHtml, bodyText };
 }
 
 /** 根据原邮件信息生成回复/全部回复草稿（带顶部输入空行与原始邮件引用） */
@@ -304,34 +415,15 @@ export function buildReplyDraft(params: {
       })
     : [];
 
-  const replySubject = buildReplySubject(params.subject);
-  const plainSource = (
-    params.bodyText?.trim() ||
-    htmlToPlainText(params.bodyHtml ?? "")
-  ).slice(0, 6000);
-
-  const metaHtml = [
-    `发件人：${escapeQuoteHtml(params.sender || "（未知）")}`,
-    params.dateDisplay ? `时间：${escapeQuoteHtml(params.dateDisplay)}` : "",
-    params.recipients ? `收件人：${escapeQuoteHtml(params.recipients)}` : "",
-    `主题：${escapeQuoteHtml(params.subject || "（无主题）")}`,
-  ]
-    .filter(Boolean)
-    .join("<br>");
-
-  const quotedBodyHtml = plainSource
-    ? plainSource
-        .split(/\r?\n/)
-        .map((line) => `<p>${escapeQuoteHtml(line) || "<br>"}</p>`)
-        .join("")
-    : "<p></p>";
-
-  const bodyHtml = `<p></p><blockquote><p><strong>-------- 原始邮件 --------</strong></p><p>${metaHtml}</p>${quotedBodyHtml}</blockquote>`;
-  const bodyText = `\n\n-------- 原始邮件 --------\n发件人：${params.sender}\n${
-    params.dateDisplay ? `时间：${params.dateDisplay}\n` : ""
-  }${params.recipients ? `收件人：${params.recipients}\n` : ""}主题：${
-    params.subject
-  }\n\n${plainSource}`;
+  const { bodyHtml, bodyText } = buildQuotedBody({
+    label: "原始邮件",
+    sender: params.sender,
+    recipients: params.recipients,
+    subject: params.subject,
+    dateDisplay: params.dateDisplay,
+    bodyHtml: params.bodyHtml,
+    bodyText: params.bodyText,
+  });
 
   return {
     id: "",
@@ -339,7 +431,41 @@ export function buildReplyDraft(params: {
     toAddrs,
     ccAddrs,
     bccAddrs: [],
-    subject: replySubject,
+    subject: buildReplySubject(params.subject),
+    bodyHtml,
+    bodyText,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+}
+
+/** 根据原邮件信息生成转发草稿（收件人留空、主题加 Fwd:、附带转发邮件元信息与原文） */
+export function buildForwardDraft(params: {
+  accountId: string;
+  sender: string;
+  recipients: string;
+  subject: string;
+  dateDisplay: string;
+  bodyHtml?: string | null;
+  bodyText?: string | null;
+}): MailDraft {
+  const { bodyHtml, bodyText } = buildQuotedBody({
+    label: "转发邮件",
+    sender: params.sender,
+    recipients: params.recipients,
+    subject: params.subject,
+    dateDisplay: params.dateDisplay,
+    bodyHtml: params.bodyHtml,
+    bodyText: params.bodyText,
+  });
+
+  return {
+    id: "",
+    accountId: params.accountId,
+    toAddrs: [],
+    ccAddrs: [],
+    bccAddrs: [],
+    subject: buildForwardSubject(params.subject),
     bodyHtml,
     bodyText,
     createdAt: 0,

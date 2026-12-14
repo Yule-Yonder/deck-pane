@@ -28,6 +28,7 @@ use crate::storage::mail_db::normalize_mail_folder;
 use crate::storage::mail_db::ContactRow;
 use crate::storage::mail_db::MailAccountRow;
 use crate::storage::mail_db::MailAccountSummary;
+use crate::storage::mail_db::MailAttachmentData;
 use crate::storage::mail_db::MailChannelSettings;
 use crate::storage::mail_db::MailDb;
 use crate::storage::mail_db::MailDraft;
@@ -784,8 +785,11 @@ fn ews_contact_to_row(
     }
 }
 
-/// 判断正文缓存是否需要重新拉取：未缓存，或缓存 HTML 仍残留无法渲染的 `cid:` 内嵌图片引用
+/// 判断正文缓存是否需要重新拉取：未缓存、尚未写过附件元数据，或缓存 HTML 仍残留无法渲染的 `cid:` 内嵌图片引用
 fn mail_body_needs_refresh(detail: &MailMessageDetail) -> bool {
+    if !detail.attachments_cached {
+        return true;
+    }
     match (detail.body_text.as_deref(), detail.body_html.as_deref()) {
         (None, None) => true,
         (_, Some(html)) => html.contains("cid:"),
@@ -1545,12 +1549,13 @@ pub async fn read_mail_detail(
             .mail_db
             .lock()
             .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
-        db.save_body_cache_in_folder(
+        db.save_body_and_attachments_cache_in_folder(
             &account_id,
             &folder,
             uid,
             body.text.as_deref(),
             body.html.as_deref(),
+            Some(&body.attachments),
         )?;
     }
 
@@ -1562,6 +1567,49 @@ pub async fn read_mail_detail(
         db.read_detail_in_folder(&account_id, &folder, uid)?
     };
     refreshed.ok_or_else(|| "本地缓存中未找到该邮件，请先同步邮箱".to_string())
+}
+
+/// 按需从 IMAP / Exchange 拉取单封邮件的独立附件完整载荷（供转发带入或下载保存）
+#[tauri::command]
+pub async fn fetch_mail_attachments(
+    state: State<'_, AppState>,
+    account_id: String,
+    uid: u32,
+    folder: Option<String>,
+) -> Result<Vec<MailAttachmentData>, String> {
+    if mail_privacy_locked(&state) {
+        return Err("邮件已锁定，请先解锁后再读取附件".to_string());
+    }
+    let folder = normalize_mail_folder(folder.as_deref()).to_string();
+    let (account, remote_id) = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        let account = db
+            .get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
+        let remote_id = db.read_remote_id_in_folder(&account_id, &folder, uid)?;
+        (account, remote_id)
+    };
+    let credentials = state.read_mail_credentials(&account_id)?;
+    let provider = account.provider.clone();
+    tokio::task::spawn_blocking(move || {
+        if is_exchange_account(&account) {
+            let item_id = remote_id
+                .ok_or_else(|| "缺少 Exchange 邮件 ItemId，请先刷新同步邮箱".to_string())?;
+            let target = build_ews_target(&account)?;
+            let auth = resolve_ews_auth(&account, &credentials)?;
+            ews_client::fetch_attachments(&target, &auth, &item_id)
+        } else {
+            let target = build_imap_target(&account);
+            let auth = resolve_imap_auth(&account, &credentials)?;
+            imap_client::fetch_attachments_in_folder(&target, &auth, &folder, uid)
+                .map_err(|err| presets::with_provider_hint(&provider, &err))
+        }
+    })
+    .await
+    .map_err(|err| format!("邮件附件拉取线程异常: {err}"))?
 }
 
 /// 标已读 / 标未读（双向同步 IMAP `\Seen` / EWS 与本地缓存）
@@ -1806,6 +1854,9 @@ fn default_channel_settings(account: &MailAccountRow) -> MailChannelSettings {
         ldap_bind_name: account.username.clone(),
         ldap_last_sync_at: None,
         ldap_last_error: None,
+        signature_enabled: false,
+        signature_html: String::new(),
+        signature_on_reply: true,
     }
 }
 
@@ -1895,6 +1946,9 @@ pub fn save_mail_channel_settings(
     let account_id = settings.account_id.trim().to_string();
     if account_id.is_empty() {
         return Err("缺少账号标识".to_string());
+    }
+    if settings.signature_html.len() > 4 * 1024 * 1024 {
+        return Err("签名图文内容过大，请压缩或裁剪签名图片后再保存（上限 4 MB）".to_string());
     }
     {
         let db = state
@@ -4806,6 +4860,8 @@ mod tests {
             seen: false,
             body_text: None,
             body_html: None,
+            attachments: Vec::new(),
+            attachments_cached: true,
         };
         // 完全未缓存 -> 需要拉取
         assert!(mail_body_needs_refresh(&detail));

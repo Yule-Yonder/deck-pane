@@ -11,6 +11,7 @@ import { METRO_TONE_RGB } from "../shared/metroTileStyle";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { ModalPortal } from "./ModalPortal";
 
 interface Props {
   card: CardInstance;
@@ -269,11 +270,12 @@ export function NotesCard({
       </CardShell>
 
       {editingNote && (
-        <div
-          data-hit-region="modal"
-          onClick={() => setEditingNote(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
-        >
+        <ModalPortal>
+          <div
+            data-hit-region="modal"
+            onClick={() => setEditingNote(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
+          >
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveModalNote}
@@ -343,6 +345,7 @@ export function NotesCard({
             </div>
           </form>
         </div>
+        </ModalPortal>
       )}
     </>
   );

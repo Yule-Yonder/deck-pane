@@ -23,6 +23,7 @@ import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { DockEdge } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { ModalPortal } from "./ModalPortal";
 
 interface ErrorBoundaryProps {
   onReset?: () => void;
@@ -471,11 +472,12 @@ export function PluginCardHost({
       </CardShell>
 
       {configOpen && cardType?.configSchema && (
-        <div
-          data-hit-region="modal"
-          onClick={() => setConfigOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
-        >
+        <ModalPortal>
+          <div
+            data-hit-region="modal"
+            onClick={() => setConfigOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
+          >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-80 rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
@@ -521,6 +523,7 @@ export function PluginCardHost({
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
     </>
   );

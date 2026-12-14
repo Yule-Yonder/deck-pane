@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CardContent } from "../components/CardContent";
 
 import { CardGalleryModal } from "../components/CardGalleryModal";
+import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
 
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 
@@ -1228,6 +1229,9 @@ export function DesktopApp() {
       }
       const target = event.target as HTMLElement | null;
       if (!target) return;
+      if (target.closest('[data-hit-region="modal"]')) {
+        return;
+      }
       if (target.closest("input, textarea, select, [contenteditable=true]")) {
         return;
       }
@@ -2037,6 +2041,8 @@ export function DesktopApp() {
       )}
 
 
+
+      <div id={DESKTOP_MODAL_ROOT_ID} className="relative z-[80]" />
 
       <CardGalleryModal
 

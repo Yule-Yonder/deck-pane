@@ -101,7 +101,28 @@ pub struct MailMessageHeader {
     pub seen: bool,
 }
 
-/// 邮件详情（含懒加载正文缓存）
+/// 邮件附件元数据（用于详情展示与按需转发判断，不含二进制内容）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAttachmentMeta {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: usize,
+}
+
+/// 邮件附件完整载荷（按需从 IMAP / EWS 拉取，供转发带入或下载保存）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAttachmentData {
+    pub name: String,
+    pub mime: String,
+    pub size: usize,
+    pub data_base64: String,
+    pub too_large: bool,
+}
+
+/// 邮件详情（含懒加载正文与附件元数据缓存）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailMessageDetail {
@@ -114,6 +135,10 @@ pub struct MailMessageDetail {
     pub seen: bool,
     pub body_text: Option<String>,
     pub body_html: Option<String>,
+    pub attachments: Vec<MailAttachmentMeta>,
+    /// 内部标记：是否已写过附件元数据缓存（旧版缓存为 false，打开详情时平滑补拉）
+    #[serde(skip_serializing)]
+    pub attachments_cached: bool,
 }
 
 /// 待写入缓存的邮件头元数据
@@ -140,8 +165,12 @@ pub struct MailOverviewSnapshot {
     pub total_unread: u32,
 }
 
-/// 发件与地址簿通道设置（与账号一对一；独立成表，避免改动既有账号查询的列序）
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+/// 发件、地址簿与图文签名通道设置（与账号一对一；独立成表，避免改动既有账号查询的列序）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailChannelSettings {
     pub account_id: String,
@@ -167,6 +196,37 @@ pub struct MailChannelSettings {
     pub ldap_last_sync_at: Option<i64>,
     /// 上次通讯录同步错误
     pub ldap_last_error: Option<String>,
+    /// 是否启用该账号的图文签名
+    #[serde(default)]
+    pub signature_enabled: bool,
+    /// 图文签名 HTML（支持富文本与内嵌 data:image/* 图片）
+    #[serde(default)]
+    pub signature_html: String,
+    /// 回复与转发时是否也自动插入签名
+    #[serde(default = "default_true")]
+    pub signature_on_reply: bool,
+}
+
+impl Default for MailChannelSettings {
+    fn default() -> Self {
+        Self {
+            account_id: String::new(),
+            smtp_host: String::new(),
+            smtp_port: 0,
+            smtp_tls_mode: String::new(),
+            smtp_auth: String::new(),
+            smtp_login: String::new(),
+            ldap_host: String::new(),
+            ldap_port: 0,
+            ldap_base_dn: String::new(),
+            ldap_bind_name: String::new(),
+            ldap_last_sync_at: None,
+            ldap_last_error: None,
+            signature_enabled: false,
+            signature_html: String::new(),
+            signature_on_reply: true,
+        }
+    }
 }
 
 /// 本地草稿（只存本机，不写服务器草稿箱）
@@ -315,6 +375,25 @@ impl MailDb {
             "mail_messages",
             "remote_id",
             "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(&conn, "mail_messages", "attachments_json", "TEXT")?;
+        ensure_column(
+            &conn,
+            "mail_channel_settings",
+            "signature_enabled",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            &conn,
+            "mail_channel_settings",
+            "signature_html",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            &conn,
+            "mail_channel_settings",
+            "signature_on_reply",
+            "INTEGER NOT NULL DEFAULT 1",
         )?;
         migrate_mail_messages_folder(&conn)?;
         conn.execute(
@@ -736,7 +815,7 @@ impl MailDb {
         self.update_seen_in_folder(account_id, "inbox", uid, seen)
     }
 
-    /// 读取指定文件夹单封邮件详情（含已缓存的正文）
+    /// 读取指定文件夹单封邮件详情（含已缓存的正文与附件元数据）
     pub fn read_detail_in_folder(
         &self,
         account_id: &str,
@@ -747,10 +826,16 @@ impl MailDb {
         self.conn
             .query_row(
                 "SELECT account_id, uid, subject, sender, recipients, date_display, seen,
-                        body_text, body_html
+                        body_text, body_html, attachments_json
                  FROM mail_messages WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
                 params![account_id, folder, uid],
                 |row| {
+                    let attachments_raw: Option<String> = row.get(9)?;
+                    let attachments_cached = attachments_raw.is_some();
+                    let attachments: Vec<MailAttachmentMeta> = attachments_raw
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .unwrap_or_default();
                     Ok(MailMessageDetail {
                         account_id: row.get(0)?,
                         uid: row.get(1)?,
@@ -761,6 +846,8 @@ impl MailDb {
                         seen: row.get::<_, i32>(6)? != 0,
                         body_text: row.get(7)?,
                         body_html: row.get(8)?,
+                        attachments,
+                        attachments_cached,
                     })
                 },
             )
@@ -805,6 +892,44 @@ impl MailDb {
         self.read_remote_id_in_folder(account_id, "inbox", uid)
     }
 
+    /// 写入指定文件夹邮件正文与附件元数据懒加载缓存
+    pub fn save_body_and_attachments_cache_in_folder(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u32,
+        body_text: Option<&str>,
+        body_html: Option<&str>,
+        attachments: Option<&[MailAttachmentMeta]>,
+    ) -> Result<(), String> {
+        let folder = normalize_mail_folder(Some(folder));
+        let attachments_json = attachments
+            .map(|items| serde_json::to_string(items).map_err(|err| err.to_string()))
+            .transpose()?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE mail_messages
+                 SET body_text = ?4,
+                     body_html = ?5,
+                     attachments_json = COALESCE(?6, attachments_json)
+                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                params![
+                    account_id,
+                    folder,
+                    uid,
+                    body_text,
+                    body_html,
+                    attachments_json
+                ],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err("本地缓存中未找到该邮件，无法写入正文缓存".to_string());
+        }
+        Ok(())
+    }
+
     /// 写入指定文件夹邮件正文懒加载缓存
     pub fn save_body_cache_in_folder(
         &self,
@@ -814,19 +939,9 @@ impl MailDb {
         body_text: Option<&str>,
         body_html: Option<&str>,
     ) -> Result<(), String> {
-        let folder = normalize_mail_folder(Some(folder));
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE mail_messages SET body_text = ?4, body_html = ?5
-                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-                params![account_id, folder, uid, body_text, body_html],
-            )
-            .map_err(|err| err.to_string())?;
-        if changed == 0 {
-            return Err("本地缓存中未找到该邮件，无法写入正文缓存".to_string());
-        }
-        Ok(())
+        self.save_body_and_attachments_cache_in_folder(
+            account_id, folder, uid, body_text, body_html, None,
+        )
     }
 
     /// 写入收件箱邮件正文懒加载缓存
@@ -842,7 +957,7 @@ impl MailDb {
 
     /* ---------------- 发件 / 地址簿通道设置 ---------------- */
 
-    /// 读取账号的发件与地址簿通道设置
+    /// 读取账号的发件、地址簿与签名通道设置
     pub fn get_channel_settings(
         &self,
         account_id: &str,
@@ -851,7 +966,8 @@ impl MailDb {
             .query_row(
                 "SELECT account_id, smtp_host, smtp_port, smtp_tls_mode, smtp_auth, smtp_login,
                         ldap_host, ldap_port, ldap_base_dn, ldap_bind_name,
-                        ldap_last_sync_at, ldap_last_error
+                        ldap_last_sync_at, ldap_last_error,
+                        signature_enabled, signature_html, signature_on_reply
                  FROM mail_channel_settings WHERE account_id = ?1",
                 params![account_id],
                 map_channel_settings,
@@ -860,15 +976,16 @@ impl MailDb {
             .map_err(|err| err.to_string())
     }
 
-    /// 写入（或更新）账号的发件与地址簿通道设置
+    /// 写入（或更新）账号的发件、地址簿与签名通道设置
     pub fn save_channel_settings(&self, settings: &MailChannelSettings) -> Result<(), String> {
         self.conn
             .execute(
                 "INSERT INTO mail_channel_settings (
                     account_id, smtp_host, smtp_port, smtp_tls_mode, smtp_auth, smtp_login,
                     ldap_host, ldap_port, ldap_base_dn, ldap_bind_name,
-                    ldap_last_sync_at, ldap_last_error
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    ldap_last_sync_at, ldap_last_error,
+                    signature_enabled, signature_html, signature_on_reply
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(account_id) DO UPDATE SET
                     smtp_host = excluded.smtp_host,
                     smtp_port = excluded.smtp_port,
@@ -880,7 +997,10 @@ impl MailDb {
                     ldap_base_dn = excluded.ldap_base_dn,
                     ldap_bind_name = excluded.ldap_bind_name,
                     ldap_last_sync_at = excluded.ldap_last_sync_at,
-                    ldap_last_error = excluded.ldap_last_error",
+                    ldap_last_error = excluded.ldap_last_error,
+                    signature_enabled = excluded.signature_enabled,
+                    signature_html = excluded.signature_html,
+                    signature_on_reply = excluded.signature_on_reply",
                 params![
                     settings.account_id,
                     settings.smtp_host,
@@ -894,6 +1014,9 @@ impl MailDb {
                     settings.ldap_bind_name,
                     settings.ldap_last_sync_at,
                     settings.ldap_last_error,
+                    if settings.signature_enabled { 1 } else { 0 },
+                    settings.signature_html,
+                    if settings.signature_on_reply { 1 } else { 0 },
                 ],
             )
             .map_err(|err| err.to_string())?;
@@ -1346,6 +1469,9 @@ fn map_channel_settings(row: &Row<'_>) -> rusqlite::Result<MailChannelSettings> 
         ldap_bind_name: row.get(9)?,
         ldap_last_sync_at: row.get(10)?,
         ldap_last_error: row.get(11)?,
+        signature_enabled: row.get::<_, i32>(12)? != 0,
+        signature_html: row.get(13)?,
+        signature_on_reply: row.get::<_, i32>(14)? != 0,
     })
 }
 
@@ -1709,6 +1835,9 @@ mod tests {
             ldap_bind_name: "DOMAIN\\user".to_string(),
             ldap_last_sync_at: None,
             ldap_last_error: None,
+            signature_enabled: true,
+            signature_html: "<p>运达科技</p><img src=\"data:image/png;base64,AA==\">".to_string(),
+            signature_on_reply: false,
         };
         assert!(db.get_channel_settings("acc-a").unwrap().is_none());
         db.save_channel_settings(&settings).unwrap();

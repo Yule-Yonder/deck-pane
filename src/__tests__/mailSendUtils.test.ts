@@ -10,10 +10,14 @@ import {
   searchContacts,
 } from "../shared/mailContacts";
 import {
+  applySignatureToBodyHtml,
+  buildForwardDraft,
+  buildForwardSubject,
   buildReplyDraft,
   buildReplySubject,
   extractEmailAddresses,
   extractInlineImages,
+  hasSignatureContent,
   htmlToPlainText,
   toEmailHtml,
 } from "../shared/mailHtml";
@@ -255,5 +259,54 @@ describe("邮件回复草稿构造", () => {
     const all = buildReplyDraft({ ...base, replyAll: true });
     expect(all.toAddrs).toEqual(["cwb@example.com"]);
     expect(all.ccAddrs).toEqual(["a01@example.com"]);
+  });
+
+  it("转发草稿保留转发元信息、不重复叠加 Fwd: 前缀且收件人留空", () => {
+    expect(buildForwardSubject("")).toBe("Fwd: (无主题)");
+    expect(buildForwardSubject("项目周报")).toBe("Fwd: 项目周报");
+    expect(buildForwardSubject("Fwd: 项目周报")).toBe("Fwd: 项目周报");
+    expect(buildForwardSubject("转发：项目周报")).toBe("转发：项目周报");
+
+    const draft = buildForwardDraft({
+      accountId: "acc-ent",
+      sender: "张三 <zs@example.com>",
+      recipients: "李四 <ls@example.com>",
+      subject: "项目周报",
+      dateDisplay: "12-14 09:00",
+      bodyText: "本周已完成联调。",
+    });
+    expect(draft.toAddrs).toEqual([]);
+    expect(draft.ccAddrs).toEqual([]);
+    expect(draft.subject).toBe("Fwd: 项目周报");
+    expect(draft.bodyHtml).toContain("-------- 转发邮件 --------");
+    expect(draft.bodyHtml).toContain("本周已完成联调。");
+  });
+
+  it("图文签名识别纯图片签名，并在回复引用块之前插入及随账号切换精确替换", () => {
+    const imgSig =
+      '<p>技术中心</p><p><img src="data:image/png;base64,AAAA" alt="logo.png"></p>';
+    const altSig = "<p>个人邮箱签名</p>";
+
+    expect(hasSignatureContent("<p></p>")).toBe(false);
+    expect(hasSignatureContent('<p><img src="data:image/png;base64,AAAA"></p>')).toBe(
+      true,
+    );
+
+    const newMail = applySignatureToBodyHtml("", "", imgSig);
+    expect(newMail).toBe(`<p></p><hr>${imgSig}`);
+
+    const swapped = applySignatureToBodyHtml(newMail, imgSig, altSig);
+    expect(swapped).toBe(`<p></p><hr>${altSig}`);
+
+    const replyQuote =
+      "<p></p><blockquote><p><strong>-------- 原始邮件 --------</strong></p><p>内容</p></blockquote>";
+    const withReplySig = applySignatureToBodyHtml(replyQuote, "", imgSig);
+    expect(withReplySig.indexOf(`<hr>${imgSig}`)).toBeGreaterThan(-1);
+    expect(withReplySig.indexOf(`<hr>${imgSig}`)).toBeLessThan(
+      withReplySig.indexOf("<blockquote>"),
+    );
+
+    const cleared = applySignatureToBodyHtml(withReplySig, imgSig, "");
+    expect(cleared).toBe(replyQuote);
   });
 });

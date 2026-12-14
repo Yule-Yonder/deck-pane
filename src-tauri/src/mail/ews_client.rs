@@ -14,11 +14,14 @@ use crate::mail::imap_client::{
     truncate_chars, FetchedBody, FetchedMessage, INLINE_IMAGE_MAX_BYTES, INLINE_IMAGE_TOTAL_BYTES,
     SNIPPET_MAX_CHARS,
 };
-use crate::mail::mime::{html_to_text, sanitize_outgoing_html, text_to_html, OutgoingMessage};
+use crate::mail::mime::{
+    html_to_text, sanitize_outgoing_html, text_to_html, OutgoingMessage, MAX_ATTACHMENT_BYTES,
+};
 use crate::mail::ntlm::{
     authenticate_message_with_binding, challenge_domains, negotiate_message_with_version,
     NtlmChannelBinding, NtlmIdentity,
 };
+use crate::storage::mail_db::{MailAttachmentData, MailAttachmentMeta};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use chrono::{DateTime, Local};
@@ -304,10 +307,14 @@ pub fn fetch_body(
         .trim()
         .to_string();
 
+    let attachments =
+        extract_ews_attachment_metas(msg, (!raw_body.is_empty()).then_some(raw_body.as_str()));
+
     if body_type.eq_ignore_ascii_case("Text") {
         return Ok(FetchedBody {
             text: (!raw_body.is_empty()).then_some(raw_body),
             html: None,
+            attachments,
         });
     }
 
@@ -317,11 +324,7 @@ pub fn fetch_body(
             let inline_ids: Vec<String> = msg
                 .descendants("FileAttachment")
                 .into_iter()
-                .filter(|att| {
-                    att.descendant_text("IsInline")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-                        || att.descendant_text("ContentId").is_some()
-                })
+                .filter(|att| is_ews_inline_attachment(att, Some(current_html.as_str())))
                 .filter_map(|att| {
                     att.find_descendant("AttachmentId")
                         .and_then(|node| node.attr("Id"))
@@ -342,7 +345,191 @@ pub fn fetch_body(
         .as_deref()
         .map(html_to_text)
         .filter(|value| !value.is_empty());
-    Ok(FetchedBody { text, html })
+    Ok(FetchedBody {
+        text,
+        html,
+        attachments,
+    })
+}
+
+/// 判断 Exchange `FileAttachment` 是否为正文内嵌图片
+fn is_ews_inline_attachment(att: &XmlNode, raw_html: Option<&str>) -> bool {
+    if att
+        .descendant_text("IsInline")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return true;
+    }
+    let Some(content_id) = att
+        .descendant_text("ContentId")
+        .map(|value| value.trim_matches(|ch| ch == '<' || ch == '>').trim())
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    let is_image = att
+        .descendant_text("ContentType")
+        .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("image/"));
+    if !is_image {
+        return false;
+    }
+    raw_html.is_some_and(|html| html.contains(content_id))
+}
+
+/// 从 EWS `GetItemResponseMessage` 抽取独立文件附件元数据
+fn extract_ews_attachment_metas(msg: &XmlNode, raw_html: Option<&str>) -> Vec<MailAttachmentMeta> {
+    msg.descendants("FileAttachment")
+        .into_iter()
+        .enumerate()
+        .filter(|(_, att)| !is_ews_inline_attachment(att, raw_html))
+        .map(|(idx, att)| {
+            let id = att
+                .find_descendant("AttachmentId")
+                .and_then(|node| node.attr("Id"))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("ews-{idx}"));
+            let name = att
+                .descendant_text("Name")
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("attachment")
+                .to_string();
+            let mime = att
+                .descendant_text("ContentType")
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let size = att
+                .descendant_text("Size")
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            MailAttachmentMeta {
+                id,
+                name,
+                mime,
+                size,
+            }
+        })
+        .collect()
+}
+
+/// 按邮件 ItemId 拉取 Exchange 独立文件附件完整载荷（供转发或下载）
+pub fn fetch_attachments(
+    target: &EwsTarget,
+    auth: &EwsAuth,
+    item_id: &str,
+) -> Result<Vec<MailAttachmentData>, String> {
+    let item_req = format!(
+        r#"<m:GetItem>
+  <m:ItemShape>
+    <t:BaseShape>IdOnly</t:BaseShape>
+    <t:BodyType>HTML</t:BodyType>
+    <t:AdditionalProperties>
+      <t:FieldURI FieldURI="item:Body"/>
+      <t:FieldURI FieldURI="item:Attachments"/>
+    </t:AdditionalProperties>
+  </m:ItemShape>
+  <m:ItemIds><t:ItemId Id="{}"/></m:ItemIds>
+</m:GetItem>"#,
+        xml_escape(item_id)
+    );
+    let doc = execute_soap(target, auth, &item_req)?;
+    let msg = first_response_message(&doc, "GetItemResponseMessage")?;
+    ensure_ews_success(msg, "读取 Exchange 附件清单失败")?;
+
+    let raw_html = msg
+        .find_descendant("Body")
+        .map(|node| node.full_text())
+        .unwrap_or_default();
+    let metas = extract_ews_attachment_metas(
+        msg,
+        (!raw_html.trim().is_empty()).then_some(raw_html.as_str()),
+    );
+    if metas.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::with_capacity(metas.len());
+    let mut fetch_ids = Vec::new();
+    for meta in &metas {
+        if meta.size > MAX_ATTACHMENT_BYTES {
+            out.push(MailAttachmentData {
+                name: meta.name.clone(),
+                mime: meta.mime.clone(),
+                size: meta.size,
+                data_base64: String::new(),
+                too_large: true,
+            });
+        } else {
+            fetch_ids.push(meta.id.clone());
+        }
+    }
+    if fetch_ids.is_empty() {
+        return Ok(out);
+    }
+
+    for chunk in fetch_ids.chunks(8) {
+        let ids_xml: String = chunk
+            .iter()
+            .map(|id| format!(r#"<t:AttachmentId Id="{}"/>"#, xml_escape(id)))
+            .collect::<Vec<_>>()
+            .join("");
+        let req = format!(
+            r#"<m:GetAttachment>
+  <m:AttachmentIds>{ids_xml}</m:AttachmentIds>
+</m:GetAttachment>"#
+        );
+        let att_doc = execute_soap(target, auth, &req)?;
+        out.extend(parse_ews_attachment_payloads(&att_doc));
+    }
+    Ok(out)
+}
+
+/// 解析 EWS `GetAttachment` 响应中的独立附件载荷
+fn parse_ews_attachment_payloads(doc: &XmlNode) -> Vec<MailAttachmentData> {
+    let mut result = Vec::new();
+    for att in doc.descendants("FileAttachment") {
+        let name = att
+            .descendant_text("Name")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("attachment")
+            .to_string();
+        let mime = att
+            .descendant_text("ContentType")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let compact_b64: String = att
+            .descendant_text("Content")
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        let Ok(raw) = BASE64_STANDARD.decode(&compact_b64) else {
+            continue;
+        };
+        let size = raw.len();
+        if size > MAX_ATTACHMENT_BYTES {
+            result.push(MailAttachmentData {
+                name,
+                mime,
+                size,
+                data_base64: String::new(),
+                too_large: true,
+            });
+        } else {
+            result.push(MailAttachmentData {
+                name,
+                mime,
+                size,
+                data_base64: compact_b64,
+                too_large: false,
+            });
+        }
+    }
+    result
 }
 
 /// 批量拉取内嵌图片附件并转为 `(content_id, data_url)`
@@ -1735,5 +1922,77 @@ mod tests {
         let rendered = format!("{auth:?}");
         assert!(rendered.contains("<REDACTED>"));
         assert!(!rendered.contains("super-secret-exchange-pw"));
+    }
+
+    #[test]
+    fn extracts_non_inline_ews_attachments_metadata_and_payloads() {
+        let get_item_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+  <s:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:Items>
+            <t:Message>
+              <t:Body BodyType="HTML">&lt;p&gt;正文&lt;img src="cid:logo@corp"&gt;&lt;/p&gt;</t:Body>
+              <t:Attachments>
+                <t:FileAttachment>
+                  <t:AttachmentId Id="att-inline"/>
+                  <t:Name>logo.png</t:Name>
+                  <t:ContentType>image/png</t:ContentType>
+                  <t:Size>128</t:Size>
+                  <t:ContentId>logo@corp</t:ContentId>
+                  <t:IsInline>true</t:IsInline>
+                </t:FileAttachment>
+                <t:FileAttachment>
+                  <t:AttachmentId Id="att-pdf"/>
+                  <t:Name>方案.pdf</t:Name>
+                  <t:ContentType>application/pdf</t:ContentType>
+                  <t:Size>1024</t:Size>
+                  <t:IsInline>false</t:IsInline>
+                </t:FileAttachment>
+              </t:Attachments>
+            </t:Message>
+          </m:Items>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </s:Body>
+</s:Envelope>"#;
+        let nodes = parse_xml(get_item_xml).unwrap();
+        let msg = first_response_message(&nodes[0], "GetItemResponseMessage").unwrap();
+        let metas =
+            extract_ews_attachment_metas(msg, Some(r#"<p>正文<img src="cid:logo@corp"></p>"#));
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].id, "att-pdf");
+        assert_eq!(metas[0].name, "方案.pdf");
+        assert_eq!(metas[0].mime, "application/pdf");
+        assert_eq!(metas[0].size, 1024);
+
+        let get_att_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+  <s:Body>
+    <m:GetAttachmentResponse>
+      <m:ResponseMessages>
+        <m:GetAttachmentResponseMessage ResponseClass="Success">
+          <m:Attachments>
+            <t:FileAttachment>
+              <t:AttachmentId Id="att-pdf"/>
+              <t:Name>方案.pdf</t:Name>
+              <t:ContentType>application/pdf</t:ContentType>
+              <t:Content>JVBERi0xLjQK</t:Content>
+            </t:FileAttachment>
+          </m:Attachments>
+        </m:GetAttachmentResponseMessage>
+      </m:ResponseMessages>
+    </m:GetAttachmentResponse>
+  </s:Body>
+</s:Envelope>"#;
+        let att_nodes = parse_xml(get_att_xml).unwrap();
+        let payloads = parse_ews_attachment_payloads(&att_nodes[0]);
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].name, "方案.pdf");
+        assert_eq!(payloads[0].data_base64, "JVBERi0xLjQK");
+        assert!(!payloads[0].too_large);
     }
 }

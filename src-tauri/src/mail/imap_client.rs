@@ -1,8 +1,10 @@
 // IMAP 短连接客户端：TLS/STARTTLS 建连、登录后 RFC 2971 ID 声明、
 // LOGIN/PLAIN/XOAUTH2 认证、邮件头批量拉取、正文按 UID 懒加载与 \Seen 标记同步
+use crate::mail::mime::MAX_ATTACHMENT_BYTES;
 use crate::mail::presets::build_imap_id_command;
 use crate::mail::presets::preset_for;
 use crate::mail::presets::TlsMode;
+use crate::storage::mail_db::{MailAttachmentData, MailAttachmentMeta};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use imap::types::Flag;
@@ -122,11 +124,12 @@ pub struct FetchedMessage {
     pub seen: bool,
 }
 
-/// 邮件正文（纯文本与 HTML 可能并存）
+/// 邮件正文（纯文本、HTML 与独立附件元数据可能并存）
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FetchedBody {
     pub text: Option<String>,
     pub html: Option<String>,
+    pub attachments: Vec<MailAttachmentMeta>,
 }
 
 impl FetchedBody {
@@ -444,6 +447,34 @@ pub fn fetch_body(target: &ImapTarget, auth: &ImapAuth, uid: u32) -> Result<Fetc
     fetch_body_in_folder(target, auth, "inbox", uid)
 }
 
+/// 按文件夹与 UID 拉取单封邮件的独立附件完整载荷（供转发或下载）
+pub fn fetch_attachments_in_folder(
+    target: &ImapTarget,
+    auth: &ImapAuth,
+    folder: &str,
+    uid: u32,
+) -> Result<Vec<MailAttachmentData>, String> {
+    let want_sent = folder.trim().eq_ignore_ascii_case("sent");
+    run_with_auth(target, auth, &|session| {
+        let mailbox = if want_sent {
+            resolve_sent_folder(session)?
+        } else {
+            "INBOX".to_string()
+        };
+        session
+            .select(&mailbox)
+            .map_err(|err| format!("打开邮箱文件夹（{mailbox}）失败: {err}"))?;
+        let fetches = session
+            .uid_fetch(uid.to_string().as_str(), "(UID BODY.PEEK[])")
+            .map_err(|err| format!("拉取邮件附件失败: {err}"))?;
+        let raw = fetches
+            .iter()
+            .find_map(|fetch| fetch.body())
+            .ok_or_else(|| "未获取到邮件原始内容".to_string())?;
+        Ok(parse_attachments(raw))
+    })
+}
+
 /// 同步指定文件夹单封邮件的 `\Seen` 标记到 IMAP 服务器
 pub fn store_seen_in_folder(
     target: &ImapTarget,
@@ -649,7 +680,9 @@ pub fn parse_body(raw: &[u8]) -> FetchedBody {
     };
 
     let text = first_native_text(&message).map(|body| truncate_chars(&body, BODY_MAX_CHARS));
-    let html = first_native_html(&message).map(|body| {
+    let raw_html = first_native_html(&message);
+    let attachments = extract_attachment_metas(&message, raw_html.as_deref());
+    let html = raw_html.map(|body| {
         // 内嵌图片（cid:）在离线阅读时无法解析，就地转成 data URL 供沙箱只读渲染
         let inlined = inline_cid_images(&body, &message);
         truncate_chars(&inlined, HTML_MAX_CHARS)
@@ -663,9 +696,116 @@ pub fn parse_body(raw: &[u8]) -> FetchedBody {
         return FetchedBody {
             text: fallback,
             html: None,
+            attachments,
         };
     }
-    FetchedBody { text, html }
+    FetchedBody {
+        text,
+        html,
+        attachments,
+    }
+}
+
+/// 判断 MIME 附件是否为已被 HTML `cid:` 引用的内嵌图片
+fn is_inlined_cid_image(part: &mail_parser::MessagePart<'_>, raw_html: Option<&str>) -> bool {
+    let Some(content_id) = part
+        .content_id()
+        .map(str::trim)
+        .map(|value| value.trim_matches(['<', '>']))
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    let Some(content_type) = part.content_type() else {
+        return false;
+    };
+    if !content_type.ctype().eq_ignore_ascii_case("image") {
+        return false;
+    }
+    let is_inline_disp = part
+        .content_disposition()
+        .is_some_and(|disp| disp.ctype().eq_ignore_ascii_case("inline"));
+    if is_inline_disp {
+        return true;
+    }
+    let encoded_cid = content_id.replace('@', "%40");
+    raw_html.is_some_and(|html| html.contains(content_id) || html.contains(&encoded_cid))
+}
+
+/// 抽取单封邮件的独立附件列表（过滤已在正文内嵌的 cid 图片）
+fn collect_standalone_attachments(
+    message: &Message<'_>,
+    raw_html: Option<&str>,
+) -> Vec<(String, String, Vec<u8>)> {
+    let mut items = Vec::new();
+    for (idx, part) in message.attachments().enumerate() {
+        if is_inlined_cid_image(&part, raw_html) {
+            continue;
+        }
+        let bytes = part.decoded();
+        let name = part
+            .attachment_name()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("attachment-{}", idx + 1));
+        let mime = part
+            .content_type()
+            .map(|ct| {
+                let sub = ct.subtype().unwrap_or("octet-stream");
+                format!("{}/{}", ct.ctype(), sub)
+            })
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        items.push((name, mime, bytes.into_owned()));
+    }
+    items
+}
+
+fn extract_attachment_metas(
+    message: &Message<'_>,
+    raw_html: Option<&str>,
+) -> Vec<MailAttachmentMeta> {
+    collect_standalone_attachments(message, raw_html)
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (name, mime, bytes))| MailAttachmentMeta {
+            id: format!("imap-{idx}"),
+            name,
+            mime,
+            size: bytes.len(),
+        })
+        .collect()
+}
+
+/// 从原始 MIME 邮件解析独立附件完整载荷（超限附件仅标记 too_large）
+pub fn parse_attachments(raw: &[u8]) -> Vec<MailAttachmentData> {
+    let Some(message) = MessageParser::new().parse(raw) else {
+        return Vec::new();
+    };
+    let raw_html = first_native_html(&message);
+    collect_standalone_attachments(&message, raw_html.as_deref())
+        .into_iter()
+        .map(|(name, mime, bytes)| {
+            let size = bytes.len();
+            if size > MAX_ATTACHMENT_BYTES {
+                MailAttachmentData {
+                    name,
+                    mime,
+                    size,
+                    data_base64: String::new(),
+                    too_large: true,
+                }
+            } else {
+                MailAttachmentData {
+                    name,
+                    mime,
+                    size,
+                    data_base64: BASE64_STANDARD.encode(&bytes),
+                    too_large: false,
+                }
+            }
+        })
+        .collect()
 }
 
 /// 将 HTML 中的 `cid:` 内嵌图片引用替换为 `data:` URL（受单图与总预算限制）
@@ -1060,5 +1200,51 @@ Content-ID: <logo1@local>\r\n\
         );
         assert_eq!(truncate_chars("中文", 10), "中文");
         assert_eq!(truncate_chars("中文字符", 3), "中文字…");
+    }
+
+    #[test]
+    fn separates_inline_cid_images_from_standalone_attachments() {
+        let png_b64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let pdf_bytes = b"%PDF-1.4\nfake-pdf-content";
+        let built = crate::mail::mime::build(&crate::mail::mime::OutgoingMessage {
+            from: "sender@example.com".to_string(),
+            from_name: "发件人".to_string(),
+            to: vec!["rcpt@example.com".to_string()],
+            subject: "带内嵌图与附件".to_string(),
+            body_html: "<p>正文</p><img src=\"cid:sig1@deck-pane\">".to_string(),
+            inline_images: vec![crate::mail::mime::InlineImage {
+                content_id: "sig1@deck-pane".to_string(),
+                mime: "image/png".to_string(),
+                data: BASE64_STANDARD.decode(png_b64).unwrap(),
+            }],
+            attachments: vec![crate::mail::mime::Attachment {
+                name: "需求说明书.pdf".to_string(),
+                mime: "application/pdf".to_string(),
+                data: pdf_bytes.to_vec(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let body = parse_body(&built);
+        assert!(body
+            .html
+            .as_deref()
+            .unwrap()
+            .contains("data:image/png;base64,"));
+        assert_eq!(body.attachments.len(), 1);
+        assert_eq!(body.attachments[0].name, "需求说明书.pdf");
+        assert_eq!(body.attachments[0].mime, "application/pdf");
+        assert_eq!(body.attachments[0].size, pdf_bytes.len());
+
+        let payloads = parse_attachments(&built);
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].name, "需求说明书.pdf");
+        assert!(!payloads[0].too_large);
+        assert_eq!(
+            BASE64_STANDARD.decode(&payloads[0].data_base64).unwrap(),
+            pdf_bytes
+        );
     }
 }

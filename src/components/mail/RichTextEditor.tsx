@@ -46,6 +46,10 @@ interface Props {
   placeholder?: string;
   /** 是否处于全屏编辑态（扩大正文最小高度） */
   fullscreen?: boolean;
+  /** 紧凑模式（用于设置页签名编辑器） */
+  compact?: boolean;
+  /** 外部内容同步令牌：仅在主动切换/注入初始内容时递增，避免输入期间重置光标 */
+  syncToken?: number | string;
   /** 测试标识 */
   testId?: string;
 }
@@ -91,6 +95,8 @@ export function RichTextEditor({
   disabled = false,
   placeholder = "写点什么…",
   fullscreen = false,
+  compact = false,
+  syncToken,
   testId,
 }: Props) {
   // 选区变化不触发 React 重渲染，这里手动刷新工具条的激活态
@@ -99,13 +105,13 @@ export function RichTextEditor({
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkDraft, setLinkDraft] = useState("https://");
   const linkInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSyncTokenRef = useRef(syncToken);
 
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
         heading: { levels: [2, 3] },
         codeBlock: false,
-        horizontalRule: false,
       }),
       Underline,
       Link.configure({ openOnClick: false, autolink: true }),
@@ -116,7 +122,9 @@ export function RichTextEditor({
     editable: !disabled,
     editorProps: {
       attributes: {
-        class: `outline-none focus:outline-none ${fullscreen ? "min-h-[360px]" : "min-h-[220px]"}`,
+        class: `outline-none focus:outline-none ${
+          fullscreen ? "min-h-[360px]" : compact ? "min-h-[140px]" : "min-h-[220px]"
+        }`,
       },
     },
     onUpdate: ({ editor: instance }) => {
@@ -131,6 +139,14 @@ export function RichTextEditor({
       editor.setEditable(!disabled);
     }
   }, [editor, disabled]);
+
+  useEffect(() => {
+    if (!editor || syncToken === undefined || syncToken === lastSyncTokenRef.current) {
+      return;
+    }
+    lastSyncTokenRef.current = syncToken;
+    editor.commands.setContent(initialHtml, { emitUpdate: false });
+  }, [editor, initialHtml, syncToken]);
 
   /** 把图片插入正文（走内嵌图片，不进附件列表） */
   const insertImages = async (files: File[]) => {

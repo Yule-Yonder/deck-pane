@@ -28,6 +28,9 @@ const ipcMocks = vi.hoisted(() => ({
     (accountId?: string | null, limit?: number, folder?: string) => Promise<MailOverview>
   >(),
   readMailDetail: vi.fn(),
+  fetchMailAttachments: vi.fn(),
+  getMailChannelSettings: vi.fn(),
+  saveMailChannelSettings: vi.fn(),
   setMailSeen: vi.fn(),
   openExternalUrl: vi.fn(),
   upsertMailAccount: vi.fn(),
@@ -207,6 +210,25 @@ beforeEach(() => {
     },
   );
   ipcMocks.setMailSeen.mockResolvedValue(undefined);
+  ipcMocks.fetchMailAttachments.mockResolvedValue([]);
+  ipcMocks.getMailChannelSettings.mockImplementation(async (accountId: string) => ({
+    accountId,
+    smtpHost: "",
+    smtpPort: 587,
+    smtpTlsMode: "starttls",
+    smtpAuth: "plain",
+    smtpLogin: "",
+    ldapHost: "",
+    ldapPort: 389,
+    ldapBaseDn: "",
+    ldapBindName: "",
+    ldapLastSyncAt: null,
+    ldapLastError: null,
+    signatureEnabled: false,
+    signatureHtml: "",
+    signatureOnReply: true,
+  }));
+  ipcMocks.saveMailChannelSettings.mockImplementation(async (settings) => settings);
   ipcMocks.openExternalUrl.mockResolvedValue(undefined);
   ipcMocks.upsertMailAccount.mockResolvedValue({ ...QQ_ACCOUNT });
   ipcMocks.deleteMailAccount.mockResolvedValue(undefined);
@@ -447,6 +469,70 @@ describe("邮箱卡片详情、已读同步、回复与网页端打开", () => {
     fireEvent.click(rowReply);
     const compose = await screen.findByTestId("mail-compose");
     expect(within(compose).getByText("alice@example.com")).toBeInTheDocument();
+  });
+
+  it("详情与列表支持「转发」，自动拉取原邮件附件并生成 Fwd: 草稿", async () => {
+    ipcMocks.readMailDetail.mockResolvedValue(
+      buildDetail(QQ_UNREAD, {
+        sender: "Alice <alice@example.com>",
+        recipients: "me@qq.com",
+        bodyText: "请查收附件报价单。",
+        attachments: [
+          {
+            id: "imap-0",
+            name: "报价单.pdf",
+            mime: "application/pdf",
+            size: 1024,
+          },
+        ],
+      }),
+    );
+    ipcMocks.fetchMailAttachments.mockResolvedValue([
+      {
+        name: "报价单.pdf",
+        mime: "application/pdf",
+        size: 1024,
+        dataBase64: "JVBERi0xLjQK",
+        tooLarge: false,
+      },
+    ]);
+    renderMailCard();
+
+    fireEvent.click(
+      await screen.findByTestId("mail-item-acc-qq-101", {}, { timeout: 5000 }),
+    );
+    const attBox = await screen.findByTestId("mail-detail-attachments");
+    expect(attBox).toHaveTextContent("报价单.pdf");
+
+    fireEvent.click(screen.getByTestId("mail-forward"));
+    const compose = await screen.findByTestId("mail-compose", {}, { timeout: 5000 });
+    expect(ipcMocks.fetchMailAttachments).toHaveBeenCalledWith("acc-qq", 101, "inbox");
+    expect(
+      (screen.getByTestId("mail-compose-subject") as HTMLInputElement).value,
+    ).toBe("Fwd: QQ 未读邮件");
+    expect(within(compose).getByText("报价单.pdf")).toBeInTheDocument();
+  });
+
+  it("设置弹窗「签名」页签支持配置并保存账号图文签名开关", async () => {
+    renderMailCard();
+
+    fireEvent.click(await screen.findByTestId("mail-config", {}, { timeout: 5000 }));
+    fireEvent.click(await screen.findByTestId("mail-settings-tab-signature"));
+
+    const toggle = await screen.findByTestId("mail-signature-enabled");
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByTestId("mail-signature-save"));
+
+    await waitFor(() => expect(ipcMocks.saveMailChannelSettings).toHaveBeenCalledTimes(1));
+    expect(ipcMocks.saveMailChannelSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: "acc-qq",
+        signatureEnabled: true,
+      }),
+    );
+    expect(await screen.findByTestId("mail-signature-message")).toHaveTextContent(
+      "图文签名已保存",
+    );
   });
 
   it("详情正文优先展示纯文本正文", async () => {

@@ -5,6 +5,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
   Loader2,
   Maximize2,
   Minimize2,
@@ -21,14 +23,22 @@ import type {
 } from "../../shared/ipc";
 import {
   deleteMailDraft,
+  getMailChannelSettings,
   resolveExchangeContacts,
   saveMailDraft,
   sendMail,
 } from "../../shared/ipc";
 import { indexContacts } from "../../shared/mailContacts";
 import type { IndexedContact } from "../../shared/mailContacts";
-import { htmlToPlainText, extractInlineImages, toEmailHtml } from "../../shared/mailHtml";
+import {
+  applySignatureToBodyHtml,
+  extractInlineImages,
+  hasSignatureContent,
+  htmlToPlainText,
+  toEmailHtml,
+} from "../../shared/mailHtml";
 import { AccountProtocolBadge } from "./AccountProtocolBadge";
+import { ModalPortal } from "../ModalPortal";
 import { RecipientField } from "./RecipientField";
 
 // 编辑器懒加载：TipTap 只在写信时载入，平时不占内存
@@ -39,7 +49,7 @@ const RichTextEditor = lazy(() =>
 /** 单封附件上限（与后端 mime::MAX_ATTACHMENT_BYTES 保持一致） */
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
-interface ComposeAttachment {
+export interface ComposeAttachment {
   name: string;
   mime: string;
   dataBase64: string;
@@ -53,8 +63,14 @@ interface Props {
   defaultAccountId: string | null;
   /** 通讯录索引 */
   contacts: IndexedContact[];
-  /** 从草稿打开 */
+  /** 从草稿 / 回复 / 转发打开 */
   initialDraft?: MailDraft | null;
+  /** 转发带入的初始附件 */
+  initialAttachments?: ComposeAttachment[];
+  /** 转发附件超限等初始提示 */
+  initialWarning?: string | null;
+  /** 写信模式（用于控制签名插入时机，草稿不再重复插签名） */
+  composeMode?: "new" | "reply" | "forward" | "draft";
   /** 关闭弹窗 */
   onClose: () => void;
   /** 发送成功（父级负责刷新与提示） */
@@ -126,9 +142,15 @@ export function ComposeModal({
   defaultAccountId,
   contacts,
   initialDraft = null,
+  initialAttachments = [],
+  initialWarning = null,
+  composeMode,
   onClose,
   onSent,
 }: Props) {
+  const resolvedMode: "new" | "reply" | "forward" | "draft" =
+    composeMode ??
+    (initialDraft?.id?.trim() ? "draft" : initialDraft ? "reply" : "new");
   const [accountId, setAccountId] = useState<string>(
     initialDraft?.accountId ?? defaultAccountId ?? accounts[0]?.id ?? "",
   );
@@ -141,14 +163,26 @@ export function ComposeModal({
   const [subject, setSubject] = useState(initialDraft?.subject ?? "");
   const [bodyHtml, setBodyHtml] = useState(initialDraft?.bodyHtml ?? "");
   const [bodyText, setBodyText] = useState(initialDraft?.bodyText ?? "");
-  const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
+  const [accountSignatureHtml, setAccountSignatureHtml] = useState("");
+  const [signatureAttached, setSignatureAttached] = useState(true);
+  const [signatureExpanded, setSignatureExpanded] = useState(false);
+  const [attachments, setAttachments] = useState<ComposeAttachment[]>(initialAttachments);
   const [draftId, setDraftId] = useState<string | null>(
     initialDraft?.id?.trim() ? initialDraft.id : null,
   );
   const [fullscreen, setFullscreen] = useState(false);
   const [sending, setSending] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<MailCommandError | null>(null);
+  const [error, setError] = useState<MailCommandError | null>(
+    initialWarning
+      ? {
+          kind: "tooLarge",
+          message: initialWarning,
+          retryable: false,
+          serverReply: null,
+        }
+      : null,
+  );
   const [tip, setTip] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // 同一封邮件（含重试）复用同一 Message-ID，避免重复投递
@@ -216,6 +250,44 @@ export function ComposeModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose, sending]);
 
+  // 随发件账号加载/切换图文签名（写信与回复/转发默认折叠展示，不挤占正文编辑区）
+  useEffect(() => {
+    if (!accountId) {
+      setAccountSignatureHtml("");
+      return;
+    }
+    let active = true;
+    void getMailChannelSettings(accountId)
+      .then((channel) => {
+        if (!active) {
+          return;
+        }
+        const allowInMode =
+          resolvedMode === "new" || resolvedMode === "draft" || channel.signatureOnReply;
+        const nextSig =
+          channel.signatureEnabled &&
+          allowInMode &&
+          hasSignatureContent(channel.signatureHtml)
+            ? channel.signatureHtml.trim()
+            : "";
+        // 草稿若已内含同一份签名则不再重复附加
+        const alreadyInDraft =
+          Boolean(nextSig) &&
+          resolvedMode === "draft" &&
+          Boolean(initialDraft?.bodyHtml?.includes(nextSig));
+        setAccountSignatureHtml(alreadyInDraft ? "" : nextSig);
+        setSignatureAttached(true);
+      })
+      .catch(() => {
+        if (active) {
+          setAccountSignatureHtml("");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [accountId, resolvedMode]);
+
   const addFiles = async (files: File[]) => {
     if (files.length === 0) {
       return;
@@ -282,9 +354,16 @@ export function ComposeModal({
     setError(null);
     setTip(null);
     try {
-      // 先内联样式化，再把 data URL 配图抽成 cid 引用（邮件客户端不认 data URL）
-      const inlined = extractInlineImages(toEmailHtml(bodyHtml));
-      const plain = bodyText || htmlToPlainText(inlined.html);
+      // 发送前再把已启用的图文签名（含横线分隔）合并进正文，并抽成 cid 内嵌图
+      const effectiveHtml =
+        signatureAttached && accountSignatureHtml
+          ? applySignatureToBodyHtml(bodyHtml, "", accountSignatureHtml)
+          : bodyHtml;
+      const inlined = extractInlineImages(toEmailHtml(effectiveHtml));
+      const plain =
+        signatureAttached && accountSignatureHtml
+          ? htmlToPlainText(inlined.html)
+          : bodyText || htmlToPlainText(inlined.html);
       const outcome = await sendMail({
         accountId,
         to,
@@ -337,8 +416,11 @@ export function ComposeModal({
   };
 
   const handleClose = async () => {
-    // 有实质内容但未发送时，关闭前落一份草稿，避免误关丢字
-    const hasContent = to.length > 0 || subject.trim() || bodyHtml.trim();
+    const hasContent =
+      to.length > 0 ||
+      subject.trim().length > 0 ||
+      hasSignatureContent(bodyHtml) ||
+      attachments.length > 0;
     if (hasContent && !sending) {
       try {
         const saved = await saveMailDraft({
@@ -371,8 +453,9 @@ export function ComposeModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center td-backdrop p-4"
+    <ModalPortal>
+      <div
+        className="fixed inset-0 z-[80] flex items-center justify-center td-backdrop p-4"
       data-hit-region="modal"
       data-testid="mail-compose"
       onClick={() => void handleClose()}
@@ -536,6 +619,53 @@ export function ComposeModal({
             </Suspense>
           </div>
 
+          {accountSignatureHtml && (
+            <div
+              data-testid="mail-compose-signature"
+              className="mb-2 overflow-hidden rounded-xl border td-border-soft td-surface-item"
+            >
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]">
+                <button
+                  type="button"
+                  data-testid="mail-compose-signature-toggle"
+                  aria-expanded={signatureExpanded}
+                  onClick={() => setSignatureExpanded((open) => !open)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[var(--td-text-primary)] hover:opacity-80"
+                >
+                  {signatureExpanded ? (
+                    <ChevronDown size={12} className="shrink-0 text-[var(--td-text-muted)]" />
+                  ) : (
+                    <ChevronRight size={12} className="shrink-0 text-[var(--td-text-muted)]" />
+                  )}
+                  <span className="truncate font-medium">
+                    {signatureAttached
+                      ? `图文签名（${activeAccount?.label ?? "当前账号"} · 发信自动附带）`
+                      : "图文签名（本次发送不附带）"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="mail-compose-signature-attach-toggle"
+                  onClick={() => setSignatureAttached((attached) => !attached)}
+                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
+                >
+                  {signatureAttached ? "本次不带" : "恢复附带"}
+                </button>
+              </div>
+              {signatureExpanded && (
+                <div
+                  data-testid="mail-compose-signature-preview"
+                  className={`max-h-48 overflow-y-auto border-t td-border-soft bg-white p-3 text-slate-900 ${
+                    signatureAttached ? "" : "opacity-45"
+                  }`}
+                  dangerouslySetInnerHTML={{
+                    __html: toEmailHtml(`<hr>${accountSignatureHtml}`),
+                  }}
+                />
+              )}
+            </div>
+          )}
+
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pb-2">
               {attachments.map((item, index) => (
@@ -656,5 +786,6 @@ export function ComposeModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

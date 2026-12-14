@@ -94,13 +94,15 @@ export interface CapsuleCardProps {
   onOpenSettings: () => void;
 }
 
-/** 常驻模式下的空折叠胶囊 */
+/** 常驻模式下的空折叠胶囊：固定 220×44 尺寸，避免窗口缩放间隙被撑大 */
 function PinnedEmptyPill() {
   return (
     <div
       data-testid="capsule-pinned-empty"
-      className="flex h-full w-full items-center gap-2 rounded-full border pl-2 pr-2.5"
+      className="mx-auto flex items-center gap-2 rounded-full border pl-2 pr-2.5"
       style={{
+        width: CAPSULE_COLLAPSED_WIDTH,
+        height: CAPSULE_COLLAPSED_HEIGHT,
         background: "rgb(var(--td-card-rgb) / max(0.9, var(--td-alpha)))",
         borderColor: "var(--td-card-border)",
       }}
@@ -168,8 +170,10 @@ export function CapsuleCard({
         type="button"
         data-testid="capsule-collapsed"
         onClick={onExpand}
-        className="flex h-full w-full items-center gap-2 rounded-full border pl-2 pr-2.5 text-left"
+        className="mx-auto flex items-center gap-2 rounded-full border pl-2 pr-2.5 text-left"
         style={{
+          width: CAPSULE_COLLAPSED_WIDTH,
+          height: CAPSULE_COLLAPSED_HEIGHT,
           // 胶囊悬在任意应用之上：对比度优先，取「全局透明度」与 0.9 的较大值
           background: "rgb(var(--td-card-rgb) / max(0.9, var(--td-alpha)))",
           borderColor: "var(--td-card-border)",
@@ -228,7 +232,7 @@ export function CapsuleCard({
             type="button"
             title="设置"
             onClick={onOpenSettings}
-            className="grid h-[22px] w-[22px] place-items-center rounded-[7px]"
+            className="grid h-6 w-6 place-items-center rounded-[7px] hover:td-surface-hover active:scale-95 transition cursor-pointer"
             style={{ color: "var(--td-text-muted)" }}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -240,7 +244,7 @@ export function CapsuleCard({
             type="button"
             title="收起"
             onClick={onCollapse}
-            className="grid h-[22px] w-[22px] place-items-center rounded-[7px]"
+            className="grid h-6 w-6 place-items-center rounded-[7px] hover:td-surface-hover active:scale-95 transition cursor-pointer"
             style={{ color: "var(--td-text-muted)" }}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -260,7 +264,7 @@ export function CapsuleCard({
           <div
             key={item.id}
             data-busy={busyId === item.id || undefined}
-            className="flex items-center gap-2 rounded-[10px] px-2 py-1.5"
+            className="flex items-center gap-2 rounded-[10px] px-2 py-1"
             style={{
               // 行底用主题前景色的 8% 叠色，深浅主题都能读出层次，且不会透出背后的窗口
               background: "color-mix(in srgb, var(--td-text-primary) 8%, transparent)",
@@ -345,7 +349,7 @@ function IconAction({
         if (disabled) return;
         onClick();
       }}
-      className="grid h-[22px] w-[22px] place-items-center rounded-md"
+      className="grid h-6 w-6 place-items-center rounded-md hover:td-surface-hover active:scale-95 transition"
       style={{
         color: "var(--td-text-muted)",
         opacity: disabled ? 0.45 : 1,

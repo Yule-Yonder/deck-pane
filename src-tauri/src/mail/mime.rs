@@ -188,6 +188,7 @@ fn body_with_inline(text: &str, html: &str, images: &[InlineImage]) -> (String, 
     for image in images {
         body.extend_from_slice(format!("--{outer}\r\n").as_bytes());
         body.extend_from_slice(inline_image_headers(image).as_bytes());
+        body.extend_from_slice(b"\r\n");
         body.extend_from_slice(&wrap_base64(&image.data));
         body.extend_from_slice(b"\r\n");
     }

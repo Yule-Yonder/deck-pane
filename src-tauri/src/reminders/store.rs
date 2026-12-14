@@ -596,6 +596,29 @@ impl ReminderStore {
         })
     }
 
+    /// 找出「已触发但还没有 done / skip / snooze」的全部触发点（按时间升序）。
+    pub fn unhandled_fired_occurrences(&self, id: &str) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT e.occurrence_at FROM reminder_events e
+                 WHERE e.reminder_id = ?1 AND e.action = 'fired'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM reminder_events h
+                     WHERE h.reminder_id = e.reminder_id
+                       AND h.occurrence_at = e.occurrence_at
+                       AND h.action IN ('done', 'skip', 'snooze')
+                   )
+                 ORDER BY e.occurrence_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![id], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
     /// 找出「已触发但还没有 done / skip / snooze」的最近一个触发点。
     ///
     /// 动作必须落在界面显示的那条触发点上；客户端若带错时间（例如用了 next_fire_at
@@ -658,22 +681,26 @@ impl ReminderStore {
         };
         match act.action.as_str() {
             "done" | "skip" | "snooze" => {
-                self.conn
-                    .execute(
-                        "INSERT INTO reminder_events (id, reminder_id, occurrence_at, action, at, note)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                         ON CONFLICT(reminder_id, occurrence_at, action)
-                         DO UPDATE SET at = excluded.at, note = excluded.note",
-                        params![
-                            format!("ev-{}-{}-{}", act.id, act.occurrence_at, act.action),
-                            act.id,
-                            act.occurrence_at,
-                            act.action,
-                            now,
-                            act.note
-                        ],
-                    )
-                    .map_err(|e| e.to_string())?;
+                self.record_occurrence_action(
+                    &act.id,
+                    &act.occurrence_at,
+                    &act.action,
+                    &now,
+                    act.note.as_deref(),
+                )?;
+                // 周期提醒漏处理多天时会累积多条未结清的 fired 事件；一次完成/跳过/稍后
+                // 应把遗留的其它未处理 fired 一并结清，避免界面停留同一条导致要连点多次。
+                let cleanup_action = if act.action == "snooze" {
+                    "skip"
+                } else {
+                    act.action.as_str()
+                };
+                for stale_at in self.unhandled_fired_occurrences(&act.id)? {
+                    if stale_at == act.occurrence_at {
+                        continue;
+                    }
+                    self.record_occurrence_action(&act.id, &stale_at, cleanup_action, &now, None)?;
+                }
             }
             "pause" | "resume" => {
                 let paused = act.action == "pause";
@@ -693,6 +720,33 @@ impl ReminderStore {
             other => return Err(format!("未知动作: {other}")),
         }
         self.view_by_id(&act.id)
+    }
+
+    fn record_occurrence_action(
+        &self,
+        id: &str,
+        occurrence_at: &str,
+        action: &str,
+        at: &str,
+        note: Option<&str>,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO reminder_events (id, reminder_id, occurrence_at, action, at, note)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(reminder_id, occurrence_at, action)
+                 DO UPDATE SET at = excluded.at, note = excluded.note",
+                params![
+                    format!("ev-{id}-{occurrence_at}-{action}"),
+                    id,
+                    occurrence_at,
+                    action,
+                    at,
+                    note
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     fn item_for(&self, id: &str) -> Result<ReminderItem, String> {
@@ -970,5 +1024,68 @@ mod tests {
         let expanded = store.expand(from, to).unwrap();
         assert_eq!(expanded.len(), 3, "三天应展开出三个触发点");
         assert!(expanded.iter().all(|item| item.recurring));
+    }
+
+    #[test]
+    fn act_clears_all_accumulated_unhandled_fired_occurrences_in_one_click() {
+        let mut store = store();
+        let mut payload = put("r1", "每日签到");
+        payload.kind = "recurring".into();
+        let id = store.upsert(payload).unwrap().id;
+        store.mark_fired(&id, "2026-12-12T11:00:00+08:00").unwrap();
+        store.mark_fired(&id, "2026-12-13T11:00:00+08:00").unwrap();
+        store.mark_fired(&id, "2026-12-14T11:00:00+08:00").unwrap();
+
+        let view = store
+            .act(ReminderAct {
+                id: id.clone(),
+                occurrence_at: "2026-12-14T11:00:00+08:00".into(),
+                action: "done".into(),
+                note: None,
+            })
+            .unwrap();
+
+        assert!(store.latest_unhandled_fired(&id).unwrap().is_none());
+        assert_eq!(
+            view.occurrences
+                .iter()
+                .filter(|item| item.state == "done")
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn snooze_marks_latest_snoozed_and_skips_older_unhandled_fired() {
+        let mut store = store();
+        let mut payload = put("r2", "稍后签到");
+        payload.kind = "recurring".into();
+        let id = store.upsert(payload).unwrap().id;
+        store.mark_fired(&id, "2026-12-13T09:30:00+08:00").unwrap();
+        store.mark_fired(&id, "2026-12-14T09:30:00+08:00").unwrap();
+
+        let snooze_until = "2026-12-14T09:40:00+08:00";
+        let view = store
+            .act(ReminderAct {
+                id: id.clone(),
+                occurrence_at: "2026-12-14T09:30:00+08:00".into(),
+                action: "snooze".into(),
+                note: Some(snooze_until.into()),
+            })
+            .unwrap();
+
+        assert!(store.latest_unhandled_fired(&id).unwrap().is_none());
+        assert!(view
+            .occurrences
+            .iter()
+            .any(|item| item.at == "2026-12-14T09:30:00+08:00" && item.state == "snoozed"));
+        assert!(view
+            .occurrences
+            .iter()
+            .any(|item| item.at == "2026-12-13T09:30:00+08:00" && item.state == "skipped"));
+        let due = store
+            .due_snoozes("2026-12-14T09:35:00+08:00", "2026-12-14T09:45:00+08:00")
+            .unwrap();
+        assert_eq!(due, vec![(id, snooze_until.to_string())]);
     }
 }

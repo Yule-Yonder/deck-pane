@@ -9,6 +9,7 @@ import {
   resolveGridTileMetrics,
 } from "../shared/metroTileStyle";
 import { TileSizeEditor } from "./TileSizeEditor";
+import { ModalPortal } from "./ModalPortal";
 
 interface Props {
   card: CardInstance;
@@ -116,8 +117,9 @@ export function CardSettingsModal({
   );
 
   return (
-    <div
-      data-hit-region="modal"
+    <ModalPortal>
+      <div
+        data-hit-region="modal"
       onClick={handleClose}
       className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
     >
@@ -190,5 +192,6 @@ export function CardSettingsModal({
         )}
       </div>
     </div>
+    </ModalPortal>
   );
 }

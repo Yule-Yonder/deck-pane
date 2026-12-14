@@ -895,6 +895,44 @@ describe("DesktopApp 视口翻页接线", () => {
       createdTitle.closest('[data-testid="desktop-paged-layer"]'),
     ).not.toBeNull();
   });
+
+  it("右栏分页卡片内的弹窗通过 Portal 挂到 #desktop-modal-root，脱离半屏包含块且滚轮不误翻页", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const p0 = {
+      ...oversizeCard,
+      id: "p0-container",
+      title: "右栏容器",
+      desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 },
+    };
+    const p1 = {
+      ...oversizeCard,
+      id: "p1-container",
+      title: "第二页容器",
+      desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 },
+    };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p1]);
+    render(<DesktopApp />);
+
+    const cardTitle = await screen.findByText("右栏容器");
+    const cardSection = cardTitle.closest("section")!;
+    expect(cardSection.closest('[data-testid="desktop-paged-layer"]')).not.toBeNull();
+
+    // 点击容器卡片内「＋ 添加条目」打开 AddEntryPopover 弹窗
+    fireEvent.click(within(cardSection).getByTestId("container-add-entry"));
+    const modal = await screen.findByTestId("add-entry-backdrop");
+
+    // 应挂在 #desktop-modal-root（位于 <main> 内、分页滑轨外），不被右栏半屏包含块限制
+    expect(modal.closest("#desktop-modal-root")).not.toBeNull();
+    expect(modal.closest('[data-window="desktop"]')).not.toBeNull();
+    expect(modal.closest('[data-testid="desktop-paged-layer"]')).toBeNull();
+    expect(modal.closest("[data-page-slot]")).toBeNull();
+
+    // 弹窗内滚轮不应触发背景桌面翻页
+    fireEvent.wheel(modal, { deltaY: 160 });
+    expect(screen.getByTestId("desktop-slide-track").style.transform).toBe(
+      "translate3d(0px, 0, 0)",
+    );
+  });
 });
 
 // 抽屉侧：无左栏固定，按每页 4 张切分，搜索变化回到第一页

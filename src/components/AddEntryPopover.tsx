@@ -5,6 +5,7 @@ import { listVaultEntries } from "../shared/ipc";
 import type { VaultMaskedEntry } from "../shared/ipc";
 import type { CardItem } from "../shared/types";
 import type { EntryType } from "../shared/types";
+import { ModalPortal } from "./ModalPortal";
 
 interface Props {
   open: boolean;
@@ -154,8 +155,9 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
   };
 
   return (
-    <div
-      data-testid="add-entry-backdrop"
+    <ModalPortal>
+      <div
+        data-testid="add-entry-backdrop"
       data-hit-region="modal"
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center td-backdrop backdrop-blur-[2px]"
@@ -368,5 +370,6 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
         </div>
       </form>
     </div>
+    </ModalPortal>
   );
 }

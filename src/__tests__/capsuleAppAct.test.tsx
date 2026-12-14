@@ -75,7 +75,7 @@ describe("CapsuleApp 动作接线", () => {
   beforeEach(() => {
     ipcMocks.loadSettings.mockResolvedValue({
       ...DEFAULT_DOCK_SETTINGS,
-      reminders: { ...DEFAULT_DOCK_SETTINGS.reminders, capsulePinned: true },
+      reminders: { ...DEFAULT_DOCK_SETTINGS.reminders, capsulePinned: false },
     });
     ipcMocks.reminderQuery.mockResolvedValue([reminder]);
   });
@@ -242,5 +242,53 @@ describe("CapsuleApp 动作接线", () => {
       expect(ipcMocks.revealCard).toHaveBeenCalledWith("card-todo"),
     );
     await waitFor(() => expect(ipcMocks.capsuleHide).toHaveBeenCalled());
+  });
+
+  it("常驻模式点完最后一条：不隐藏窗口，而是缩回 220×44 居中折叠胶囊", async () => {
+    ipcMocks.loadSettings.mockResolvedValue({
+      ...DEFAULT_DOCK_SETTINGS,
+      reminders: { ...DEFAULT_DOCK_SETTINGS.reminders, capsulePinned: true },
+    });
+    ipcMocks.reminderQuery
+      .mockResolvedValueOnce([reminder])
+      .mockResolvedValue([]);
+
+    render(<CapsuleApp />);
+    await screen.findByTestId("capsule-expanded");
+    ipcMocks.capsuleShow.mockClear();
+
+    clickAction("完成");
+
+    const emptyPill = await screen.findByTestId("capsule-pinned-empty");
+    expect(emptyPill.style.width).toBe("220px");
+    expect(emptyPill.style.height).toBe("44px");
+    expect(ipcMocks.capsuleHide).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(ipcMocks.capsuleShow).toHaveBeenLastCalledWith(220, 44),
+    );
+  });
+
+  it("2 条提醒消解为 1 条时：仅通过 setSize 调整高度，不重复调用 capsuleShow", async () => {
+    const second = { ...reminder, id: "rem-2", producerEntryId: "t2", title: "站会" };
+    ipcMocks.reminderQuery
+      .mockResolvedValueOnce([reminder, second])
+      .mockResolvedValue([second]);
+
+    render(<CapsuleApp />);
+    await screen.findByTestId("capsule-expanded");
+    ipcMocks.capsuleShow.mockClear();
+    windowMocks.setSize.mockClear();
+
+    const doneButtons = screen
+      .getAllByRole("button")
+      .filter((node) => node.getAttribute("title") === "完成");
+    fireEvent.click(doneButtons[0]);
+
+    await waitFor(() => expect(screen.queryByText("喝水")).toBeNull());
+    expect(screen.getByText("站会")).toBeInTheDocument();
+    expect(ipcMocks.capsuleShow).not.toHaveBeenCalled();
+    expect(windowMocks.setSize).toHaveBeenCalledWith(
+      expect.objectContaining({ width: 380, height: 96 }),
+    );
   });
 });

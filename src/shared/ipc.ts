@@ -204,6 +204,23 @@ export interface MailOverview {
   lockedReason: string | null;
 }
 
+/** 邮件附件元数据（详情预览与转发检测用） */
+export interface MailAttachmentMeta {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+/** 邮件附件完整载荷（按需从后端拉取，供转发自动带入或下载保存） */
+export interface MailAttachmentData {
+  name: string;
+  mime: string;
+  size: number;
+  dataBase64: string;
+  tooLarge: boolean;
+}
+
 /** 邮件正文详情（正文仅在后端缓存命中或按需拉取后返回） */
 export interface MailMessageDetail {
   accountId: string;
@@ -215,6 +232,7 @@ export interface MailMessageDetail {
   seen: boolean;
   bodyText: string | null;
   bodyHtml: string | null;
+  attachments?: MailAttachmentMeta[];
 }
 
 /** 邮箱账号新增/修改入参（secret 仅单向上行，绝不回传前端） */
@@ -1069,7 +1087,21 @@ export function readMailDetail(
       seen: false,
       bodyText: null,
       bodyHtml: null,
+      attachments: [],
     }),
+  );
+}
+
+/** 按需从 IMAP / Exchange 拉取单封邮件的独立附件完整载荷 */
+export function fetchMailAttachments(
+  accountId: string,
+  uid: number,
+  folder?: MailFolder,
+): Promise<MailAttachmentData[]> {
+  return safeInvoke(
+    "fetch_mail_attachments",
+    folder ? { accountId, uid, folder } : { accountId, uid },
+    () => [],
   );
 }
 
@@ -1172,7 +1204,7 @@ export function listenSettingsNavigateTab(
 
 /* ==================== 发件 / 地址簿（第 2 期） ==================== */
 
-/** 发件与地址簿通道设置 */
+/** 发件、地址簿与图文签名通道设置 */
 export interface MailChannelSettings {
   accountId: string;
   smtpHost: string;
@@ -1186,6 +1218,9 @@ export interface MailChannelSettings {
   ldapBindName: string;
   ldapLastSyncAt: number | null;
   ldapLastError: string | null;
+  signatureEnabled: boolean;
+  signatureHtml: string;
+  signatureOnReply: boolean;
 }
 
 /** 待发送附件（前端以 base64 上行） */
@@ -1320,6 +1355,9 @@ export function getMailChannelSettings(
     ldapBindName: "",
     ldapLastSyncAt: null,
     ldapLastError: null,
+    signatureEnabled: false,
+    signatureHtml: "",
+    signatureOnReply: true,
   }));
 }
 

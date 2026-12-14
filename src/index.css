@@ -259,6 +259,12 @@ input[type="range"] {
   color: var(--td-text-muted);
 }
 
+.mail-editor .ProseMirror hr {
+  border: 0;
+  border-top: 1px solid var(--td-card-border);
+  margin: 12px 0;
+}
+
 .mail-editor .ProseMirror a {
   color: var(--td-accent);
   text-decoration: underline;

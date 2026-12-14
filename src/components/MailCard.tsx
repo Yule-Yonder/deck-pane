@@ -4,11 +4,15 @@ import type { CSSProperties, ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  Download,
   ExternalLink,
   FileText,
+  Forward,
   Inbox,
+  Loader2,
   Mail,
   MailOpen,
+  Paperclip,
   PenLine,
   RefreshCw,
   Reply,
@@ -23,6 +27,7 @@ import {
   deleteMailAccount,
   deleteMailDraft,
   emptyMailOverview,
+  fetchMailAttachments,
   listenContactsUpdated,
   listenDrawerShown,
   listenMailUpdated,
@@ -42,6 +47,7 @@ import type {
   MailAccountInput,
   MailAccountProtocol,
   MailAccountSummary,
+  MailAttachmentMeta,
   MailAuthType,
   MailConnectionDraft,
   MailDraft,
@@ -59,13 +65,20 @@ import type { IndexedContact } from "../shared/mailContacts";
 import { METRO_TONE_RGB } from "../shared/metroTileStyle";
 import { splitColorToken } from "../shared/themeEngine";
 import { CardShell } from "./CardShell";
+import { ModalPortal } from "./ModalPortal";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { usePrivacyLock } from "../shared/usePrivacyLock";
 import { AccountProtocolBadge } from "./mail/AccountProtocolBadge";
 import { ContactAvatar } from "./mail/Avatar";
 import { ComposeModal } from "./mail/ComposeModal";
+import type { ComposeAttachment } from "./mail/ComposeModal";
 import { ContactsPanel } from "./mail/ContactsPanel";
-import { buildReplyDraft, extractEmailAddresses } from "../shared/mailHtml";
+import { SignaturePanel } from "./mail/SignaturePanel";
+import {
+  buildForwardDraft,
+  buildReplyDraft,
+  extractEmailAddresses,
+} from "../shared/mailHtml";
 
 /** 将邮箱账户色（Hex/RGB）安全转为 `--tile-rgb` 所需的空格 RGB 三元组 */
 function resolveMailRowRgb(colorHex?: string): string {
@@ -82,7 +95,20 @@ function resolveMailRowRgb(colorHex?: string): string {
 type MailAccountsLayout = "grouped" | "mixed";
 
 /** 卡片配置弹窗页签 */
-type MailSettingsTab = "accounts" | "card" | "contacts";
+type MailSettingsTab = "accounts" | "card" | "contacts" | "signature";
+
+/** 单封转发附件总额度（与后端 mime::MAX_ATTACHMENT_BYTES 保持一致） */
+const MAX_FORWARD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+function formatAttachmentSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${bytes} B`;
+}
 
 /** 邮箱业务一级导航（方案 A：与卡片标题栏彻底分离） */
 type MailNavSection = "inbox" | "sent" | "drafts" | "contacts";
@@ -376,6 +402,7 @@ function normalizeDetail(
     seen: typeof value?.seen === "boolean" ? value.seen : header.seen,
     bodyText: value?.bodyText ?? null,
     bodyHtml: value?.bodyHtml ?? null,
+    attachments: Array.isArray(value?.attachments) ? value.attachments : [],
   };
 }
 
@@ -583,6 +610,11 @@ export function MailCard({
   // 写信弹窗：草稿为空表示新建，非空表示从草稿继续编辑
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeDraft, setComposeDraft] = useState<MailDraft | null>(null);
+  const [composeMode, setComposeMode] = useState<"new" | "reply" | "forward" | "draft">("new");
+  const [composeAttachments, setComposeAttachments] = useState<ComposeAttachment[]>([]);
+  const [composeWarning, setComposeWarning] = useState<string | null>(null);
+  const [forwardBusyKey, setForwardBusyKey] = useState<string | null>(null);
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
   // 通讯录索引（前端做拼音检索）
   const [contacts, setContacts] = useState<IndexedContact[]>([]);
   // 发件成功后的轻提示
@@ -1085,6 +1117,67 @@ export function MailCard({
     [],
   );
 
+  const openComposeWindow = useCallback(
+    (options: {
+      draft?: MailDraft | null;
+      mode: "new" | "reply" | "forward" | "draft";
+      attachments?: ComposeAttachment[];
+      warning?: string | null;
+    }) => {
+      setComposeDraft(options.draft ?? null);
+      setComposeMode(options.mode);
+      setComposeAttachments(options.attachments ?? []);
+      setComposeWarning(options.warning ?? null);
+      setSendTip(null);
+      setComposeOpen(true);
+    },
+    [],
+  );
+
+  // 拉取原邮件独立附件并按 10 MB 总额度筛选后带入转发弹窗
+  const prepareForwardedAttachments = useCallback(
+    async (
+      accountId: string,
+      uid: number,
+      folder: MailFolder,
+      knownMetas?: MailAttachmentMeta[],
+    ): Promise<{ attachments: ComposeAttachment[]; warning: string | null }> => {
+      if (knownMetas && knownMetas.length === 0) {
+        return { attachments: [], warning: null };
+      }
+      try {
+        const fetched = await fetchMailAttachments(accountId, uid, folder);
+        let budget = MAX_FORWARD_ATTACHMENT_BYTES;
+        const attachments: ComposeAttachment[] = [];
+        const skipped: string[] = [];
+        for (const item of fetched) {
+          if (item.tooLarge || !item.dataBase64 || item.size > budget) {
+            skipped.push(item.name);
+            continue;
+          }
+          attachments.push({
+            name: item.name,
+            mime: item.mime || "application/octet-stream",
+            dataBase64: item.dataBase64,
+            size: item.size,
+          });
+          budget -= item.size;
+        }
+        const warning =
+          skipped.length > 0
+            ? `以下附件超出 10 MB 总额度未自动带入：${skipped.join("、")}`
+            : null;
+        return { attachments, warning };
+      } catch (err) {
+        return {
+          attachments: [],
+          warning: `原邮件附件拉取失败（仅转发正文）：${errorText(err, "请检查网络连接")}`,
+        };
+      }
+    },
+    [],
+  );
+
   // 详情弹窗内「回复 / 全部回复」：预填收件人、Re: 主题与原始邮件引用后打开写信窗口
   const handleReplyFromDetail = useCallback(
     (replyAll: boolean) => {
@@ -1104,8 +1197,7 @@ export function MailCard({
         replyAll,
       });
       closeDetail();
-      setComposeDraft(draft);
-      setComposeOpen(true);
+      openComposeWindow({ draft, mode: "reply" });
     },
     [
       accountsById,
@@ -1117,7 +1209,104 @@ export function MailCard({
       detailSender,
       detailState,
       detailSubject,
+      openComposeWindow,
     ],
+  );
+
+  // 详情弹窗内「转发」：拉取原邮件独立附件并生成 Fwd: 转发草稿
+  const handleForwardFromDetail = useCallback(async () => {
+    if (!detailState) {
+      return;
+    }
+    const key = `detail:${detailState.accountId}:${detailState.uid}`;
+    setForwardBusyKey(key);
+    try {
+      const { attachments, warning } = await prepareForwardedAttachments(
+        detailState.accountId,
+        detailState.uid,
+        detailState.folder,
+        detailData?.attachments,
+      );
+      const draft = buildForwardDraft({
+        accountId: detailState.accountId,
+        sender: detailSender,
+        recipients: detailRecipients,
+        subject: detailSubject,
+        dateDisplay: detailDate,
+        bodyHtml: detailData?.bodyHtml ?? null,
+        bodyText: detailData?.bodyText ?? detailHeader?.snippet ?? null,
+      });
+      closeDetail();
+      openComposeWindow({
+        draft,
+        mode: "forward",
+        attachments,
+        warning,
+      });
+    } finally {
+      setForwardBusyKey(null);
+    }
+  }, [
+    closeDetail,
+    detailData,
+    detailDate,
+    detailHeader,
+    detailRecipients,
+    detailSender,
+    detailState,
+    detailSubject,
+    openComposeWindow,
+    prepareForwardedAttachments,
+  ]);
+
+  // 详情弹窗内点击附件下载到本地默认下载目录
+  const handleDownloadDetailAttachment = useCallback(
+    async (meta: MailAttachmentMeta) => {
+      if (!detailState) {
+        return;
+      }
+      setDownloadingAttachmentId(meta.id);
+      setErrorTip(null);
+      try {
+        const fetched = await fetchMailAttachments(
+          detailState.accountId,
+          detailState.uid,
+          detailState.folder,
+        );
+        const target =
+          fetched.find((item) => item.name === meta.name && item.size === meta.size) ??
+          fetched.find((item) => item.name === meta.name);
+        if (!target) {
+          setErrorTip(`未找到附件「${meta.name}」`);
+          return;
+        }
+        if (target.tooLarge || !target.dataBase64) {
+          setErrorTip(`附件「${meta.name}」超出 10 MB 限制，建议在网页端下载`);
+          return;
+        }
+        const binary = window.atob(target.dataBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let idx = 0; idx < binary.length; idx += 1) {
+          bytes[idx] = binary.charCodeAt(idx);
+        }
+        const blob = new Blob([bytes], {
+          type: target.mime || "application/octet-stream",
+        });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = target.name || "attachment";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        setErrorTip(errorText(err, `下载附件「${meta.name}」失败`));
+      } finally {
+        setDownloadingAttachmentId(null);
+      }
+    },
+    [detailState],
   );
 
   // 列表悬停快捷「回复」：尽量拉取原文引用，失败时退回摘要并直接打开写信窗口
@@ -1153,10 +1342,68 @@ export function MailCard({
         bodyText,
         replyAll: false,
       });
-      setComposeDraft(draft);
-      setComposeOpen(true);
+      openComposeWindow({ draft, mode: "reply" });
     },
-    [accountsById],
+    [accountsById, openComposeWindow],
+  );
+
+  // 列表行悬停快捷「转发」：拉取原文与附件后打开写信窗口
+  const handleForwardFromRow = useCallback(
+    async (message: MailMessageHeader) => {
+      const folder: MailFolder =
+        message.folder ?? (activeFolderRef.current === "sent" ? "sent" : "inbox");
+      const key = `row:${message.accountId}:${message.uid}`;
+      setForwardBusyKey(key);
+      let sender = message.sender;
+      let recipients = message.recipients;
+      let subject = message.subject;
+      let dateDisplay = message.dateDisplay;
+      let bodyHtml: string | null = null;
+      let bodyText: string | null = message.snippet || null;
+      let knownAttachments: MailAttachmentMeta[] | undefined;
+      try {
+        const loaded =
+          folder === "sent"
+            ? await readMailDetail(message.accountId, message.uid, "sent")
+            : await readMailDetail(message.accountId, message.uid);
+        const normalized = normalizeDetail(loaded, message);
+        sender = normalized.sender || sender;
+        recipients = normalized.recipients || recipients;
+        subject = normalized.subject || subject;
+        dateDisplay = normalized.dateDisplay || dateDisplay;
+        bodyHtml = normalized.bodyHtml;
+        bodyText = normalized.bodyText ?? bodyText;
+        knownAttachments = normalized.attachments;
+      } catch {
+        // 正文拉取失败时不阻断转发，至少沿用邮件头与摘要
+      }
+      try {
+        const { attachments, warning } = await prepareForwardedAttachments(
+          message.accountId,
+          message.uid,
+          folder,
+          knownAttachments,
+        );
+        const draft = buildForwardDraft({
+          accountId: message.accountId,
+          sender,
+          recipients,
+          subject,
+          dateDisplay,
+          bodyHtml,
+          bodyText,
+        });
+        openComposeWindow({
+          draft,
+          mode: "forward",
+          attachments,
+          warning,
+        });
+      } finally {
+        setForwardBusyKey(null);
+      }
+    },
+    [openComposeWindow, prepareForwardedAttachments],
   );
 
   const toggleGroup = useCallback((accountId: string) => {
@@ -1536,6 +1783,20 @@ export function MailCard({
           )}
           <button
             type="button"
+            data-testid={`mail-row-forward-${message.accountId}-${message.uid}`}
+            title="转发"
+            aria-label="转发"
+            disabled={forwardBusyKey === `row:${message.accountId}:${message.uid}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void handleForwardFromRow(message);
+            }}
+            className="flex h-5 w-5 items-center justify-center rounded-md text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)] disabled:opacity-50"
+          >
+            <Forward size={12} />
+          </button>
+          <button
+            type="button"
             data-testid={`mail-row-webmail-${message.accountId}-${message.uid}`}
             title="在网页端打开"
             aria-label="在网页端打开"
@@ -1756,11 +2017,7 @@ export function MailCard({
             type="button"
             data-testid="mail-compose-open"
             title="写邮件"
-            onClick={() => {
-              setComposeDraft(null);
-              setSendTip(null);
-              setComposeOpen(true);
-            }}
+            onClick={() => openComposeWindow({ mode: "new" })}
             className="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-white shadow-sm shrink-0 hover:brightness-110 transition"
             style={{ backgroundColor: "var(--td-accent)" }}
           >
@@ -1830,11 +2087,7 @@ export function MailCard({
           <div className="text-[11px] text-[var(--td-text-muted)]">暂无本地草稿</div>
           <button
             type="button"
-            onClick={() => {
-              setComposeDraft(null);
-              setSendTip(null);
-              setComposeOpen(true);
-            }}
+            onClick={() => openComposeWindow({ mode: "new" })}
             className={PRIMARY_BUTTON_CLASS}
           >
             新建邮件
@@ -1856,17 +2109,11 @@ export function MailCard({
               role="button"
               tabIndex={0}
               style={{ "--tile-rgb": rowRgb } as CSSProperties}
-              onClick={() => {
-                setComposeDraft(item);
-                setSendTip(null);
-                setComposeOpen(true);
-              }}
+              onClick={() => openComposeWindow({ draft: item, mode: "draft" })}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  setComposeDraft(item);
-                  setSendTip(null);
-                  setComposeOpen(true);
+                  openComposeWindow({ draft: item, mode: "draft" });
                 }
               }}
               className="group relative flex items-start justify-between gap-2 rounded-xl px-2.5 py-2 cursor-pointer td-surface-row td-surface-row-subtle"
@@ -1984,22 +2231,23 @@ export function MailCard({
                     ),
                   } as CSSProperties
                 }
-                onClick={() => {
-                  setComposeDraft({
-                    id: "",
-                    accountId: targetAccountId,
-                    toAddrs: [contact.email],
-                    ccAddrs: [],
-                    bccAddrs: [],
-                    subject: "",
-                    bodyHtml: "",
-                    bodyText: "",
-                    createdAt: 0,
-                    updatedAt: 0,
-                  });
-                  setSendTip(null);
-                  setComposeOpen(true);
-                }}
+                onClick={() =>
+                  openComposeWindow({
+                    mode: "new",
+                    draft: {
+                      id: "",
+                      accountId: targetAccountId,
+                      toAddrs: [contact.email],
+                      ccAddrs: [],
+                      bccAddrs: [],
+                      subject: "",
+                      bodyHtml: "",
+                      bodyText: "",
+                      createdAt: 0,
+                      updatedAt: 0,
+                    },
+                  })
+                }
                 className="w-full flex items-center gap-2 rounded-xl px-2 py-1.5 text-left td-surface-row td-surface-row-subtle td-row-pressable"
               >
                 <ContactAvatar
@@ -2199,12 +2447,13 @@ export function MailCard({
       </CardShell>
 
       {settingsOpen && (
-        <div
-          data-testid="mail-account-manage"
-          data-hit-region="modal"
-          onClick={closeSettings}
-          className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
-        >
+        <ModalPortal>
+          <div
+            data-testid="mail-account-manage"
+            data-hit-region="modal"
+            onClick={closeSettings}
+            className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
+          >
           <div
             onClick={(event) => event.stopPropagation()}
             className="w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
@@ -2250,9 +2499,22 @@ export function MailCard({
               >
                 通讯录
               </button>
+              <button
+                type="button"
+                data-testid="mail-settings-tab-signature"
+                onClick={() => setSettingsTab("signature")}
+                {...tabProps(settingsTab === "signature")}
+              >
+                签名
+              </button>
             </div>
 
-            {settingsTab === "contacts" ? (
+            {settingsTab === "signature" ? (
+              <SignaturePanel
+                accounts={overview.accounts}
+                defaultAccountId={selectedAccountId ?? overview.accounts[0]?.id ?? null}
+              />
+            ) : settingsTab === "contacts" ? (
               <ContactsPanel
                 accounts={overview.accounts}
                 defaultAccountId={selectedAccountId ?? overview.accounts[0]?.id ?? null}
@@ -2866,17 +3128,19 @@ export function MailCard({
             )}
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {detailState && (
-        <div
-          data-testid="mail-detail"
-          data-hit-region="modal"
-          onClick={closeDetail}
-          className={`fixed inset-0 z-50 flex items-center justify-center td-backdrop ${
-            detailFullscreen ? "p-2" : "p-4"
-          }`}
-        >
+        <ModalPortal>
+          <div
+            data-testid="mail-detail"
+            data-hit-region="modal"
+            onClick={closeDetail}
+            className={`fixed inset-0 z-50 flex items-center justify-center td-backdrop ${
+              detailFullscreen ? "p-2" : "p-4"
+            }`}
+          >
             <div
             data-testid="mail-detail-panel"
             data-fullscreen={detailFullscreen ? "true" : "false"}
@@ -2984,6 +3248,22 @@ export function MailCard({
               )}
               <button
                 type="button"
+                data-testid="mail-forward"
+                disabled={
+                  forwardBusyKey === `detail:${detailState.accountId}:${detailState.uid}`
+                }
+                onClick={() => void handleForwardFromDetail()}
+                className={`${SMALL_BUTTON_CLASS} inline-flex items-center gap-1`}
+              >
+                {forwardBusyKey === `detail:${detailState.accountId}:${detailState.uid}` ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Forward size={12} />
+                )}
+                转发
+              </button>
+              <button
+                type="button"
                 data-testid="mail-webmail-open"
                 onClick={() => void handleOpenWebmail(detailAccount)}
                 className={`${SMALL_BUTTON_CLASS} inline-flex items-center gap-1`}
@@ -2992,6 +3272,38 @@ export function MailCard({
                 在网页端打开
               </button>
             </div>
+
+            {(detailData?.attachments?.length ?? 0) > 0 && (
+              <div
+                data-testid="mail-detail-attachments"
+                className="flex flex-wrap items-center gap-1.5 rounded-xl border td-border-soft td-surface-item px-2.5 py-1.5"
+              >
+                <span className="inline-flex items-center gap-1 text-[10px] text-[var(--td-text-muted)]">
+                  <Paperclip size={11} />
+                  附件（{detailData!.attachments!.length}）
+                </span>
+                {detailData!.attachments!.map((att) => (
+                  <button
+                    key={att.id}
+                    type="button"
+                    title={`点击下载 ${att.name}`}
+                    disabled={downloadingAttachmentId === att.id}
+                    onClick={() => void handleDownloadDetailAttachment(att)}
+                    className="inline-flex items-center gap-1 rounded-lg border td-border-soft px-2 py-0.5 text-[10px] hover:td-surface-hover disabled:opacity-60"
+                  >
+                    {downloadingAttachmentId === att.id ? (
+                      <Loader2 size={10} className="animate-spin" />
+                    ) : (
+                      <Download size={10} />
+                    )}
+                    <span className="max-w-[160px] truncate">{att.name}</span>
+                    <span className="text-[var(--td-text-muted)]">
+                      {formatAttachmentSize(att.size)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {detailState.loading ? (
               <div className="py-6 text-center text-[11px] text-[var(--td-text-muted)]">
@@ -3033,6 +3345,7 @@ export function MailCard({
             )}
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {composeOpen && !privacy.locked && (
@@ -3041,9 +3354,14 @@ export function MailCard({
           defaultAccountId={selectedAccountId ?? overview.accounts[0]?.id ?? null}
           contacts={contacts}
           initialDraft={composeDraft}
+          initialAttachments={composeAttachments}
+          initialWarning={composeWarning}
+          composeMode={composeMode}
           onClose={() => {
             setComposeOpen(false);
             setComposeDraft(null);
+            setComposeAttachments([]);
+            setComposeWarning(null);
             void reloadDrafts();
           }}
           onSent={handleSent}
