@@ -725,6 +725,7 @@ pub fn run() {
             commands::load_settings,
             commands::save_settings,
             commands::list_plugins,
+            commands::list_system_fonts,
             commands::reload_plugins,
             commands::app_version,
             commands::plugin_market_detail,

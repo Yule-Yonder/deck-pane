@@ -142,6 +142,57 @@ fn default_orb_style() -> String {
     "stack".to_string()
 }
 
+/// 全局字号缩放的合法区间与步进（与前端 clampFontScale 完全一致）
+pub const FONT_SCALE_MIN: f64 = 0.85;
+pub const FONT_SCALE_MAX: f64 = 1.30;
+
+fn default_font_scale() -> f64 {
+    1.0
+}
+
+/// 字体家族名的最大字符数：只用于挡住手改配置塞进来的超长垃圾串
+const FONT_FAMILY_MAX_CHARS: usize = 96;
+
+/// 归一全局字号缩放：非有限值回退 1.0，越界钳到 0.85 ~ 1.30，保留两位小数
+pub fn clamp_font_scale(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 1.0;
+    }
+    let rounded = (value * 100.0).round() / 100.0;
+    rounded.clamp(FONT_SCALE_MIN, FONT_SCALE_MAX)
+}
+
+/// 清洗字体家族名：去首尾空白、剔除样式注入字符、限制长度
+///
+/// 前端会把这些值拼进 CSS `font-family`，所以这里做第二道过滤：
+/// 分号 / 花括号 / 引号 / 反斜杠 / 尖括号 / 括号 / 冒号 / 逗号一律剔除，
+/// 只保留字体名本身需要的字符（字母、数字、空格、连字符、下划线、点、中日韩文字等）。
+pub fn sanitize_font_family(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let filtered: String = trimmed
+        .chars()
+        .filter(|ch| {
+            if ch.is_control() {
+                return false;
+            }
+            !matches!(
+                ch,
+                ';' | '{' | '}' | '"' | '\'' | '\\' | '<' | '>' | '(' | ')' | ':' | ',' | '!'
+            )
+        })
+        .collect();
+    filtered
+        .trim()
+        .chars()
+        .take(FONT_FAMILY_MAX_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DockSettingsData {
@@ -170,6 +221,12 @@ pub struct DockSettingsData {
     /// 用户选择"忽略此版本"的插件更新：插件 id → 被忽略的版本号
     #[serde(default)]
     pub ignored_plugin_versions: std::collections::BTreeMap<String, String>,
+    /// 全局字体样式（空串表示跟随系统默认字体栈）
+    #[serde(default)]
+    pub font_family: String,
+    /// 全局字号缩放（0.85 ~ 1.30，步进 0.05）
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f64,
 }
 
 impl Default for DockSettingsData {
@@ -200,7 +257,20 @@ impl Default for DockSettingsData {
                 "builtin.mail".to_string(),
             ],
             ignored_plugin_versions: Default::default(),
+            font_family: String::new(),
+            font_scale: default_font_scale(),
         }
+    }
+}
+
+impl DockSettingsData {
+    /// 归一字体相关字段：字号钳位 + 字体名清洗
+    ///
+    /// 读盘与 save_settings 入参两处共用，保证手改配置文件或旧客户端传上来的
+    /// 非法值（越界缩放、带分号/花括号的注入串）不会落进 settings.json。
+    pub fn normalize_font_settings(&mut self) {
+        self.font_scale = clamp_font_scale(self.font_scale);
+        self.font_family = sanitize_font_family(&self.font_family);
     }
 }
 
@@ -2890,6 +2960,7 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
         serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))?;
     // 透明度与磁贴尺寸做边界归一，防止手改配置文件后写入非法系数
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
+    settings.normalize_font_settings();
     Ok(settings)
 }
 
@@ -2899,7 +2970,10 @@ pub fn save_settings_to_paths(
     settings: &DockSettingsData,
 ) -> Result<(), String> {
     let settings_path = paths.config_dir.join("settings.json");
-    let encoded = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    // 落盘前再归一一次字体字段：任何调用方（命令、导入备份、未来的批量入口）都绕不过去
+    let mut normalized = settings.clone();
+    normalized.normalize_font_settings();
+    let encoded = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
     atomic_write_with_snapshots(
         &settings_path,
         &paths.snapshots_dir,
@@ -3557,6 +3631,7 @@ pub fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
+    settings.normalize_font_settings();
     let prev_settings = load_settings_from_paths(&state.paths).unwrap_or_default();
     save_settings_to_paths(&state.paths, &settings)?;
     write_bootstrap_custom_dir(&state.bootstrap_file, settings.custom_data_dir.as_deref())?;
@@ -3588,6 +3663,12 @@ pub fn save_settings(
 
     let _ = app.emit("state:settings-updated", &settings);
     Ok(())
+}
+
+/// 枚举本机已安装字体家族名（只返回字体名，不加载也不分发任何字体文件）
+#[tauri::command]
+pub fn list_system_fonts() -> Result<Vec<String>, String> {
+    crate::win32::fonts::list_system_fonts()
 }
 
 /// 列出当前已加载的全部合法插件
@@ -4362,6 +4443,100 @@ mod tests {
         // 新字段走默认值
         assert!(settings.ignored_plugin_versions.is_empty());
         assert!(settings.custom_data_dir.is_none());
+    }
+
+    #[test]
+    fn legacy_settings_json_without_font_fields_uses_safe_defaults() {
+        // 1.1.2 及更早版本的 settings.json 没有 fontFamily / fontScale：
+        // 必须能读进来并回退「跟随系统默认字体 + 100% 缩放」，否则升级即丢设置。
+        let legacy = r#"{
+            "themeId": "light-frosted",
+            "dockEdge": "right",
+            "hoverDebounceMs": 120,
+            "hideDelayMs": 300,
+            "fullscreenQuiet": true,
+            "layoutLocked": false,
+            "autostart": false,
+            "singleClickOpen": false,
+            "cardOpacity": 0.66,
+            "enabledPlugins": []
+        }"#;
+        let settings: DockSettingsData = serde_json::from_str(legacy).expect("旧配置应能解析");
+        assert_eq!(settings.font_family, "");
+        assert!((settings.font_scale - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn font_scale_is_clamped_and_font_family_is_sanitized() {
+        // 越界缩放、NaN、None 之外的垃圾值统一钳位 / 回退
+        assert!((clamp_font_scale(0.10) - FONT_SCALE_MIN).abs() < f64::EPSILON);
+        assert!((clamp_font_scale(9.99) - FONT_SCALE_MAX).abs() < f64::EPSILON);
+        assert!((clamp_font_scale(f64::NAN) - 1.0).abs() < f64::EPSILON);
+        assert!((clamp_font_scale(1.2349) - 1.23).abs() < 1e-9);
+
+        // 样式注入串里的分号 / 花括号 / 引号 / 反斜杠必须被剔除
+        assert_eq!(
+            sanitize_font_family("  Microsoft YaHei UI  "),
+            "Microsoft YaHei UI"
+        );
+        assert_eq!(
+            sanitize_font_family("Arial; body{display:none}\"x\""),
+            "Arial bodydisplaynonex"
+        );
+        assert_eq!(sanitize_font_family("   "), "");
+        assert_eq!(sanitize_font_family("\\@import"), "@import");
+
+        // 超长垃圾串被截断，避免把整段 CSS 塞进 settings.json
+        let long = "F".repeat(200);
+        assert_eq!(sanitize_font_family(&long).chars().count(), 96);
+    }
+
+    #[test]
+    fn settings_font_fields_survive_serialization_roundtrip() {
+        let settings = DockSettingsData {
+            font_family: "Source Han Sans SC".to_string(),
+            font_scale: 1.15,
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&settings).expect("应能序列化");
+        assert!(raw.contains("fontFamily"));
+        assert!(raw.contains("fontScale"));
+        let back: DockSettingsData = serde_json::from_str(&raw).expect("应能反序列化");
+        assert_eq!(back.font_family, "Source Han Sans SC");
+        assert!((back.font_scale - 1.15).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn load_and_save_normalize_font_fields_on_disk() {
+        let (root, paths) = temp_paths("font_settings");
+        // 手改配置文件塞进越界缩放与注入串：读取时应被归一
+        let raw = serde_json::json!({
+            "fontFamily": "Segoe UI; body{visibility:hidden}",
+            "fontScale": 5.0,
+        });
+        fs::write(
+            paths.config_dir.join("settings.json"),
+            serde_json::to_string(&raw).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_settings_from_paths(&paths).unwrap();
+        assert_eq!(loaded.font_family, "Segoe UI bodyvisibilityhidden");
+        assert!((loaded.font_scale - FONT_SCALE_MAX).abs() < f64::EPSILON);
+
+        // 保存侧再归一一次：写入磁盘的值一定是合法且清洗过的
+        let dirty = DockSettingsData {
+            font_family: "  \"Cascadia Mono\"  ".to_string(),
+            font_scale: 0.01,
+            ..Default::default()
+        };
+        save_settings_to_paths(&paths, &dirty).unwrap();
+        let saved: DockSettingsData = serde_json::from_str(
+            &fs::read_to_string(paths.config_dir.join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.font_family, "Cascadia Mono");
+        assert!((saved.font_scale - FONT_SCALE_MIN).abs() < f64::EPSILON);
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]

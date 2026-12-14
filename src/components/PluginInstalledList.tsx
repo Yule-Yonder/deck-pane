@@ -30,7 +30,7 @@ export function PluginInstalledList({
   if (plugins.length === 0) {
     return (
       <div
-        className="py-10 text-center text-[12px] rounded-2xl border border-dashed"
+        className="py-10 text-center text-[0.75rem] rounded-2xl border border-dashed"
         style={{
           borderColor: "var(--td-card-border)",
           color: "var(--td-text-muted)",
@@ -70,13 +70,13 @@ export function PluginInstalledList({
                   {plugin.manifest.name}
                 </span>
                 <span
-                  className="text-[11px] font-mono"
+                  className="text-[0.6875rem] font-mono"
                   style={{ color: "var(--td-text-secondary)" }}
                 >
                   v{plugin.manifest.version}
                 </span>
                 <span
-                  className="text-[10px] font-mono"
+                  className="text-[0.625rem] font-mono"
                   style={{ color: "var(--td-text-muted)" }}
                 >
                   {plugin.manifest.id}
@@ -85,14 +85,14 @@ export function PluginInstalledList({
 
               <div className="flex flex-wrap items-center gap-1">
                 <span
-                  className="text-[10px] mr-1"
+                  className="text-[0.625rem] mr-1"
                   style={{ color: "var(--td-text-secondary)" }}
                 >
                   权限:
                 </span>
                 {plugin.manifest.permissions.length === 0 ? (
                   <span
-                    className="px-1.5 py-0.5 rounded text-[10px]"
+                    className="px-1.5 py-0.5 rounded text-[0.625rem]"
                     style={{
                       background: "var(--td-item-bg)",
                       color: "var(--td-text-secondary)",
@@ -104,7 +104,7 @@ export function PluginInstalledList({
                   plugin.manifest.permissions.map((permission) => (
                     <span
                       key={permission}
-                      className="px-1.5 py-0.5 rounded text-[10px] font-mono"
+                      className="px-1.5 py-0.5 rounded text-[0.625rem] font-mono"
                       style={{
                         background: "var(--td-item-bg)",
                         color: "var(--td-warning)",
@@ -120,7 +120,7 @@ export function PluginInstalledList({
             <div className="flex items-center gap-4 shrink-0">
               <label className="flex items-center gap-2 cursor-pointer shrink-0">
                 <span
-                  className="text-[11px]"
+                  className="text-[0.6875rem]"
                   style={{ color: "var(--td-text-secondary)" }}
                 >
                   {enabled ? "已启用" : "已禁用"}
@@ -140,7 +140,7 @@ export function PluginInstalledList({
                   onClick={() =>
                     onUninstall(plugin.manifest.id, plugin.manifest.name)
                   }
-                  className="shrink-0 px-2.5 py-1 rounded-lg border text-[11px]"
+                  className="shrink-0 px-2.5 py-1 rounded-lg border text-[0.6875rem]"
                   style={{
                     borderColor: "var(--td-card-border)",
                     color: "var(--td-text-secondary)",
@@ -153,7 +153,7 @@ export function PluginInstalledList({
                 <span
                   data-testid={`plugin-bundled-${plugin.manifest.id}`}
                   title="随应用安装目录分发，只能禁用；彻底移除需关掉应用后删除该目录"
-                  className="shrink-0 px-2.5 py-1 rounded-lg border text-[11px] whitespace-nowrap"
+                  className="shrink-0 px-2.5 py-1 rounded-lg border text-[0.6875rem] whitespace-nowrap"
                   style={{
                     borderColor: "var(--td-card-border)",
                     color: "var(--td-text-muted)",

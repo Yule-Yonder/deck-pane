@@ -3,10 +3,24 @@ import { describe, expect, it } from "vitest";
 import {
   ALPHA_CONTRAST_THRESHOLD,
   BUILTIN_FALLBACK_THEMES,
+  DEFAULT_FONT_MONO_STACK,
+  MAX_CAPSULE_FONT_SCALE,
+  MAX_FONT_SCALE,
+  MIN_CAPSULE_FONT_SCALE,
+  MIN_FONT_SCALE,
+  SYSTEM_DEFAULT_FONT_STACK,
   applyThemeTokens,
+  buildRuntimeFontTokens,
+  clampCapsuleFontScale,
   clampCardOpacity,
+  clampFontScale,
+  clampTileFontScale,
+  getAppliedFontFamily,
+  getAppliedFontScale,
   normalizeSurfaceTokens,
+  resolveFontFamilyStack,
   resolveThemeDefaultOpacity,
+  sanitizeFontFamilyName,
   splitColorToken,
 } from "../shared/themeEngine";
 
@@ -138,5 +152,92 @@ describe("applyThemeTokens", () => {
       alpha: ALPHA_CONTRAST_THRESHOLD - 0.1,
     });
     expect(document.documentElement.dataset.tdAlphaContrast).toBe("1");
+  });
+});
+
+describe("全局字体设置", () => {
+  it("clampFontScale 按 0.05 步进钳到 0.85 ~ 1.30，非法值回退 1", () => {
+    expect(clampFontScale(1)).toBe(1);
+    expect(clampFontScale(0.1)).toBe(MIN_FONT_SCALE);
+    expect(clampFontScale(9)).toBe(MAX_FONT_SCALE);
+    expect(clampFontScale("abc")).toBe(1);
+    expect(clampFontScale(Number.NaN)).toBe(1);
+    expect(clampFontScale(undefined)).toBe(1);
+    // 1.2349 → 按步进取整后钳位
+    expect(clampFontScale(1.2349)).toBe(1.25);
+    expect(clampFontScale(0.868)).toBe(0.85);
+  });
+
+  it("clampCapsuleFontScale 封顶在 0.95 ~ 1.08", () => {
+    expect(clampCapsuleFontScale(1.3)).toBe(MAX_CAPSULE_FONT_SCALE);
+    expect(clampCapsuleFontScale(0.85)).toBe(MIN_CAPSULE_FONT_SCALE);
+    expect(clampCapsuleFontScale(1)).toBe(1);
+  });
+
+  it("clampTileFontScale 封顶在 0.92 ~ 1.12", () => {
+    expect(clampTileFontScale(1.3)).toBe(1.12);
+    expect(clampTileFontScale(0.85)).toBe(0.92);
+    expect(clampTileFontScale(1)).toBe(1);
+  });
+
+  it("sanitizeFontFamilyName 剔除样式注入字符", () => {
+    expect(sanitizeFontFamilyName("  Microsoft YaHei UI  ")).toBe(
+      "Microsoft YaHei UI",
+    );
+    expect(sanitizeFontFamilyName("Arial; body{display:none}")).toBe(
+      "Arial bodydisplaynone",
+    );
+    expect(sanitizeFontFamilyName('"x";}')).toBe("x");
+    expect(sanitizeFontFamilyName(undefined)).toBe("");
+    expect(sanitizeFontFamilyName(123)).toBe("");
+    // 超过 96 字符的垃圾串被截断
+    expect(sanitizeFontFamilyName("F".repeat(200)).length).toBe(96);
+  });
+
+  it("resolveFontFamilyStack 默认回退系统栈，指定字体时前置并保留回退", () => {
+    expect(resolveFontFamilyStack()).toBe(SYSTEM_DEFAULT_FONT_STACK);
+    expect(resolveFontFamilyStack("")).toBe(SYSTEM_DEFAULT_FONT_STACK);
+    const stack = resolveFontFamilyStack("Cascadia Mono");
+    expect(stack.startsWith('"Cascadia Mono", ')).toBe(true);
+    expect(stack.endsWith(SYSTEM_DEFAULT_FONT_STACK)).toBe(true);
+  });
+
+  it("buildRuntimeFontTokens 下发给沙箱插件的三个字体令牌", () => {
+    expect(buildRuntimeFontTokens("Segoe UI", 1.15)).toEqual({
+      "--td-font-family": resolveFontFamilyStack("Segoe UI"),
+      "--td-font-scale": "1.15",
+      "--td-font-mono": DEFAULT_FONT_MONO_STACK,
+    });
+  });
+
+  it("applyThemeTokens 写入字体令牌并广播当前缩放", () => {
+    applyThemeTokens(document, {}, "", {
+      fontFamily: "Microsoft YaHei UI",
+      fontScale: 1.15,
+    });
+    const style = document.documentElement.style;
+    expect(style.getPropertyValue("--td-font-family")).toBe(
+      resolveFontFamilyStack("Microsoft YaHei UI"),
+    );
+    expect(style.getPropertyValue("--td-font-scale")).toBe("1.15");
+    // 胶囊独立封顶：1.15 被压到 1.08
+    expect(style.getPropertyValue("--td-capsule-font-scale")).toBe("1.08");
+    expect(style.getPropertyValue("--td-font-mono")).toBe(
+      DEFAULT_FONT_MONO_STACK,
+    );
+    expect(getAppliedFontScale()).toBe(1.15);
+    expect(getAppliedFontFamily()).toBe(
+      resolveFontFamilyStack("Microsoft YaHei UI"),
+    );
+  });
+
+  it("applyThemeTokens 缺省字体设置时回退系统栈与 100%", () => {
+    applyThemeTokens(document, {}, "");
+    const style = document.documentElement.style;
+    expect(style.getPropertyValue("--td-font-family")).toBe(
+      SYSTEM_DEFAULT_FONT_STACK,
+    );
+    expect(style.getPropertyValue("--td-font-scale")).toBe("1");
+    expect(getAppliedFontScale()).toBe(1);
   });
 });

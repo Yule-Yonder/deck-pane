@@ -18,6 +18,7 @@ import { listenEvent } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
+import { useThemeFontScale } from "../shared/useThemeFontScale";
 import { queryClipboardHistory } from "../shared/ipc";
 import { runQuickCommand } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
@@ -271,8 +272,10 @@ function DesktopOrganizerNativeCard({
 
   const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
   const resolvedTileSize = clampOrganizerTileSize(card.tileSize);
-  const flowMetrics = resolveFlowTileMetrics(resolvedTileSize.flow);
-  const gridMetrics = resolveGridTileMetrics(resolvedTileSize.grid);
+  // 磁贴字号是内联 px（几何由 tileSize 决定），只能订阅全局缩放后交给度量函数封顶
+  const fontScale = useThemeFontScale();
+  const flowMetrics = resolveFlowTileMetrics(resolvedTileSize.flow, fontScale);
+  const gridMetrics = resolveGridTileMetrics(resolvedTileSize.grid, fontScale);
   const activeMetrics = tileView === "grid" ? gridMetrics : flowMetrics;
   const tileGridStyle: CSSProperties = {
     gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${activeMetrics.minWidth}px), 1fr))`,
@@ -476,7 +479,7 @@ function DesktopOrganizerNativeCard({
   return (
     <div className="h-full flex flex-col gap-1.5 min-h-0">
       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl td-surface-item border td-border-soft shrink-0">
-        <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer select-none">
+        <label className="flex items-center gap-2 text-[0.6875rem] font-semibold cursor-pointer select-none">
           <input
             type="checkbox"
             checked={hideSystemIcons}
@@ -495,7 +498,7 @@ function DesktopOrganizerNativeCard({
                 : "切换为高密度磁贴流"
             }
             onClick={handleToggleTileView}
-            className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px]"
+            className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.625rem]"
           >
             {tileView === "flow" ? (
               <>
@@ -513,7 +516,7 @@ function DesktopOrganizerNativeCard({
             type="button"
             onClick={() => void loadShortcuts()}
             disabled={loading}
-            className="td-surface-tab px-2 py-1 rounded-lg text-[10px] disabled:opacity-60"
+            className="td-surface-tab px-2 py-1 rounded-lg text-[0.625rem] disabled:opacity-60"
           >
             {loading ? "扫描中" : "刷新"}
           </button>
@@ -537,11 +540,11 @@ function DesktopOrganizerNativeCard({
               type="button"
               data-active={activeKind === tab.id ? "true" : "false"}
               onClick={() => setActiveKind(tab.id)}
-              className="td-metro-pivot-tab flex-1 py-1 px-1 text-[10px] inline-flex items-center justify-center gap-1"
+              className="td-metro-pivot-tab flex-1 py-1 px-1 text-[0.625rem] inline-flex items-center justify-center gap-1"
             >
               <span>{tab.label}</span>
               {count > 0 && (
-                <span className="text-[9px] font-mono opacity-75">{count}</span>
+                <span className="text-[0.5625rem] font-mono opacity-75">{count}</span>
               )}
             </button>
           );
@@ -549,7 +552,7 @@ function DesktopOrganizerNativeCard({
       </div>
 
       {errorMsg && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 text-[10px] shrink-0">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 text-[0.625rem] shrink-0">
           <span className="truncate">{errorMsg}</span>
           <button
             type="button"
@@ -564,7 +567,7 @@ function DesktopOrganizerNativeCard({
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-2">
         {filtered.length === 0 ? (
-          <div className="h-full min-h-[100px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+          <div className="h-full min-h-[100px] flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
             当前分类下暂无桌面项目
           </div>
         ) : activeKind !== "all" ? (
@@ -580,7 +583,7 @@ function DesktopOrganizerNativeCard({
             const groupMeta = ORGANIZER_GROUP_META[kind];
             return (
               <div key={kind}>
-                <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-wide text-[var(--td-text-muted)] mb-1">
+                <div className="flex items-center gap-1.5 text-[0.625rem] font-bold tracking-wide text-[var(--td-text-muted)] mb-1">
                   <span
                     className="td-metro-group-dot"
                     style={{ "--tile-rgb": groupMeta.rgb } as CSSProperties}
@@ -998,13 +1001,13 @@ function TodoListNativeCard({
               data-testid={`todo-tab-${option.id}`}
               data-active={tab === option.id ? "true" : "false"}
               onClick={() => setTab(option.id)}
-              className="td-surface-tab px-2.5 py-0.5 rounded-lg text-[10px]"
+              className="td-surface-tab px-2.5 py-0.5 rounded-lg text-[0.625rem]"
             >
               {option.label}
             </button>
           ))}
         </div>
-        <span className="px-2 py-0.5 rounded-full bg-[var(--td-accent)] text-white text-[10px] font-semibold">
+        <span className="px-2 py-0.5 rounded-full bg-[var(--td-accent)] text-white text-[0.625rem] font-semibold">
           {pendingCount} {tab === "recurring" ? "待提醒" : "待办"}
         </span>
       </div>
@@ -1022,7 +1025,7 @@ function TodoListNativeCard({
             data-testid={`todo-filter-${option.id}`}
             data-active={filter === option.id ? "true" : "false"}
             onClick={() => setFilter(option.id)}
-            className="td-surface-tab px-2 py-0.5 rounded-md text-[11px]"
+            className="td-surface-tab px-2 py-0.5 rounded-md text-[0.6875rem]"
           >
             {option.label}
           </button>
@@ -1069,7 +1072,7 @@ function TodoListNativeCard({
             ]);
           }}
           placeholder="输入待办后按 Enter 添加..."
-          className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
       </div>
 
@@ -1078,7 +1081,7 @@ function TodoListNativeCard({
           <TodoCalendar weekStartsOn={cfg.weekStartsOn === "sunday" ? "sunday" : "monday"} />
         ) : tab === "recurring" ? (
           recurringItems.length === 0 ? (
-            <div className="h-full min-h-[80px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+            <div className="h-full min-h-[80px] flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
               {emptyHint}
             </div>
           ) : (
@@ -1131,7 +1134,7 @@ function TodoListNativeCard({
                             }
                           : undefined
                       }
-                      className={`text-[11px] break-words ${
+                      className={`text-[0.6875rem] break-words ${
                         doneToday
                           ? "line-through opacity-65 text-[var(--td-text-muted)]"
                           : "text-[var(--td-text-primary)]"
@@ -1149,7 +1152,7 @@ function TodoListNativeCard({
                           recurrence: item.recurrence as Recurrence,
                         })
                       }
-                      className="mt-0.5 block max-w-full truncate rounded-md px-1 text-left text-[9px] td-surface-hover text-[var(--td-text-muted)]"
+                      className="mt-0.5 block max-w-full truncate rounded-md px-1 text-left text-[0.5625rem] td-surface-hover text-[var(--td-text-muted)]"
                     >
                       {item.recurrence?.human ?? "周期"} · {metaTail} ✎
                     </button>
@@ -1159,7 +1162,7 @@ function TodoListNativeCard({
             })
           )
         ) : visibleOnce.length === 0 ? (
-          <div className="h-full min-h-[80px] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+          <div className="h-full min-h-[80px] flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
             {emptyHint}
           </div>
         ) : (
@@ -1213,7 +1216,7 @@ function TodoListNativeCard({
                         }
                       : undefined
                   }
-                  className={`flex-1 min-w-0 text-[11px] break-words ${
+                  className={`flex-1 min-w-0 text-[0.6875rem] break-words ${
                     finished
                       ? "line-through opacity-65 text-[var(--td-text-muted)]"
                       : "text-[var(--td-text-primary)]"
@@ -1235,7 +1238,7 @@ function TodoListNativeCard({
                     />
                     {item.snoozedUntil &&
                       new Date(item.snoozedUntil).getTime() > Date.now() && (
-                        <span className="shrink-0 text-[9px] text-[var(--td-text-muted)]">
+                        <span className="shrink-0 text-[0.5625rem] text-[var(--td-text-muted)]">
                           已稍后{" "}
                           {new Date(item.snoozedUntil).toLocaleTimeString(
                             "zh-CN",
@@ -1296,7 +1299,7 @@ function TodoListNativeCard({
           type="button"
           data-testid="todo-add-recurring"
           onClick={() => setEditorOpen(true)}
-          className="text-[11px] px-2 py-1 rounded-lg td-surface-hover self-start shrink-0"
+          className="text-[0.6875rem] px-2 py-1 rounded-lg td-surface-hover self-start shrink-0"
         >
           + 新建周期提醒
         </button>
@@ -1408,13 +1411,13 @@ function ClipboardHistoryNativeCard() {
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           placeholder="搜索剪贴板历史..."
-          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
         <button
           type="button"
           title="同步系统剪贴板"
           onClick={() => void refresh(true)}
-          className="td-surface-tab px-2 py-1 rounded-lg text-[11px] shrink-0"
+          className="td-surface-tab px-2 py-1 rounded-lg text-[0.6875rem] shrink-0"
         >
           同步
         </button>
@@ -1434,7 +1437,7 @@ function ClipboardHistoryNativeCard() {
             type="button"
             data-active={activeKind === tab.id ? "true" : "false"}
             onClick={() => setActiveKind(tab.id)}
-            className="td-surface-tab flex-1 py-1 px-1.5 rounded-lg text-[11px]"
+            className="td-surface-tab flex-1 py-1 px-1.5 rounded-lg text-[0.6875rem]"
           >
             {tab.label}
           </button>
@@ -1443,7 +1446,7 @@ function ClipboardHistoryNativeCard() {
 
       <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
         {items.length === 0 ? (
-          <div className="h-full min-h-[80px] flex items-center justify-center text-center text-[11px] text-[var(--td-text-muted)] px-3">
+          <div className="h-full min-h-[80px] flex items-center justify-center text-center text-[0.6875rem] text-[var(--td-text-muted)] px-3">
             暂无匹配的剪贴板记录（自动跳过保险箱敏感凭据）
           </div>
         ) : (
@@ -1466,10 +1469,10 @@ function ClipboardHistoryNativeCard() {
                 className="flex items-start gap-1.5 px-2 py-1.5 rounded-lg td-surface-row td-row-pressable cursor-pointer"
               >
                 <div className="flex-1 min-w-0">
-                  <div className="text-[11px] leading-snug break-all line-clamp-2">
+                  <div className="text-[0.6875rem] leading-snug break-all line-clamp-2">
                     {entry.content || entry.imagePath || ""}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-[var(--td-text-muted)]">
+                  <div className="mt-0.5 text-[0.625rem] text-[var(--td-text-muted)]">
                     {kindLabel(entry.kind)}
                   </div>
                 </div>
@@ -1497,7 +1500,7 @@ function ClipboardHistoryNativeCard() {
       </div>
 
       {toastMsg && (
-        <div className="absolute right-1 bottom-1 px-2.5 py-0.5 rounded-full bg-[var(--td-accent)] text-white text-[10px] shadow pointer-events-none">
+        <div className="absolute right-1 bottom-1 px-2.5 py-0.5 rounded-full bg-[var(--td-accent)] text-white text-[0.625rem] shadow pointer-events-none">
           {toastMsg}
         </div>
       )}
@@ -1686,7 +1689,7 @@ function QuickCommandsNativeCard({
           onChange={(e) => saveShell(resolveQuickShell(e.target.value))}
           title="执行终端"
           aria-label="执行终端"
-          className="shrink-0 px-1 py-1 rounded-lg border td-border-soft td-surface-item text-[10px] text-[var(--td-text-primary)] outline-none cursor-pointer"
+          className="shrink-0 px-1 py-1 rounded-lg border td-border-soft td-surface-item text-[0.625rem] text-[var(--td-text-primary)] outline-none cursor-pointer"
         >
           {QUICK_SHELL_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -1702,12 +1705,12 @@ function QuickCommandsNativeCard({
             if (e.key === "Enter") addCommand();
           }}
           placeholder="输入新命令（如 git status -s）..."
-          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[11px] font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
         <button
           type="button"
           onClick={addCommand}
-          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[10px] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
+          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.625rem] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
         >
           添加
         </button>
@@ -1731,7 +1734,7 @@ function QuickCommandsNativeCard({
                 }}
                 placeholder="显示名称"
                 aria-label="显示名称"
-                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent text-[11px] font-semibold text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent text-[0.6875rem] font-semibold text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
               />
               <input
                 value={draftCommand}
@@ -1743,7 +1746,7 @@ function QuickCommandsNativeCard({
                 }}
                 placeholder="要执行的命令"
                 aria-label="命令"
-                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent font-mono text-[10px] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent font-mono text-[0.625rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
               />
               <div className="flex items-center gap-1">
                 <select
@@ -1752,7 +1755,7 @@ function QuickCommandsNativeCard({
                     setDraftShell(e.target.value as QuickCommandShell | "")
                   }
                   aria-label="命令终端"
-                  className="flex-1 min-w-0 px-1 py-0.5 rounded border td-border-soft td-surface-item text-[10px] text-[var(--td-text-primary)] outline-none"
+                  className="flex-1 min-w-0 px-1 py-0.5 rounded border td-border-soft td-surface-item text-[0.625rem] text-[var(--td-text-primary)] outline-none"
                 >
                   <option value="">
                     跟随卡片（{QUICK_SHELL_BADGE[shell]}）
@@ -1766,14 +1769,14 @@ function QuickCommandsNativeCard({
                 <button
                   type="button"
                   onClick={() => saveEdit(item.id)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] hover:brightness-110 active:scale-[0.98] transition"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
                 >
                   保存
                 </button>
                 <button
                   type="button"
                   onClick={cancelEdit}
-                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px]"
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem]"
                 >
                   取消
                 </button>
@@ -1792,17 +1795,17 @@ function QuickCommandsNativeCard({
                 className="flex-1 min-w-0 text-left"
               >
                 <div className="flex items-center gap-1 min-w-0">
-                  <span className="text-[11px] font-semibold truncate">
+                  <span className="text-[0.6875rem] font-semibold truncate">
                     {item.label || item.command}
                   </span>
                   <span
                     title={`终端：${effectiveQuickShell(item, shell)}`}
-                    className="shrink-0 px-1 rounded border td-border-soft text-[9px] leading-3 text-[var(--td-text-muted)]"
+                    className="shrink-0 px-1 rounded border td-border-soft text-[0.5625rem] leading-3 text-[var(--td-text-muted)]"
                   >
                     {QUICK_SHELL_BADGE[effectiveQuickShell(item, shell)]}
                   </span>
                 </div>
-                <div className="text-[10px] font-mono text-[var(--td-text-muted)] truncate">
+                <div className="text-[0.625rem] font-mono text-[var(--td-text-muted)] truncate">
                   {item.command}
                 </div>
               </button>
@@ -1811,7 +1814,7 @@ function QuickCommandsNativeCard({
                   type="button"
                   disabled={runningId === item.id}
                   onClick={() => void runItem(item, true)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-60 hover:brightness-110 active:scale-[0.98] transition"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] disabled:opacity-60 hover:brightness-110 active:scale-[0.98] transition"
                 >
                   {runningId === item.id ? "执行中" : "静默运行"}
                 </button>
@@ -1819,7 +1822,7 @@ function QuickCommandsNativeCard({
                   type="button"
                   title="在交互终端中打开运行"
                   onClick={() => void runItem(item, false)}
-                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px]"
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem]"
                 >
                   终端
                 </button>
@@ -1829,7 +1832,7 @@ function QuickCommandsNativeCard({
                   onClick={() =>
                     saveCommands(commands.filter((c) => c.id !== item.id))
                   }
-                  className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[10px] hover:text-rose-500"
+                  className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem] hover:text-rose-500"
                 >
                   ×
                 </button>
@@ -1840,7 +1843,7 @@ function QuickCommandsNativeCard({
       </div>
 
       {output && (
-        <div className="max-h-24 overflow-y-auto px-2 py-1.5 rounded-lg bg-slate-900/90 text-slate-200 font-mono text-[10px] leading-snug whitespace-pre-wrap break-all shrink-0">
+        <div className="max-h-24 overflow-y-auto px-2 py-1.5 rounded-lg bg-slate-900/90 text-slate-200 font-mono text-[0.625rem] leading-snug whitespace-pre-wrap break-all shrink-0">
           <div className="flex justify-between text-slate-400 mb-0.5">
             <span>{output.title}</span>
             <span>exit: {output.exitCode}</span>
@@ -1927,7 +1930,7 @@ function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
     <div className="h-full flex flex-col justify-between gap-2">
       <div className="p-2.5 rounded-xl td-surface-item border td-border-soft space-y-1.5">
         <div className="flex items-baseline justify-between">
-          <span className="text-[11px] font-semibold">CPU 占用率</span>
+          <span className="text-[0.6875rem] font-semibold">CPU 占用率</span>
           <span className="text-sm font-bold font-mono text-[var(--td-accent)]">
             {cpu.toFixed(1)}%
           </span>
@@ -1938,14 +1941,14 @@ function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
             className="h-full rounded-full bg-[var(--td-accent)] transition-all duration-300"
           />
         </div>
-        <div className="text-[10px] text-[var(--td-text-muted)]">
+        <div className="text-[0.625rem] text-[var(--td-text-muted)]">
           按需采样 · 隐藏态 0% 后台轮询
         </div>
       </div>
 
       <div className="p-2.5 rounded-xl td-surface-item border td-border-soft space-y-1.5">
         <div className="flex items-baseline justify-between">
-          <span className="text-[11px] font-semibold">内存使用</span>
+          <span className="text-[0.6875rem] font-semibold">内存使用</span>
           <span className="text-sm font-bold font-mono text-[var(--td-accent)]">
             {memPct.toFixed(1)}%
           </span>
@@ -1956,12 +1959,12 @@ function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
             className="h-full rounded-full bg-[var(--td-accent)] transition-all duration-300"
           />
         </div>
-        <div className="text-[10px] text-[var(--td-text-muted)]">
+        <div className="text-[0.625rem] text-[var(--td-text-muted)]">
           {usedMb} MB / {totalMb} MB
         </div>
       </div>
 
-      <div className="flex items-center justify-between text-[10px] text-[var(--td-text-muted)]">
+      <div className="flex items-center justify-between text-[0.625rem] text-[var(--td-text-muted)]">
         <span>{status}</span>
         <span>间隔 {refreshSec}s</span>
       </div>
@@ -2060,7 +2063,7 @@ function PomodoroTimerNativeCard({
           type="button"
           data-active={phase === "focus" ? "true" : "false"}
           onClick={() => switchPhase("focus")}
-          className="td-surface-tab px-2.5 py-0.5 rounded-full text-[10px]"
+          className="td-surface-tab px-2.5 py-0.5 rounded-full text-[0.625rem]"
         >
           专注 {Math.round(focusSec / 60)}m
         </button>
@@ -2068,7 +2071,7 @@ function PomodoroTimerNativeCard({
           type="button"
           data-active={phase === "break" ? "true" : "false"}
           onClick={() => switchPhase("break")}
-          className="td-surface-tab px-2.5 py-0.5 rounded-full text-[10px]"
+          className="td-surface-tab px-2.5 py-0.5 rounded-full text-[0.625rem]"
         >
           休息 {Math.round(breakSec / 60)}m
         </button>
@@ -2101,7 +2104,7 @@ function PomodoroTimerNativeCard({
           <div className="text-xl font-bold font-mono leading-tight">
             {m}:{s}
           </div>
-          <div className="text-[10px] text-[var(--td-text-muted)] mt-0.5">
+          <div className="text-[0.625rem] text-[var(--td-text-muted)] mt-0.5">
             {running
               ? phase === "focus"
                 ? "专注中"
@@ -2117,20 +2120,20 @@ function PomodoroTimerNativeCard({
         <button
           type="button"
           onClick={() => setRunning((prev) => !prev)}
-          className="px-3 py-1 rounded-full bg-[var(--td-accent)] text-white text-[11px] font-semibold hover:brightness-110 active:scale-[0.98] transition"
+          className="px-3 py-1 rounded-full bg-[var(--td-accent)] text-white text-[0.6875rem] font-semibold hover:brightness-110 active:scale-[0.98] transition"
         >
           {running ? "暂停" : "开始"}
         </button>
         <button
           type="button"
           onClick={() => switchPhase(phase)}
-          className="px-3 py-1 rounded-full border td-border-soft td-surface-item text-[11px]"
+          className="px-3 py-1 rounded-full border td-border-soft td-surface-item text-[0.6875rem]"
         >
           重置
         </button>
       </div>
 
-      <div className="text-[10px] text-[var(--td-text-muted)]">
+      <div className="text-[0.625rem] text-[var(--td-text-muted)]">
         已完成 {completedCount} 个番茄
       </div>
     </div>

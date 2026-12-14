@@ -585,12 +585,12 @@ export function DeckContextMenuHost() {
                   {headerMeta.title}
                 </div>
                 {headerMeta.subtitle && (
-                  <div className="text-[10px] truncate text-[var(--td-text-muted)]">
+                  <div className="text-[0.625rem] truncate text-[var(--td-text-muted)]">
                     {headerMeta.subtitle}
                   </div>
                 )}
               </div>
-              <span className="td-context-menu-badge px-1.5 py-0.5 rounded-md text-[9px] font-semibold tracking-wide shrink-0">
+              <span className="td-context-menu-badge px-1.5 py-0.5 rounded-md text-[0.5625rem] font-semibold tracking-wide shrink-0">
                 {headerMeta.badge}
               </span>
             </div>
@@ -619,7 +619,7 @@ export function DeckContextMenuHost() {
                         }`}
                       >
                         {cmd.icon}
-                        <span className="text-[9px] leading-none font-medium">
+                        <span className="text-[0.5625rem] leading-none font-medium">
                           {cmd.label}
                         </span>
                       </button>
@@ -656,7 +656,7 @@ export function DeckContextMenuHost() {
                         </span>
                         <span className="flex items-center gap-1 shrink-0">
                           {cmd.shortcut && (
-                            <span className="text-[10px] text-[var(--td-text-muted)] opacity-75">
+                            <span className="text-[0.625rem] text-[var(--td-text-muted)] opacity-75">
                               {cmd.shortcut}
                             </span>
                           )}
@@ -677,7 +677,7 @@ export function DeckContextMenuHost() {
         <div
           role="status"
           data-testid="deck-context-menu-toast"
-          className="td-context-menu-toast pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-[97] flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium whitespace-nowrap"
+          className="td-context-menu-toast pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-[97] flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[0.6875rem] font-medium whitespace-nowrap"
         >
           {toast.isError ? (
             <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />

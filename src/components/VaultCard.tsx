@@ -324,7 +324,7 @@ export function VaultCard({
     >
       <div className="space-y-2">
         {errorTip && (
-          <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[10px]">
+          <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[0.625rem]">
             {errorTip}
           </div>
         )}
@@ -348,7 +348,7 @@ export function VaultCard({
               <span>保险箱已锁定</span>
             </div>
             {lockMessage && (
-              <p className="text-[10px] text-[var(--td-text-muted)]">
+              <p className="text-[0.625rem] text-[var(--td-text-muted)]">
                 {lockMessage}
               </p>
             )}
@@ -373,7 +373,7 @@ export function VaultCard({
                 onSubmit={handleAddSubmit}
                 className="rounded-xl p-2.5 td-surface-item border td-border-soft space-y-1.5 text-xs"
               >
-                <div className="text-[10px] font-medium text-[var(--td-text-muted)]">
+                <div className="text-[0.625rem] font-medium text-[var(--td-text-muted)]">
                   {editingId ? "编辑凭据（密钥留空表示保持不变）" : "新增凭据"}
                 </div>
                 <input
@@ -415,14 +415,14 @@ export function VaultCard({
                     type="button"
                     data-testid="vault-form-cancel"
                     onClick={resetForm}
-                    className="px-2 py-1 rounded-md td-surface-hover text-[10px]"
+                    className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem]"
                   >
                     取消
                   </button>
                   <button
                     type="submit"
                     data-testid="vault-form-submit"
-                    className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px] hover:brightness-110 active:scale-[0.98] transition"
+                    className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
                   >
                     {editingId ? "保存修改" : "加密保存"}
                   </button>
@@ -431,7 +431,7 @@ export function VaultCard({
             )}
 
             {entries.length === 0 ? (
-              <div className="py-8 text-center text-[11px] text-[var(--td-text-muted)]">
+              <div className="py-8 text-center text-[0.6875rem] text-[var(--td-text-muted)]">
                 暂无保险箱凭据，悬停标题栏点击 + 新增
               </div>
             ) : (
@@ -469,20 +469,20 @@ export function VaultCard({
                               <span
                                 data-testid={`vault-source-badge-${entry.id}`}
                                 title="由邮箱卡片自动创建并同步"
-                                className="px-1 py-px rounded bg-sky-500/15 text-sky-700 text-[9px] shrink-0"
+                                className="px-1 py-px rounded bg-sky-500/15 text-sky-700 text-[0.5625rem] shrink-0"
                               >
                                 邮箱联动
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-1.5 min-w-0 text-[10px] text-[var(--td-text-muted)]">
+                          <div className="flex items-center gap-1.5 min-w-0 text-[0.625rem] text-[var(--td-text-muted)]">
                             <span className="truncate">
                               {[entry.host, entry.username, entry.maskedSecret || "••••••••"]
                                 .filter(Boolean)
                                 .join(" · ")}
                             </span>
                             {isCopied && (
-                              <span className="px-1 py-px rounded bg-emerald-600 text-white text-[9px] font-medium shrink-0">
+                              <span className="px-1 py-px rounded bg-emerald-600 text-white text-[0.5625rem] font-medium shrink-0">
                                 已复制 {countdownSec}s
                               </span>
                             )}
@@ -533,7 +533,7 @@ export function VaultCard({
                     </div>
 
                     {isConfirming && (
-                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-rose-500/10 border-t border-rose-500/20 text-[10px]">
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-rose-500/10 border-t border-rose-500/20 text-[0.625rem]">
                         <span className="truncate">确认删除「{entry.label}」？</span>
                         <div className="flex items-center gap-1 shrink-0">
                           <button

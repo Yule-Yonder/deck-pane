@@ -1,6 +1,7 @@
 // Windows Phone (Metro) 磁贴样式与元信息解析纯函数模块
 import type { DesktopShortcut } from "./ipc";
 import type { CardItem, OrganizerTileSize } from "./types";
+import { clampTileFontScale } from "./themeEngine";
 
 /** 磁贴流（flow）宽度范围与新默认尺寸 */
 export const ORGANIZER_FLOW_SIZE_RANGE = {
@@ -109,8 +110,15 @@ export function clampOrganizerTileSize(
 
 /**
  * 根据磁贴流基准宽度按比例计算容器网格与内部元素几何尺寸
+ *
+ * 几何部分（宽高、内边距、图标框）始终按像素算，保证磁贴格子与 tileSize 严格对应；
+ * 只有 `titleSize` / `metaSize` / `badgeSize` 会叠加全局字号缩放，
+ * 并封顶在 0.92 ~ 1.12 之间——再大就会把单行标题截断成省略号。
  */
-export function resolveFlowTileMetrics(sizePx: number): FlowTileMetrics {
+export function resolveFlowTileMetrics(
+  sizePx: number,
+  fontScale = 1,
+): FlowTileMetrics {
   const minWidth = clampInt(
     sizePx,
     ORGANIZER_FLOW_SIZE_RANGE.min,
@@ -118,6 +126,8 @@ export function resolveFlowTileMetrics(sizePx: number): FlowTileMetrics {
     ORGANIZER_FLOW_SIZE_RANGE.default,
   );
   const scale = minWidth / ORGANIZER_FLOW_SIZE_RANGE.default;
+  const fontK = clampTileFontScale(fontScale);
+  const withFont = (px: number) => Number((px * fontK).toFixed(1));
   return {
     minWidth,
     height: Math.round(58 * scale),
@@ -128,16 +138,21 @@ export function resolveFlowTileMetrics(sizePx: number): FlowTileMetrics {
     iconBox: Math.max(26, Math.round(36 * scale)),
     iconImg: Math.max(18, Math.round(24 * scale)),
     iconGlyph: Math.max(14, Math.round(19 * scale)),
-    titleSize: Number(Math.max(11, Math.min(16, 13 * scale)).toFixed(1)),
-    metaSize: Number(Math.max(9, Math.min(12.5, 10.5 * scale)).toFixed(1)),
-    badgeSize: Number(Math.max(8.5, Math.min(11, 9.5 * scale)).toFixed(1)),
+    titleSize: withFont(Math.max(11, Math.min(16, 13 * scale))),
+    metaSize: withFont(Math.max(9, Math.min(12.5, 10.5 * scale))),
+    badgeSize: withFont(Math.max(8.5, Math.min(11, 9.5 * scale))),
   };
 }
 
 /**
  * 根据方格墙基准宽度按比例计算容器网格与内部元素几何尺寸
+ *
+ * 与磁贴流一致：几何固定按像素，仅字号随全局缩放并在 0.92 ~ 1.12 内封顶。
  */
-export function resolveGridTileMetrics(sizePx: number): GridTileMetrics {
+export function resolveGridTileMetrics(
+  sizePx: number,
+  fontScale = 1,
+): GridTileMetrics {
   const minWidth = clampInt(
     sizePx,
     ORGANIZER_GRID_SIZE_RANGE.min,
@@ -145,6 +160,8 @@ export function resolveGridTileMetrics(sizePx: number): GridTileMetrics {
     ORGANIZER_GRID_SIZE_RANGE.default,
   );
   const scale = minWidth / ORGANIZER_GRID_SIZE_RANGE.default;
+  const fontK = clampTileFontScale(fontScale);
+  const withFont = (px: number) => Number((px * fontK).toFixed(1));
   return {
     minWidth,
     height: Math.round(98 * scale),
@@ -153,8 +170,8 @@ export function resolveGridTileMetrics(sizePx: number): GridTileMetrics {
     iconBox: Math.max(24, Math.round(36 * scale)),
     iconImg: Math.max(18, Math.round(26 * scale)),
     iconGlyph: Math.max(14, Math.round(20 * scale)),
-    titleSize: Number(Math.max(10, Math.min(15, 12 * scale)).toFixed(1)),
-    badgeSize: Number(Math.max(8.5, Math.min(11, 9.5 * scale)).toFixed(1)),
+    titleSize: withFont(Math.max(10, Math.min(15, 12 * scale))),
+    badgeSize: withFont(Math.max(8.5, Math.min(11, 9.5 * scale))),
   };
 }
 

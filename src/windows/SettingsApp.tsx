@@ -1,6 +1,7 @@
 // 设置与插件管理中心主组件：六大分类导航、四向边缘可视化选择、防冲突快捷键录制、主题与插件热重载及数据还原
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
+import { FontSettingsSection } from "../components/FontSettingsSection";
 import { PluginMarketPanel } from "../components/PluginMarketPanel";
 import { PluginInstalledList } from "../components/PluginInstalledList";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
@@ -25,6 +26,7 @@ import { restoreDesktopIconsIfDirty } from "../shared/ipc";
 import { saveCards } from "../shared/ipc";
 import { saveLayoutHistory } from "../shared/ipc";
 import { saveSettings } from "../shared/ipc";
+import { listSystemFonts } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
 import { toggleDrawer } from "../shared/ipc";
 import { BUILTIN_ORB_SKIN_ID, resolveOrbSkinId } from "../shared/orbSkin";
@@ -52,6 +54,7 @@ type SettingsTabId =
   | "edge"
   | "hotkeys"
   | "themes"
+  | "layout"
   | "plugins"
   | "data"
   | "reminders"
@@ -71,6 +74,8 @@ const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: "edge", label: "边缘与热区" },
   { id: "hotkeys", label: "全局快捷键" },
   { id: "themes", label: "主题与外观" },
+  // 桌面布局从「主题与外观」底部提升为一级导航：不熟悉功能的用户也能一眼看到
+  { id: "layout", label: "桌面布局" },
   { id: "plugins", label: "插件管理" },
   { id: "data", label: "数据与备份" },
     { id: "privacy", label: "隐私与安全" },
@@ -183,6 +188,7 @@ function isValidSettingsTab(value: string | null | undefined): value is Settings
     value === "edge" ||
     value === "hotkeys" ||
     value === "themes" ||
+    value === "layout" ||
     value === "plugins" ||
     value === "data" ||
     value === "privacy" ||
@@ -258,6 +264,10 @@ export function SettingsApp({
   );
   /** 可更新的插件（只提醒，不自动装） */
   const [pluginUpdates, setPluginUpdates] = useState<PluginUpdateInfo[]>([]);
+  /** 本机已安装字体名：打开「字体与字号」区块时按需加载一次并缓存 */
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  const [systemFontsLoading, setSystemFontsLoading] = useState(false);
+  const [systemFontsError, setSystemFontsError] = useState<string | null>(null);
   /** 已装插件版本表：pluginId → version（供市场页判断"可更新"） */
   const installedVersionMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -387,11 +397,38 @@ export function SettingsApp({
     return resolveActiveTheme(availableThemes, settings.themeId);
   }, [availableThemes, settings.themeId]);
 
+  // 本机字体只在真正打开「主题与外观」页签时枚举一次：
+  // 枚举要走 GDI，没必要在每个设置窗启动时都跑；结果留在本组件的 state 里，
+  // 切走再切回来都不会重新枚举。
+  const fontsRequestedRef = useRef(false);
+  useEffect(() => {
+    if (activeTab !== "themes" || fontsRequestedRef.current) {
+      return;
+    }
+    fontsRequestedRef.current = true;
+    setSystemFontsLoading(true);
+    setSystemFontsError(null);
+    void listSystemFonts()
+      .then((fonts) => {
+        setSystemFonts(Array.isArray(fonts) ? fonts : []);
+      })
+      .catch((err: unknown) => {
+        setSystemFontsError(
+          err instanceof Error ? err.message : "读取本机字体失败",
+        );
+      })
+      .finally(() => {
+        setSystemFontsLoading(false);
+      });
+  }, [activeTab]);
+
   useEffect(() => {
     applyThemeTokens(document, activeTheme.tokens, activeTheme.css, {
       alpha: settings.cardOpacity,
+      fontFamily: settings.fontFamily,
+      fontScale: settings.fontScale,
     });
-  }, [activeTheme, settings.cardOpacity]);
+  }, [activeTheme, settings.cardOpacity, settings.fontFamily, settings.fontScale]);
 
   /** 忽略当前提示的所有更新：记下 插件 id → 版本，重新检查后同版本不再提示 */
   const handleIgnorePluginUpdates = useCallback(async () => {
@@ -699,31 +736,47 @@ export function SettingsApp({
             <h1 className="text-sm font-bold tracking-tight text-[var(--td-text-primary)]">
               Deck Pane 工具坞
             </h1>
-            <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">设置与插件中心</p>
+            <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">设置与插件中心</p>
           </div>
 
           <nav className="space-y-1">
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.id;
+              // 「桌面布局」带快照数角标：一眼能看出这里存了几份布局记录
+              const badgeCount =
+                tab.id === "layout" ? layoutHistory.length : 0;
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  data-testid={`nav-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full text-left px-3 py-2 rounded-xl font-medium border transition duration-150 ${
+                  className={`flex w-full items-center justify-between gap-2 text-left px-3 py-2 rounded-xl font-medium border transition duration-150 ${
                     active
                       ? "bg-[var(--td-accent)] border-[var(--td-accent)] text-[var(--td-on-accent)] shadow-[0_3px_10px_rgb(var(--td-accent-rgb)/0.35)]"
                       : "bg-gradient-to-r from-transparent via-transparent to-transparent border-[var(--td-card-border)] text-[var(--td-text-secondary)] shadow-none hover:text-[var(--td-text-primary)] hover:border-[var(--td-accent)] hover:shadow-none"
                   }`}
                 >
-                  {tab.label}
+                  <span>{tab.label}</span>
+                  {badgeCount > 0 && (
+                    <span
+                      data-testid="nav-layout-badge"
+                      className={`shrink-0 rounded-full px-1.5 py-[1px] text-[0.5625rem] font-semibold ${
+                        active
+                          ? "bg-[var(--td-on-accent)] text-[var(--td-accent)]"
+                          : "bg-[var(--td-item-bg)] text-[var(--td-text-secondary)]"
+                      }`}
+                    >
+                      {badgeCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
         </div>
 
-        <div className="px-2 pt-4 border-t border-[var(--td-card-border)] text-[10px] text-[var(--td-text-muted)]">
+        <div className="px-2 pt-4 border-t border-[var(--td-card-border)] text-[0.625rem] text-[var(--td-text-muted)]">
           Deck Pane 双模桌面引擎
         </div>
       </aside>
@@ -746,7 +799,7 @@ export function SettingsApp({
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div>
               <h2 className="text-sm font-semibold">通用与双态控制</h2>
-              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                 桌面态与边缘抽屉共享同一份卡片配置，互为双态入口
               </p>
             </div>
@@ -755,7 +808,7 @@ export function SettingsApp({
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">开机自启</div>
-                  <div className="text-[11px] text-[var(--td-text-secondary)]">
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                     登录 Windows 时自动启动 Deck Pane 常驻托盘
                   </div>
                 </div>
@@ -775,7 +828,7 @@ export function SettingsApp({
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">锁定桌面卡片位置与尺寸</div>
-                  <div className="text-[11px] text-[var(--td-text-secondary)]">
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                     开启后禁止拖拽移动桌面卡片及右下角缩放手柄
                   </div>
                 </div>
@@ -795,7 +848,7 @@ export function SettingsApp({
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">全屏静默免打扰</div>
-                  <div className="text-[11px] text-[var(--td-text-secondary)]">
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                     检测到全屏游戏、演示或视频播放时暂停边缘悬停呼出
                   </div>
                 </div>
@@ -815,7 +868,7 @@ export function SettingsApp({
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
                   <div className="font-medium">单击打开应用与文件</div>
-                  <div className="text-[11px] text-[var(--td-text-secondary)]">
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                     默认双击打开应用、文件与快捷方式；开启后单击条目即可直接打开
                   </div>
                 </div>
@@ -839,12 +892,12 @@ export function SettingsApp({
                 <h3 className="text-xs font-semibold text-[var(--td-text-primary)]">
                   侧边滑出抽屉显示卡片
                 </h3>
-                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   桌面整理菜单卡默认仅驻留桌面，可按需开启或隐藏任意卡片在侧边抽屉中的显示
                 </p>
               </div>
               {cards.filter((c) => !c.hidden).length === 0 ? (
-                <div className="text-[11px] text-[var(--td-text-muted)] py-2">
+                <div className="text-[0.6875rem] text-[var(--td-text-muted)] py-2">
                   暂无可配置卡片
                 </div>
               ) : (
@@ -904,7 +957,7 @@ export function SettingsApp({
             <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
               <div>
                 <h2 className="text-sm font-semibold">提醒通道</h2>
-                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   到点提醒走哪条路；卡片自己的设置优先级更高，这里是全局默认
                 </p>
               </div>
@@ -960,12 +1013,12 @@ export function SettingsApp({
                         <span className="flex items-center gap-1.5 font-semibold">
                           {option.label}
                           {option.recommended && (
-                            <span className="rounded-full bg-[var(--td-item-bg)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--td-accent)]">
+                            <span className="rounded-full bg-[var(--td-item-bg)] px-1.5 py-0.5 text-[0.5625rem] font-semibold text-[var(--td-accent)]">
                               推荐
                             </span>
                           )}
                         </span>
-                        <span className="mt-0.5 block text-[11px] text-[var(--td-text-secondary)]">
+                        <span className="mt-0.5 block text-[0.6875rem] text-[var(--td-text-secondary)]">
                           {option.desc}
                         </span>
                       </span>
@@ -979,7 +1032,7 @@ export function SettingsApp({
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="text-sm font-semibold">勿扰时段</h2>
-                  <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                     时段内的提醒只进通知中心；结束后胶囊会带着未读角标回来
                   </p>
                 </div>
@@ -1006,7 +1059,7 @@ export function SettingsApp({
               <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
                 <div>
                   <div className="font-medium">时段</div>
-                  <div className="text-[11px] text-[var(--td-text-secondary)]">支持跨零点，例如 22:00 — 07:00</div>
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">支持跨零点，例如 22:00 — 07:00</div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -1053,14 +1106,14 @@ export function SettingsApp({
             <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
               <div>
                 <h2 className="text-sm font-semibold">新建提醒的默认值</h2>
-                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   卡片里没有单独设置时用它；已有提醒不会被改写
                 </p>
               </div>
               <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
                 <div>
                   <div className="font-medium">默认提前量</div>
-                  <div className="text-[11px] text-[var(--td-text-secondary)]">在设定的时间点之前多少分钟提醒</div>
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">在设定的时间点之前多少分钟提醒</div>
                 </div>
                 <select
                   className="rounded-lg border border-[var(--td-card-border)] px-2 py-1"
@@ -1088,7 +1141,7 @@ export function SettingsApp({
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="text-sm font-semibold">胶囊</h2>
-                  <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                     屏幕顶部居中的那条提醒，不抢焦点、不占任务栏
                   </p>
                 </div>
@@ -1111,7 +1164,7 @@ export function SettingsApp({
                 <label className="mt-3 flex items-center justify-between gap-3">
                   <div>
                     <div className="font-medium">胶囊常驻显示</div>
-                    <div className="text-[11px] text-[var(--td-text-secondary)]">
+                    <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                       开启后胶囊一直挂在屏幕顶部；没有待提醒时保持折叠态，显示「没有待提醒」
                     </div>
                   </div>
@@ -1134,11 +1187,11 @@ export function SettingsApp({
               <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
                 <div>
                   <div className="font-medium">隐藏 5 分钟后自动回收</div>
-                  <div className="text-[11px] text-[var(--td-text-secondary)]">
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                     下次到点重新创建；常驻会一直占着屏幕顶部一条，所以不做成开关
                   </div>
                 </div>
-                <span className="rounded-full bg-[var(--td-item-bg)] px-2 py-0.5 text-[9px] font-semibold text-[var(--td-accent)]">
+                <span className="rounded-full bg-[var(--td-item-bg)] px-2 py-0.5 text-[0.5625rem] font-semibold text-[var(--td-accent)]">
                   固定行为
                 </span>
               </div>
@@ -1147,7 +1200,7 @@ export function SettingsApp({
             <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
               <div>
                 <h2 className="text-sm font-semibold">验证一下</h2>
-                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   生成一条 15 秒后的提醒，用来确认从数据到弹出的整条链路是通的
                 </p>
               </div>
@@ -1165,12 +1218,12 @@ export function SettingsApp({
                         ),
                       );
                   }}
-                  className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-[var(--td-on-accent)]"
+                  className="rounded-lg px-3 py-1.5 text-[0.6875rem] font-semibold text-[var(--td-on-accent)]"
                   style={{ background: "var(--td-accent)" }}
                 >
                   发送测试提醒
                 </button>
-                <span className="text-[11px] text-[var(--td-text-secondary)]">
+                <span className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                   {reminderTestNotice ?? "测试提醒不会进入待办，也不会被统计"}
                 </span>
               </div>
@@ -1182,13 +1235,13 @@ export function SettingsApp({
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
             <div>
               <h2 className="text-sm font-semibold">边缘触发条与热区灵敏度</h2>
-              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                 仅在停靠边中段 30%~70% 挂载 4px 原生感应条，避开屏幕四角与相邻显示器跨屏边
               </p>
             </div>
 
             <div className="rounded-2xl bg-[var(--td-item-bg)] border border-[var(--td-card-border)] p-4 flex flex-col items-center gap-3">
-              <div className="text-[11px] text-[var(--td-text-secondary)]">
+              <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                 可视化四向边缘选择（当前停靠：{settings.dockEdge}）
               </div>
               <div className="grid grid-cols-3 grid-rows-3 gap-2 w-72 items-center justify-items-center">
@@ -1236,7 +1289,7 @@ export function SettingsApp({
                   </button>
                 ))}
 
-                <div className="w-full h-16 rounded-xl border-2 border-dashed border-[var(--td-card-border)] bg-[var(--td-card-bg)] flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+                <div className="w-full h-16 rounded-xl border-2 border-dashed border-[var(--td-card-border)] bg-[var(--td-card-bg)] flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
                   主显示器屏幕
                 </div>
 
@@ -1338,7 +1391,7 @@ export function SettingsApp({
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold">全局快捷键录制</h2>
-                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   点击对应按键框后按下组合键即可绑定，系统会自动检测跨动作冲突
                 </p>
               </div>
@@ -1355,7 +1408,7 @@ export function SettingsApp({
                     "已恢复默认全局快捷键",
                   );
                 }}
-                className="px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] hover:bg-[var(--td-item-bg)] text-[11px]"
+                className="px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] hover:bg-[var(--td-item-bg)] text-[0.6875rem]"
               >
                 恢复默认快捷键
               </button>
@@ -1377,7 +1430,7 @@ export function SettingsApp({
                   >
                     <div>
                       <div className="font-medium">{field.label}</div>
-                      <div className="text-[11px] text-[var(--td-text-secondary)]">
+                      <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                         {field.desc}
                       </div>
                     </div>
@@ -1409,87 +1462,184 @@ export function SettingsApp({
 
         {activeTab === "themes" && (
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
-            <div>
-              <h2 className="text-sm font-semibold">主题与外观</h2>
-              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
-                包含内置 3 套高颜磨砂/云母主题及已启用插件贡献的主题资产
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold">主题与外观</h2>
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                  字体与字号、主题风格、卡片透明度与悬浮球外观；桌面布局记录已独立成左侧「桌面布局」页签
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="themes-open-layout"
+                onClick={() => setActiveTab("layout")}
+                className="shrink-0 rounded-lg border border-[var(--td-card-border)] px-2.5 py-1 text-[0.625rem] text-[var(--td-text-secondary)] transition hover:border-[var(--td-accent)] hover:text-[var(--td-text-primary)]"
+              >
+                查看桌面布局快照 →
+              </button>
             </div>
 
-            <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-2">
-              {(() => {
-                const currentPct = Math.round(settings.cardOpacity * 100);
-                const recommendedOpacity =
-                  resolveThemeDefaultOpacity(activeTheme);
-                const recommendedPct = Math.round(recommendedOpacity * 100);
-                const isSolid = currentPct >= 100;
-                const isRecommended = currentPct === recommendedPct;
-                return (
-                  <>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[var(--td-text-secondary)]">
-                        卡片透明度
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {!isRecommended && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void updateAndSaveSettings({
-                                ...settings,
-                                cardOpacity: recommendedOpacity,
-                              });
-                            }}
-                            className="text-[10px] text-[var(--td-accent)] hover:underline"
-                          >
-                            恢复主题默认 ({recommendedPct}%)
-                          </button>
+            {/* 1) 字体与字号：常态紧凑，点触发器才展开浮层选字器 */}
+            <FontSettingsSection
+              settings={settings}
+              systemFonts={systemFonts}
+              fontsLoading={systemFontsLoading}
+              fontsError={systemFontsError}
+              onCommit={(next, notice) => {
+                void updateAndSaveSettings(next, notice);
+              }}
+              onScaleLive={scheduleSliderSettingsSave}
+            />
+
+            {/* 2) 主题风格与卡片透明度：主题卡片与透明度滑杆紧邻，一起看观感 */}
+            <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-2.5">
+              <div>
+                <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
+                  主题风格与卡片透明度
+                </h3>
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                  切换内置 3 套磨砂/云母主题及已启用插件贡献的主题；卡片透明度可单独微调
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {availableThemes.map((theme) => {
+                  const selected = settings.themeId === theme.id;
+                  const themeDefaultPct = Math.round(
+                    resolveThemeDefaultOpacity(theme) * 100,
+                  );
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      data-testid={`theme-option-${theme.id}`}
+                      onClick={() =>
+                        void updateAndSaveSettings(
+                          {
+                            ...settings,
+                            themeId: theme.id,
+                            cardOpacity: resolveThemeDefaultOpacity(theme),
+                          },
+                          `已切换主题：${theme.name}（默认 ${themeDefaultPct}%）`,
+                        )
+                      }
+                      className={`text-left p-2.5 rounded-xl border transition space-y-1.5 ${
+                        selected
+                          ? "border-[var(--td-accent)] ring-2 ring-[rgb(var(--td-accent-rgb)/0.22)] bg-[var(--td-item-bg)]"
+                          : "border-[var(--td-card-border)] hover:border-[var(--td-accent)] bg-[var(--td-card-bg)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[0.75rem] font-semibold text-[var(--td-text-primary)]">
+                          {theme.name}
+                        </span>
+                        {selected && (
+                          <span className="shrink-0 rounded-full bg-[var(--td-accent)] px-1.5 py-0.5 text-[0.5625rem] text-[var(--td-on-accent)]">
+                            当前使用
+                          </span>
                         )}
-                        <span className="text-[11px] font-mono text-[var(--td-text-secondary)]">
-                          {currentPct}%
-                          {isSolid
-                            ? "（实心）"
-                            : isRecommended
-                              ? "（主题默认）"
-                              : ""}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="w-4 h-4 rounded-md border border-[var(--td-card-border)]"
+                          style={{
+                            backgroundColor:
+                              theme.tokens["--td-card-bg"] ?? "#ffffff",
+                          }}
+                        />
+                        <span
+                          className="w-4 h-4 rounded-md border border-[var(--td-card-border)]"
+                          style={{
+                            backgroundColor:
+                              theme.tokens["--td-accent"] ?? "#2563eb",
+                          }}
+                        />
+                        <span className="truncate text-[0.625rem] font-mono text-[var(--td-text-secondary)]">
+                          {theme.id}
                         </span>
                       </div>
-                    </div>
-                    <input
-                      type="range"
-                      min={30}
-                      max={100}
-                      step={1}
-                      value={currentPct}
-                      aria-label="卡片透明度"
-                      onChange={(e) => {
-                        scheduleSliderSettingsSave({
-                          ...settings,
-                          cardOpacity: clampCardOpacity(
-                            Number(e.target.value) / 100,
-                          ),
-                        });
-                      }}
-                      className="w-full accent-[var(--td-accent)]"
-                    />
-                    <div className="flex items-center justify-between text-[10px] font-medium text-[var(--td-text-secondary)]">
-                      <span>通透</span>
-                      <span>实心</span>
-                    </div>
-                    <p className="text-[10px] text-[var(--td-text-secondary)]">
-                      100% 为完全不透明（实心），切换主题时自动同步为该主题默认透明度；低于 55% 时自动加文字阴影保证可读。
-                    </p>
-                  </>
-                );
-              })()}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-[var(--td-card-border)] p-2.5">
+                {(() => {
+                  const currentPct = Math.round(settings.cardOpacity * 100);
+                  const recommendedOpacity =
+                    resolveThemeDefaultOpacity(activeTheme);
+                  const recommendedPct = Math.round(recommendedOpacity * 100);
+                  const isSolid = currentPct >= 100;
+                  const isRecommended = currentPct === recommendedPct;
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[0.6875rem] font-medium text-[var(--td-text-secondary)]">
+                          卡片透明度
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {!isRecommended && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void updateAndSaveSettings({
+                                  ...settings,
+                                  cardOpacity: recommendedOpacity,
+                                });
+                              }}
+                              className="text-[0.625rem] text-[var(--td-accent)] hover:underline"
+                            >
+                              恢复主题默认 ({recommendedPct}%)
+                            </button>
+                          )}
+                          <span className="text-[0.6875rem] font-mono text-[var(--td-text-secondary)]">
+                            {currentPct}%
+                            {isSolid
+                              ? "（实心）"
+                              : isRecommended
+                                ? "（主题默认）"
+                                : ""}
+                          </span>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={30}
+                        max={100}
+                        step={1}
+                        value={currentPct}
+                        aria-label="卡片透明度"
+                        data-testid="card-opacity-slider"
+                        onChange={(e) => {
+                          scheduleSliderSettingsSave({
+                            ...settings,
+                            cardOpacity: clampCardOpacity(
+                              Number(e.target.value) / 100,
+                            ),
+                          });
+                        }}
+                        className="w-full accent-[var(--td-accent)]"
+                      />
+                      <div className="flex items-center justify-between text-[0.625rem] font-medium text-[var(--td-text-secondary)]">
+                        <span>通透</span>
+                        <span>实心</span>
+                      </div>
+                      <p className="text-[0.625rem] text-[var(--td-text-secondary)]">
+                        100% 为完全不透明（实心），切换主题时自动同步为该主题默认透明度；低于 55% 时自动加文字阴影保证可读。
+                      </p>
+                    </>
+                  );
+                })()}
+              </div>
             </div>
 
+            {/* 3) 桌面悬浮球样式 */}
             <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-2.5">
               <div>
                 <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
                   桌面悬浮球样式
                 </h3>
-                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   切换悬浮控制球展开后的视觉与分页布局，支持悬停展开、滚轮切页与自由拖拽
                 </p>
               </div>
@@ -1526,12 +1676,12 @@ export function SettingsApp({
                           {opt.title}
                         </span>
                         {active && (
-                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[var(--td-accent)] text-[var(--td-on-accent)]">
+                          <span className="px-1.5 py-0.5 rounded-full text-[0.5625rem] font-semibold bg-[var(--td-accent)] text-[var(--td-on-accent)]">
                             当前
                           </span>
                         )}
                       </div>
-                      <p className="text-[10px] text-[var(--td-text-secondary)] mt-1 leading-relaxed">
+                      <p className="text-[0.625rem] text-[var(--td-text-secondary)] mt-1 leading-relaxed">
                         {opt.desc}
                       </p>
                     </button>
@@ -1539,66 +1689,16 @@ export function SettingsApp({
                 })}
               </div>
             </div>
+          </section>
+        )}
 
-
-            <div className="grid grid-cols-2 gap-3">
-              {availableThemes.map((theme) => {
-                const selected = settings.themeId === theme.id;
-                const themeDefaultPct = Math.round(
-                  resolveThemeDefaultOpacity(theme) * 100,
-                );
-                return (
-                  <button
-                    key={theme.id}
-                    type="button"
-                    onClick={() =>
-                      void updateAndSaveSettings(
-                        {
-                          ...settings,
-                          themeId: theme.id,
-                          cardOpacity: resolveThemeDefaultOpacity(theme),
-                        },
-                        `已切换主题：${theme.name}（默认 ${themeDefaultPct}%）`,
-                      )
-                    }
-                    className={`text-left p-3.5 rounded-2xl border transition space-y-2 ${
-                      selected
-                        ? "border-[var(--td-accent)] ring-2 ring-[var(--td-card-border)] bg-[var(--td-item-bg)]"
-                        : "border-[var(--td-card-border)] hover:border-[var(--td-accent)] bg-[var(--td-card-bg)]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[var(--td-text-primary)]">
-                        {theme.name}
-                      </span>
-                      {selected && (
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--td-accent)] text-[var(--td-on-accent)] text-[10px]">
-                          当前使用
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className="w-5 h-5 rounded-md border border-[var(--td-card-border)]"
-                        style={{
-                          backgroundColor:
-                            theme.tokens["--td-card-bg"] ?? "#ffffff",
-                        }}
-                      />
-                      <span
-                        className="w-5 h-5 rounded-md border border-[var(--td-card-border)]"
-                        style={{
-                          backgroundColor:
-                            theme.tokens["--td-accent"] ?? "#2563eb",
-                        }}
-                      />
-                      <span className="text-[10px] font-mono text-[var(--td-text-secondary)]">
-                        {theme.id}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
+        {activeTab === "layout" && (
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
+            <div>
+              <h2 className="text-sm font-semibold">桌面布局</h2>
+              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                拖动卡片、翻页与重排都会自动留档；可随时保存当前布局、一键回滚，或清理未收藏的记录
+              </p>
             </div>
 
             <LayoutHistoryPanel
@@ -1681,7 +1781,7 @@ export function SettingsApp({
                 <h2 className="text-sm font-semibold">
                   已安装插件与主题 ({plugins.length})
                 </h2>
-                <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   插件运行在 sandbox 隔离环境中，仅可访问已声明并启用的能力权限
                 </p>
               </div>
@@ -1692,7 +1792,7 @@ export function SettingsApp({
                   disabled={migratingPlugins}
                   onClick={() => void handleMigrateLegacyPlugins()}
                   title="把旧版本装到数据目录的插件搬到程序目录，三种安装方式从此只有一个位置"
-                  className="px-3 py-1.5 rounded-xl border text-[11px] disabled:opacity-60"
+                  className="px-3 py-1.5 rounded-xl border text-[0.6875rem] disabled:opacity-60"
                   style={{
                     borderColor: "var(--td-card-border)",
                     color: "var(--td-text-secondary)",
@@ -1725,7 +1825,7 @@ export function SettingsApp({
                     type="button"
                     data-testid={`plugins-subtab-${tab.id}`}
                     onClick={() => setPluginsSubTab(tab.id)}
-                    className="px-3 py-1 rounded-full text-[11px] border transition-colors"
+                    className="px-3 py-1 rounded-full text-[0.6875rem] border transition-colors"
                     style={{
                       borderColor: active
                         ? "var(--td-accent)"
@@ -1745,7 +1845,7 @@ export function SettingsApp({
             {pluginsSubTab === "installed" && pluginUpdates.length > 0 && (
               <div
                 data-testid="plugin-updates-banner"
-                className="rounded-xl border px-3 py-2 text-[12px] flex items-center justify-between gap-3"
+                className="rounded-xl border px-3 py-2 text-[0.75rem] flex items-center justify-between gap-3"
                 style={{
                   borderColor: "var(--td-accent)",
                   background: "rgba(var(--td-card-rgb) / 0.55)",
@@ -1764,7 +1864,7 @@ export function SettingsApp({
                     type="button"
                     data-testid="plugin-updates-ignore"
                     onClick={handleIgnorePluginUpdates}
-                    className="underline text-[11px]"
+                    className="underline text-[0.6875rem]"
                     style={{ color: "var(--td-text-muted)" }}
                   >
                     忽略这些版本
@@ -1772,7 +1872,7 @@ export function SettingsApp({
                   <button
                     type="button"
                     onClick={() => setPluginsSubTab("discover")}
-                    className="underline text-[11px]"
+                    className="underline text-[0.6875rem]"
                     style={{ color: "var(--td-accent)" }}
                   >
                     去更新
@@ -1804,7 +1904,7 @@ export function SettingsApp({
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div>
               <h2 className="text-sm font-semibold">隐私与安全</h2>
-              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                 密钥保险箱与邮箱聚合在锁定时不挂载正文，解锁优先使用 Windows Hello
               </p>
             </div>
@@ -1826,7 +1926,7 @@ export function SettingsApp({
                         void privacySetTimeout("vault", minutes);
                         void privacySetTimeout("mail", minutes);
                       }}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                      className={`px-2.5 py-1 rounded-lg text-[0.6875rem] border ${
                         active
                           ? "border-[var(--td-accent)] bg-[var(--td-item-bg)] text-[var(--td-accent)] font-medium"
                           : "border-[var(--td-card-border)] text-[var(--td-text-secondary)] hover:border-[var(--td-accent)]"
@@ -1842,7 +1942,7 @@ export function SettingsApp({
             <label className="flex items-center justify-between gap-3 rounded-xl border border-[var(--td-card-border)] px-3 py-2">
               <span className="min-w-0">
                 <span className="block text-xs font-medium text-[var(--td-text-secondary)]">失焦即锁</span>
-                <span className="block text-[10px] text-[var(--td-text-secondary)]">
+                <span className="block text-[0.625rem] text-[var(--td-text-secondary)]">
                   切到其他窗口后立刻锁定，回来需要重新验证
                 </span>
               </span>
@@ -1867,7 +1967,7 @@ export function SettingsApp({
             <label className="flex items-center justify-between gap-3 rounded-xl border border-[var(--td-card-border)] px-3 py-2">
               <span className="min-w-0">
                 <span className="block text-xs font-medium text-[var(--td-text-secondary)]">启用 Windows Hello</span>
-                <span className="block text-[10px] text-[var(--td-text-secondary)]">
+                <span className="block text-[0.625rem] text-[var(--td-text-secondary)]">
                   关闭后仅保留主密码解锁
                 </span>
               </span>
@@ -1895,7 +1995,7 @@ export function SettingsApp({
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
             <div>
               <h2 className="text-sm font-semibold">数据目录、备份与紧急还原</h2>
-              <p className="text-[11px] text-[var(--td-text-secondary)] mt-0.5">
+              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                 支持便携式自定义数据根目录、JSON 备份导出导入以及系统桌面图标一键恢复
               </p>
             </div>

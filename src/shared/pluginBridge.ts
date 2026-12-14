@@ -1,4 +1,5 @@
 // 插件沙箱 iframe 通信桥接、权限校验与双模上下文注入工具
+import { DEFAULT_FONT_MONO_STACK, SYSTEM_DEFAULT_FONT_STACK } from "./themeEngine";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 
@@ -70,6 +71,11 @@ export function buildPluginContextPayload(
       safeTokens[key] = value;
     }
   }
+  // 字体令牌必须始终下发：沙箱 iframe 拿不到宿主 :root，
+  // 宿主没给就回退默认字体栈与 100% 缩放，否则第三方插件排版会塌成浏览器默认字体
+  safeTokens["--td-font-family"] ??= SYSTEM_DEFAULT_FONT_STACK;
+  safeTokens["--td-font-scale"] ??= "1";
+  safeTokens["--td-font-mono"] ??= DEFAULT_FONT_MONO_STACK;
 
   return {
     type: "td-plugin-context",

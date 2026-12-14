@@ -27,7 +27,7 @@ export function ScheduleConfirmBar({
   return (
     <div
       data-testid="schedule-confirm-bar"
-      className="text-[10px] text-[var(--td-text-muted)] space-y-0.5"
+      className="text-[0.625rem] text-[var(--td-text-muted)] space-y-0.5"
     >
       {parsed.ok ? (
         <>
@@ -47,14 +47,14 @@ export function ScheduleConfirmBar({
           data-testid="schedule-confirm"
           disabled={!parsed.ok || confirmed}
           onClick={onConfirm}
-          className="px-2 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[10px] disabled:opacity-50 hover:brightness-110 active:scale-[0.98] transition"
+          className="px-2 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.625rem] disabled:opacity-50 hover:brightness-110 active:scale-[0.98] transition"
         >
           {confirmed ? "已保存" : "确认"}
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="px-2 py-1 rounded-lg text-[10px] td-surface-hover"
+          className="px-2 py-1 rounded-lg text-[0.625rem] td-surface-hover"
         >
           取消
         </button>
@@ -250,7 +250,7 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
             data-testid={`recurrence-mode-${tab.id}`}
             data-active={mode === tab.id ? "true" : "false"}
             onClick={() => setMode(tab.id)}
-            className="td-surface-tab px-1.5 py-0.5 rounded-md text-[10px]"
+            className="td-surface-tab px-1.5 py-0.5 rounded-md text-[0.625rem]"
           >
             {tab.label}
           </button>
@@ -267,7 +267,7 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
                 data-testid={`recurrence-preset-${item.id}`}
                 data-active={preset === item.id ? "true" : "false"}
                 onClick={() => setPreset(item.id)}
-                className="td-surface-tab px-1.5 py-0.5 rounded-md text-[10px]"
+                className="td-surface-tab px-1.5 py-0.5 rounded-md text-[0.625rem]"
               >
                 {item.label}
               </button>
@@ -281,7 +281,7 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
                   type="button"
                   data-active={weeklyDays.includes(choice.value) ? "true" : "false"}
                   onClick={() => toggleWeekday(choice.value)}
-                  className="td-surface-tab w-5 h-5 rounded-md text-[10px]"
+                  className="td-surface-tab w-5 h-5 rounded-md text-[0.625rem]"
                 >
                   {choice.label}
                 </button>
@@ -289,7 +289,7 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
             </div>
           )}
           {preset === "monthly" && (
-            <div className="flex items-center gap-1 text-[10px] text-[var(--td-text-muted)]">
+            <div className="flex items-center gap-1 text-[0.625rem] text-[var(--td-text-muted)]">
               <span>每月</span>
               <input
                 type="number"
@@ -298,7 +298,7 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
                 value={monthlyDay}
                 onChange={(e) => setMonthlyDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
                 data-testid="recurrence-monthly-day"
-                className="w-12 rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+                className="w-12 rounded-md border td-border-soft px-1 py-0.5 text-[0.625rem] td-input-surface text-[var(--td-text-primary)]"
               />
               <span>号</span>
             </div>
@@ -308,13 +308,13 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
             value={time}
             onChange={(e) => setTime(e.target.value)}
             data-testid="recurrence-time-input"
-            className="w-[70px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+            className="w-[70px] rounded-md border td-border-soft px-1 py-0.5 text-[0.625rem] td-input-surface text-[var(--td-text-primary)]"
           />
         </div>
       )}
 
       {mode === "everyN" && (
-        <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--td-text-muted)]">
+        <div className="flex flex-wrap items-center gap-1 text-[0.625rem] text-[var(--td-text-muted)]">
           <span>每</span>
           <input
             type="number"
@@ -323,7 +323,7 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
             value={everyN}
             onChange={(e) => setEveryN(Math.min(365, Math.max(1, Number(e.target.value) || 1)))}
             data-testid="recurrence-everyn-input"
-            className="w-12 rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+            className="w-12 rounded-md border td-border-soft px-1 py-0.5 text-[0.625rem] td-input-surface text-[var(--td-text-primary)]"
           />
           <span>天，从</span>
           <input
@@ -331,14 +331,14 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
             value={anchor}
             onChange={(e) => setAnchor(e.target.value)}
             data-testid="recurrence-anchor-input"
-            className="w-[108px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+            className="w-[108px] rounded-md border td-border-soft px-1 py-0.5 text-[0.625rem] td-input-surface text-[var(--td-text-primary)]"
           />
           <span>起</span>
           <input
             type="time"
             value={time}
             onChange={(e) => setTime(e.target.value)}
-            className="w-[70px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+            className="w-[70px] rounded-md border td-border-soft px-1 py-0.5 text-[0.625rem] td-input-surface text-[var(--td-text-primary)]"
           />
         </div>
       )}
@@ -349,7 +349,7 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
           onChange={(e) => setExpr(e.target.value)}
           data-testid="recurrence-cron-input"
           placeholder="分 时 日 月 周，例如 0 9 * * 1-5"
-          className="w-full rounded-lg px-2 py-1 text-[11px] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="w-full rounded-lg px-2 py-1 text-[0.6875rem] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
       )}
 
@@ -360,9 +360,9 @@ export function RecurrenceEditor({ initial, onCommit, onCancel }: RecurrenceEdit
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="例如：每天早上九点 / 每周一三五 18:30"
-            className="w-full rounded-lg px-2 py-1 text-[11px] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+            className="w-full rounded-lg px-2 py-1 text-[0.6875rem] td-input-surface border td-border-soft text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
           />
-          <p className="text-[10px] text-amber-600">自然语言可能有歧义，请核对识别结果再保存</p>
+          <p className="text-[0.625rem] text-amber-600">自然语言可能有歧义，请核对识别结果再保存</p>
         </>
       )}
 
@@ -474,7 +474,7 @@ export function ReminderTimeField({
         data-testid="reminder-chip"
         title="设置提醒时间"
         onClick={() => setOpen((prev) => !prev)}
-        className="flex max-w-[88px] items-center gap-0.5 rounded-md border td-border-soft px-1.5 py-0.5 text-[9px] td-surface-hover text-[var(--td-text-muted)]"
+        className="flex max-w-[88px] items-center gap-0.5 rounded-md border td-border-soft px-1.5 py-0.5 text-[0.5625rem] td-surface-hover text-[var(--td-text-muted)]"
       >
         <span aria-hidden>⏰</span>
         <span className="truncate">{formatRemindLabel(value)}</span>
@@ -493,7 +493,7 @@ export function ReminderTimeField({
                 setDate(e.target.value);
                 commit(e.target.value, time);
               }}
-              className="w-[104px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+              className="w-[104px] rounded-md border td-border-soft px-1 py-0.5 text-[0.625rem] td-input-surface text-[var(--td-text-primary)]"
             />
             <input
               type="time"
@@ -503,7 +503,7 @@ export function ReminderTimeField({
                 setTime(e.target.value);
                 commit(date, e.target.value);
               }}
-              className="w-[62px] rounded-md border td-border-soft px-1 py-0.5 text-[10px] td-input-surface text-[var(--td-text-primary)]"
+              className="w-[62px] rounded-md border td-border-soft px-1 py-0.5 text-[0.625rem] td-input-surface text-[var(--td-text-primary)]"
             />
           </div>
           <div className="flex items-center justify-between gap-1">
@@ -513,14 +513,14 @@ export function ReminderTimeField({
                 onChange(undefined);
                 setOpen(false);
               }}
-              className="rounded-md px-1.5 py-0.5 text-[9px] td-surface-hover text-[var(--td-text-muted)]"
+              className="rounded-md px-1.5 py-0.5 text-[0.5625rem] td-surface-hover text-[var(--td-text-muted)]"
             >
               清除
             </button>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="rounded-md px-1.5 py-0.5 text-[9px] font-medium text-white bg-[var(--td-accent)] hover:brightness-110 active:scale-[0.98] transition"
+              className="rounded-md px-1.5 py-0.5 text-[0.5625rem] font-medium text-white bg-[var(--td-accent)] hover:brightness-110 active:scale-[0.98] transition"
             >
               完成
             </button>

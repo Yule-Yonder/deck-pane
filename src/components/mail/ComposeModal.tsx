@@ -499,12 +499,12 @@ export function ComposeModal({
         data-dragging={dragging ? "true" : "false"}
       >
         <div className="flex items-center gap-2 border-b td-border-soft px-4 py-2.5">
-          <span className="text-[13.5px] font-semibold text-[var(--td-text-primary)]">写邮件</span>
+          <span className="text-[0.84375rem] font-semibold text-[var(--td-text-primary)]">写邮件</span>
           <select
             value={accountId}
             disabled={sending}
             onChange={(event) => setAccountId(event.target.value)}
-            className="rounded-lg border td-border-soft bg-transparent px-1.5 py-0.5 text-[11px] text-[var(--td-text-muted)] outline-none"
+            className="rounded-lg border td-border-soft bg-transparent px-1.5 py-0.5 text-[0.6875rem] text-[var(--td-text-muted)] outline-none"
             aria-label="发件账号"
             data-testid="mail-compose-account"
           >
@@ -580,21 +580,21 @@ export function ComposeModal({
             <button
               type="button"
               onClick={() => setShowCc(true)}
-              className="py-1 text-[11px] text-[var(--td-text-muted)] hover:text-[var(--td-accent)]"
+              className="py-1 text-[0.6875rem] text-[var(--td-text-muted)] hover:text-[var(--td-accent)]"
             >
               添加抄送 / 密送
             </button>
           )}
 
           <div className="flex items-center gap-2 border-b td-border-soft py-2">
-            <span className="w-11 shrink-0 text-[11px] text-[var(--td-text-muted)]">主题</span>
+            <span className="w-11 shrink-0 text-[0.6875rem] text-[var(--td-text-muted)]">主题</span>
             <input
               type="text"
               value={subject}
               disabled={sending}
               placeholder="邮件主题"
               onChange={(event) => setSubject(event.target.value)}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--td-text-primary)] outline-none placeholder:text-[var(--td-text-muted)]"
+              className="min-w-0 flex-1 border-0 bg-transparent text-[0.8125rem] text-[var(--td-text-primary)] outline-none placeholder:text-[var(--td-text-muted)]"
               data-testid="mail-compose-subject"
             />
           </div>
@@ -602,7 +602,7 @@ export function ComposeModal({
           <div className={`py-2 ${fullscreen ? "flex flex-1 flex-col min-h-0" : ""}`}>
             <Suspense
               fallback={
-                <div className="flex h-[240px] items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+                <div className="flex h-[240px] items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
                   正在加载编辑器…
                 </div>
               }
@@ -624,7 +624,7 @@ export function ComposeModal({
               data-testid="mail-compose-signature"
               className="mb-2 overflow-hidden rounded-xl border td-border-soft td-surface-item"
             >
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[0.6875rem]">
                 <button
                   type="button"
                   data-testid="mail-compose-signature-toggle"
@@ -647,7 +647,7 @@ export function ComposeModal({
                   type="button"
                   data-testid="mail-compose-signature-attach-toggle"
                   onClick={() => setSignatureAttached((attached) => !attached)}
-                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
+                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[0.625rem] text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
                 >
                   {signatureAttached ? "本次不带" : "恢复附带"}
                 </button>
@@ -671,12 +671,12 @@ export function ComposeModal({
               {attachments.map((item, index) => (
                 <span
                   key={`${item.name}-${index}`}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] text-[var(--td-text-primary)]"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[0.6875rem] text-[var(--td-text-primary)]"
                   style={{ backgroundColor: "var(--td-item-bg)" }}
                 >
                   <Paperclip size={12} className="text-[var(--td-text-muted)]" />
                   <span className="max-w-[180px] truncate">{item.name}</span>
-                  <span className="text-[10px] text-[var(--td-text-muted)]">
+                  <span className="text-[0.625rem] text-[var(--td-text-muted)]">
                     {humanSize(item.size)}
                   </span>
                   <button
@@ -698,7 +698,7 @@ export function ComposeModal({
             <div className="pb-2">
               {error && (
                 <div
-                  className="flex items-start gap-1.5 rounded-lg td-error-surface px-2 py-1.5 text-[11px]"
+                  className="flex items-start gap-1.5 rounded-lg td-error-surface px-2 py-1.5 text-[0.6875rem]"
                   data-testid="mail-compose-error"
                 >
                   <AlertCircle size={13} className="mt-0.5 shrink-0" />
@@ -717,7 +717,7 @@ export function ComposeModal({
                 </div>
               )}
               {tip && (
-                <div className="rounded-lg td-success-surface px-2 py-1.5 text-[11px]">
+                <div className="rounded-lg td-success-surface px-2 py-1.5 text-[0.6875rem]">
                   {tip}
                 </div>
               )}
@@ -730,7 +730,7 @@ export function ComposeModal({
             type="button"
             disabled={sending}
             onClick={() => void handleSend()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-xl px-4 text-[12.5px] font-semibold text-white shadow-sm disabled:opacity-60"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl px-4 text-[0.78125rem] font-semibold text-white shadow-sm disabled:opacity-60"
             style={{ backgroundColor: "var(--td-accent)" }}
             data-testid="mail-compose-send"
           >
@@ -741,7 +741,7 @@ export function ComposeModal({
             type="button"
             disabled={saving || sending}
             onClick={() => void handleSaveDraft()}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-[var(--td-text-muted)] hover:td-surface-hover disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.71875rem] text-[var(--td-text-muted)] hover:td-surface-hover disabled:opacity-50"
             data-testid="mail-compose-draft"
           >
             {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
@@ -751,7 +751,7 @@ export function ComposeModal({
             type="button"
             disabled={sending}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-[var(--td-text-muted)] hover:td-surface-hover"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.71875rem] text-[var(--td-text-muted)] hover:td-surface-hover"
           >
             <Paperclip size={13} />
             添加附件
@@ -772,12 +772,12 @@ export function ComposeModal({
             <button
               type="button"
               onClick={() => void handleDiscardDraft()}
-              className="text-[11px] text-[var(--td-text-muted)] hover:text-[var(--td-danger)]"
+              className="text-[0.6875rem] text-[var(--td-text-muted)] hover:text-[var(--td-danger)]"
             >
               丢弃草稿
             </button>
           )}
-          <span className="ml-auto text-right text-[10px] leading-[1.4] text-[var(--td-text-muted)]">
+          <span className="ml-auto text-right text-[0.625rem] leading-[1.4] text-[var(--td-text-muted)]">
             {activeAccount ? `${activeAccount.label} 发件` : "未选择账号"} · 附件{" "}
             {humanSize(totalAttachmentBytes)} / 10 MB
             <br />

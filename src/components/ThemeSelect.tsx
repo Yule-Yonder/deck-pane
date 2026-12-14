@@ -68,10 +68,10 @@ export function ThemeSelect({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex items-center gap-1 rounded-lg border td-border-soft px-1.5 py-0.5 text-[10px] td-surface-item text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] disabled:opacity-50"
+        className="flex items-center gap-1 rounded-lg border td-border-soft px-1.5 py-0.5 text-[0.625rem] td-surface-item text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] disabled:opacity-50"
       >
         <span>{label}</span>
-        <span aria-hidden className="text-[8px] leading-none">
+        <span aria-hidden className="text-[0.5rem] leading-none">
           ▾
         </span>
       </button>
@@ -94,7 +94,7 @@ export function ThemeSelect({
                   setOpen(false);
                   onSelect(item.value);
                 }}
-                className="td-surface-menu-item block w-full rounded-lg px-2.5 py-1 text-left text-[10px]"
+                className="td-surface-menu-item block w-full rounded-lg px-2.5 py-1 text-left text-[0.625rem]"
               >
                 {item.label}
               </button>

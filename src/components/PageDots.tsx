@@ -164,7 +164,7 @@ export function PageDots({
                 setHoveredPage(null);
                 onJump(pageIndex);
               }}
-              className={`h-7 max-w-[152px] px-2.5 rounded-full text-[11px] font-medium flex items-center truncate cursor-pointer transition-colors duration-150 active:scale-[0.96] focus:outline-none ${
+              className={`h-7 max-w-[152px] px-2.5 rounded-full text-[0.6875rem] font-medium flex items-center truncate cursor-pointer transition-colors duration-150 active:scale-[0.96] focus:outline-none ${
                 active
                   ? "bg-[var(--td-accent)] text-white shadow-sm"
                   : "td-surface-hover text-[var(--td-text-primary)] hover:brightness-95"
@@ -186,7 +186,7 @@ export function PageDots({
                   data-testid={`page-preview-${pageIndex}`}
                   className="td-dock-popover-enter w-48 rounded-xl border td-border-soft td-modal-surface shadow-xl p-1.5 text-xs"
                 >
-                  <div className="px-2 py-1 text-[10px] font-medium text-[var(--td-text-muted)] flex items-center justify-between">
+                  <div className="px-2 py-1 text-[0.625rem] font-medium text-[var(--td-text-muted)] flex items-center justify-between">
                     <span>第 {pageIndex + 1} 页</span>
                     <span>{cardList.length} 张卡片</span>
                   </div>
@@ -204,7 +204,7 @@ export function PageDots({
                             onJump(pageIndex);
                           }
                         }}
-                        className="w-full text-left px-2 py-1.5 rounded-lg text-[11px] text-[var(--td-text-primary)] hover:td-surface-hover truncate cursor-pointer transition-colors"
+                        className="w-full text-left px-2 py-1.5 rounded-lg text-[0.6875rem] text-[var(--td-text-primary)] hover:td-surface-hover truncate cursor-pointer transition-colors"
                       >
                         {item.title}
                       </button>

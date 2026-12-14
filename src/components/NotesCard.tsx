@@ -216,7 +216,7 @@ export function NotesCard({
       >
         <div className="space-y-2">
           {errorMsg && (
-            <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[10px]">
+            <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[0.625rem]">
               {errorMsg}
             </div>
           )}
@@ -235,11 +235,11 @@ export function NotesCard({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索随笔..."
-            className="w-full rounded-lg px-2 py-1 text-[11px] border td-border-soft td-surface-item text-slate-900 placeholder:text-slate-500 outline-none"
+            className="w-full rounded-lg px-2 py-1 text-[0.6875rem] border td-border-soft td-surface-item text-slate-900 placeholder:text-slate-500 outline-none"
           />
 
           {notes.length === 0 ? (
-            <div className="py-6 text-center text-[11px] text-[var(--td-text-muted)]">
+            <div className="py-6 text-center text-[0.6875rem] text-[var(--td-text-muted)]">
               暂无匹配随笔
             </div>
           ) : (
@@ -258,7 +258,7 @@ export function NotesCard({
                     <div className="text-xs font-medium truncate text-[var(--td-text-primary)]">
                       {note.title}
                     </div>
-                    <div className="text-[10px] truncate text-[var(--td-text-muted)]">
+                    <div className="text-[0.625rem] truncate text-[var(--td-text-muted)]">
                       {note.preview || "（空内容）"}
                     </div>
                   </div>
@@ -293,7 +293,7 @@ export function NotesCard({
             </div>
 
             {errorMsg && (
-              <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[10px]">
+              <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[0.625rem]">
                 {errorMsg}
               </div>
             )}
@@ -325,7 +325,7 @@ export function NotesCard({
                 setEditingNote({ ...editingNote, body: e.target.value })
               }
               placeholder="支持 Markdown 正文..."
-              className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900 font-mono text-[11px]"
+              className="w-full rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900 font-mono text-[0.6875rem]"
             />
 
             <div className="flex justify-end gap-2">

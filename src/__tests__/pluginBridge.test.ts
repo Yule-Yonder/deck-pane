@@ -4,7 +4,11 @@ import {
   PluginBridgeHost,
   buildPluginContextPayload,
 } from "../shared/pluginBridge";
-import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
+import {
+  DEFAULT_DOCK_SETTINGS,
+  DEFAULT_FONT_MONO_STACK,
+  SYSTEM_DEFAULT_FONT_STACK,
+} from "../shared/themeEngine";
 
 describe("PluginBridgeHost", () => {
   it("拒绝未声明权限的能力调用并放行已声明能力", async () => {
@@ -202,11 +206,34 @@ describe("buildPluginContextPayload", () => {
       themeTokens: {
         "--td-accent": "#007aff",
         "--td-surface": "rgba(255,255,255,0.7)",
+        // 字体令牌始终下发：宿主没给时回退系统默认栈与 100% 缩放
+        "--td-font-family": SYSTEM_DEFAULT_FONT_STACK,
+        "--td-font-scale": "1",
+        "--td-font-mono": DEFAULT_FONT_MONO_STACK,
       },
       config: {
         endpoint: "http://localhost:8080",
         intervalSec: 30,
       },
+    });
+  });
+
+  it("宿主下发的字体令牌会原样透传给沙箱插件", () => {
+    const payload = buildPluginContextPayload(
+      "desktop",
+      "left",
+      { width: 200, height: 100 },
+      {
+        "--td-font-family": '"Cascadia Mono", sans-serif',
+        "--td-font-scale": "1.15",
+        "--td-font-mono": "monospace",
+      },
+      {},
+    );
+    expect(payload.themeTokens).toEqual({
+      "--td-font-family": '"Cascadia Mono", sans-serif',
+      "--td-font-scale": "1.15",
+      "--td-font-mono": "monospace",
     });
   });
 });

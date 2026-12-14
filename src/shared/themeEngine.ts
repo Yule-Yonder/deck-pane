@@ -119,6 +119,8 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     capsulePinned: false,
   },
   ignoredPluginVersions: {},
+  fontFamily: "",
+  fontScale: 1,
   enabledPlugins: [
     "builtin.themes",
     "builtin.clipboard",
@@ -128,6 +130,146 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     "builtin.desktop-organizer",
   ],
 };
+
+// ---------- 全局字体与字号缩放 ----------
+
+/** 系统默认字体栈：用户未指定字体时的兜底，保证中英文、符号与 emoji 都能回退 */
+export const SYSTEM_DEFAULT_FONT_STACK =
+  '-apple-system, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", ' +
+  '"PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif, ' +
+  '"Apple Color Emoji", "Segoe UI Emoji"';
+
+/** 等宽字体栈：命令输出、代码片段与倒计时数字固定列宽，只随字号缩放 */
+export const DEFAULT_FONT_MONO_STACK =
+  "'Cascadia Mono', Consolas, 'Courier New', var(--td-font-family)";
+
+/** 全局字号缩放的合法区间与步进（与 Rust 侧 FONT_SCALE_MIN/MAX 保持一致） */
+export const MIN_FONT_SCALE = 0.85;
+export const MAX_FONT_SCALE = 1.3;
+export const FONT_SCALE_STEP = 0.05;
+
+/** 提醒胶囊字号封顶区间：折叠态 220×44 与展开态 380px 宽都不允许溢出 */
+export const MIN_CAPSULE_FONT_SCALE = 0.95;
+export const MAX_CAPSULE_FONT_SCALE = 1.08;
+
+/** 磁贴格子字号封顶区间：格子几何由 tileSize 决定，文字只能微调避免标题截断 */
+export const MIN_TILE_FONT_SCALE = 0.92;
+export const MAX_TILE_FONT_SCALE = 1.12;
+
+/**
+ * 归一全局字号缩放：非法值回退 1，越界钳到 0.85 ~ 1.30，并按 0.05 步进取整
+ *
+ * 按步进取整是为了让滑杆、档位按钮与手改配置文件三条入口落到同一组值上，
+ * 避免出现 1.0333 这种滑杆根本回不去的中间态。
+ */
+export function clampFontScale(value: unknown): number {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric)) {
+    return 1;
+  }
+  const stepped = Math.round(numeric / FONT_SCALE_STEP) * FONT_SCALE_STEP;
+  const bounded = Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, stepped));
+  return Number(bounded.toFixed(2));
+}
+
+/** 胶囊窗口字号缩放：先归一再封顶到 0.95 ~ 1.08 */
+export function clampCapsuleFontScale(scale: unknown): number {
+  const base = clampFontScale(scale);
+  return Number(
+    Math.min(MAX_CAPSULE_FONT_SCALE, Math.max(MIN_CAPSULE_FONT_SCALE, base)).toFixed(2),
+  );
+}
+
+/** 磁贴格子字号缩放：先归一再封顶到 0.92 ~ 1.12 */
+export function clampTileFontScale(scale: unknown): number {
+  const base = clampFontScale(scale);
+  return Number(
+    Math.min(MAX_TILE_FONT_SCALE, Math.max(MIN_TILE_FONT_SCALE, base)).toFixed(2),
+  );
+}
+
+/**
+ * 清洗字体家族名：剔除能闭合声明或注入新规则的字符
+ *
+ * 字体名会被拼进 `cssText` 的 `font-family`，只要漏一个分号或花括号，
+ * 主题插件那条链路就成了任意样式注入的入口，所以这里按字符白名单思路过滤。
+ */
+export function sanitizeFontFamilyName(raw: unknown): string {
+  if (typeof raw !== "string") {
+    return "";
+  }
+  const cleaned = raw
+    .trim()
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[;{}"'\\<>()\]:!]/g, "")
+    .trim();
+  return cleaned.slice(0, 96).trim();
+}
+
+/**
+ * 解析最终写入 `--td-font-family` 的字体栈
+ *
+ * 非空时把用户选择的字体放在最前面，后面仍接系统默认栈：
+ * 缺字形（生僻字、繁体、emoji）时由后续字体自动回退，不会出现豆腐块。
+ */
+export function resolveFontFamilyStack(fontFamily?: string): string {
+  const cleaned = sanitizeFontFamilyName(fontFamily);
+  if (!cleaned) {
+    return SYSTEM_DEFAULT_FONT_STACK;
+  }
+  return `"${cleaned}", ${SYSTEM_DEFAULT_FONT_STACK}`;
+}
+
+/** 最近一次注入到文档的字体设置：供磁贴、邮件预览等需要按 px 计算的场景同步 */
+let appliedFontScale = 1;
+let appliedFontFamily = SYSTEM_DEFAULT_FONT_STACK;
+const fontScaleListeners = new Set<(scale: number) => void>();
+
+/** 读取当前生效的字号缩放（未注入过时为 1） */
+export function getAppliedFontScale(): number {
+  return appliedFontScale;
+}
+
+/** 读取当前生效的字体族栈（未注入过时为系统默认栈） */
+export function getAppliedFontFamily(): string {
+  return appliedFontFamily;
+}
+
+/** 订阅字体设置变化（applyThemeTokens 每次注入后广播），返回退订函数 */
+export function subscribeAppliedFontScale(
+  listener: (scale: number) => void,
+): () => void {
+  fontScaleListeners.add(listener);
+  return () => {
+    fontScaleListeners.delete(listener);
+  };
+}
+
+/** 记录并广播新的字体设置（内部使用，仅 applyThemeTokens 调用） */
+function publishAppliedFont(scale: number, family: string): void {
+  appliedFontScale = scale;
+  appliedFontFamily = family;
+  for (const listener of fontScaleListeners) {
+    listener(scale);
+  }
+}
+
+/**
+ * 组装需要下发给沙箱插件的字体令牌
+ *
+ * 第三方插件在独立 iframe 里拿不到宿主 `:root` 的变量，
+ * 只能靠 `td-plugin-context` 的 themeTokens 下发，因此这里单列一份。
+ */
+export function buildRuntimeFontTokens(
+  fontFamily?: string,
+  fontScale?: number,
+): Record<string, string> {
+  return {
+    "--td-font-family": resolveFontFamilyStack(fontFamily),
+    "--td-font-scale": String(clampFontScale(fontScale)),
+    "--td-font-mono": DEFAULT_FONT_MONO_STACK,
+  };
+}
 
 /** 合并内置主题与已启用插件提供的主题（严格过滤未启用插件） */
 export function resolveAvailableThemes(
@@ -179,8 +321,7 @@ export function clampCardOpacity(value: unknown): number {
   );
 }
 
-/** 提取指定主题预设的默认卡片透明度（例如 light-frosted = 0.66、adaptive-clear = 0.34、soft-mica = 0.72） */
-export function resolveThemeDefaultOpacity(theme: LoadedTheme): number {
+/** 提取指定主题预设的默认卡片透明度（例如 light-frosted = 0.66、adaptive-clear = 0.34、soft-mica = 0.72） */export function resolveThemeDefaultOpacity(theme: LoadedTheme): number {
   const explicit = theme.tokens["--td-card-base-alpha"];
   if (explicit !== undefined) {
     return clampCardOpacity(Number(explicit));
@@ -390,7 +531,7 @@ export function applyThemeTokens(
   doc: Document,
   tokens: Record<string, string>,
   cssText: string,
-  options?: { alpha?: number },
+  options?: { alpha?: number; fontFamily?: string; fontScale?: number },
 ): void {
   const rootStyle = doc.documentElement.style;
   const normalized = normalizeSurfaceTokens(tokens);
@@ -404,6 +545,15 @@ export function applyThemeTokens(
       rootStyle.setProperty(key, value);
     }
   }
+  // 全局字体族与字号：字号交给 html 的 font-size 基准（见 index.css），
+  // 组件里的 text-[Nrem] 与 Tailwind 的 text-xs/sm 会自动跟着缩放
+  const fontScale = clampFontScale(options?.fontScale);
+  const fontFamily = resolveFontFamilyStack(options?.fontFamily);
+  rootStyle.setProperty("--td-font-family", fontFamily);
+  rootStyle.setProperty("--td-font-scale", String(fontScale));
+  rootStyle.setProperty("--td-capsule-font-scale", String(clampCapsuleFontScale(fontScale)));
+  rootStyle.setProperty("--td-font-mono", DEFAULT_FONT_MONO_STACK);
+  publishAppliedFont(fontScale, fontFamily);
   // 绝对不透明度（0.30 ~ 1.0）：100% 即真·完全不透明（alpha = 1），条目/边框按相对主题基准缩放保证浅深主题皆可读
   const alpha = clampCardOpacity(options?.alpha);
   const cardRgb = normalized["--td-card-rgb"] ?? "255 255 255";
@@ -463,5 +613,9 @@ export const THEME_TOKEN_NAMES: string[] = [
     ...COLOR_RGB_MAP.flatMap(([source, rgbKey]) => [source, rgbKey]),
     "--td-alpha",
     "--td-detail-scale",
+    "--td-font-family",
+    "--td-font-scale",
+    "--td-capsule-font-scale",
+    "--td-font-mono",
   ]),
 ].sort();

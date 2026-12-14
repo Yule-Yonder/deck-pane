@@ -21,7 +21,7 @@ export function PluginMissingCard({ card, onDeleteCard }: PluginMissingCardProps
       <div className="text-xs font-semibold text-[var(--td-text-primary)]">
         插件已卸载
       </div>
-      <p className="text-[11px] text-[var(--td-text-secondary)] leading-relaxed">
+      <p className="text-[0.6875rem] text-[var(--td-text-secondary)] leading-relaxed">
         这张卡片依赖插件「{card.pluginTypeId}」，当前未安装。卡片配置已保留，
         重新安装后会自动恢复。
       </p>
@@ -30,7 +30,7 @@ export function PluginMissingCard({ card, onDeleteCard }: PluginMissingCardProps
           type="button"
           data-testid={`plugin-missing-market-${card.id}`}
           onClick={() => void openSettingsWindow("plugins")}
-          className="px-2.5 py-1 rounded-lg border td-border-soft text-[11px] text-[var(--td-accent)]"
+          className="px-2.5 py-1 rounded-lg border td-border-soft text-[0.6875rem] text-[var(--td-accent)]"
         >
           去市场
         </button>
@@ -38,7 +38,7 @@ export function PluginMissingCard({ card, onDeleteCard }: PluginMissingCardProps
           type="button"
           data-testid={`plugin-missing-delete-${card.id}`}
           onClick={() => onDeleteCard(card.id)}
-          className="px-2.5 py-1 rounded-lg border td-border-soft text-[11px] text-[var(--td-text-secondary)]"
+          className="px-2.5 py-1 rounded-lg border td-border-soft text-[0.6875rem] text-[var(--td-text-secondary)]"
         >
           删除卡片
         </button>

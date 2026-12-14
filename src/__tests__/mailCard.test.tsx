@@ -592,8 +592,28 @@ describe("邮箱卡片详情、已读同步、回复与网页端打开", () => {
     );
     expect(buildMailFrameDocument("")).toBe("");
   });
-describe("sanitizeMailHtml 安全清洗", () => {
-  it("移除 script/style/iframe/object 等危险标签及其内容", () => {
+
+  it("正文 iframe 注入当前字体族与按缩放换算的阅读字号", () => {
+    // 100% 缩放：阅读字号与旧版 13px 完全一致（零回归）
+    const base = buildMailFrameDocument("<p>正文</p>", { fontScale: 1 });
+    expect(base).toContain("font-size:13px");
+
+    // 指定字体族：前置用户字体并保留系统回退栈
+    const custom = buildMailFrameDocument("<p>正文</p>", {
+      fontFamily: "Microsoft YaHei UI",
+      fontScale: 1.2,
+    });
+    expect(custom).toContain('"Microsoft YaHei UI"');
+    expect(custom).toContain("font-size:15.6px");
+
+    // 样式注入串被清洗，不会闭合 body 规则
+    const injected = buildMailFrameDocument("<p>正文</p>", {
+      fontFamily: 'X; } body{display:none}',
+    });
+    expect(injected).not.toContain("display:none");
+  });
+
+describe("sanitizeMailHtml 安全清洗", () => {  it("移除 script/style/iframe/object 等危险标签及其内容", () => {
     const cleaned = sanitizeMailHtml(
       `<div><p>安全段落</p><script>alert(1)</script><style>body{color:red}</style>` +
         `<iframe src="https://evil.example.com"></iframe><object data="x"></object>` +

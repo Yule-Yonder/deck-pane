@@ -73,6 +73,7 @@ const ipcMocks = vi.hoisted(() => ({
   listenSettingsNavigateTab: vi.fn(),
   listenEvent: vi.fn(),
   reminderCreateTest: vi.fn(async () => "rem-test"),
+  listSystemFonts: vi.fn(async (): Promise<string[]> => []),
 }));
 
 vi.mock("../shared/ipc", () => ({
@@ -127,6 +128,7 @@ vi.mock("../shared/ipc", () => ({
   listenSettingsNavigateTab: ipcMocks.listenSettingsNavigateTab,
   listenEvent: ipcMocks.listenEvent,
   reminderCreateTest: ipcMocks.reminderCreateTest,
+  listSystemFonts: ipcMocks.listSystemFonts,
 }));
 
 const baseSettings: DockSettings = {
@@ -318,6 +320,14 @@ function setupDefaultMocks(
   ipcMocks.listenLayoutHistoryUpdated.mockResolvedValue(() => {});
   ipcMocks.listenSettingsNavigateTab.mockResolvedValue(() => {});
   ipcMocks.listenEvent.mockResolvedValue(() => {});
+  ipcMocks.listSystemFonts.mockResolvedValue([
+    "Arial",
+    "Consolas",
+    "Microsoft YaHei",
+    "Microsoft YaHei UI",
+    "Segoe UI",
+    "Source Han Sans SC",
+  ]);
 }
 
 describe("DrawerApp 与 EdgeDrawerBar 行为验证", () => {
@@ -978,4 +988,216 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(saved.reminders?.defaultDelivery).toBe("system");
   });
 
+  it("字体区块：预设芯片与浮层选字器写盘，:root 字体令牌同步刷新", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+
+    // 常态只暴露触发器与预设芯片，浮层列表默认收起（不再常驻大列表）
+    expect(await screen.findByTestId("font-section")).toBeInTheDocument();
+    expect(screen.getByTestId("font-picker-trigger")).toBeInTheDocument();
+    expect(screen.queryByTestId("font-popover")).toBeNull();
+    expect(screen.queryByTestId("font-option-Arial")).toBeNull();
+
+    // 精选预设只保留本机确实装了的候选
+    expect(await screen.findByTestId("font-preset-Source Han Sans SC")).toBeInTheDocument();
+
+    // 微软雅黑 UI 预设：点一下即写入设置
+    ipcMocks.saveSettings.mockClear();
+    fireEvent.click(screen.getByTestId("font-preset-yahei"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ fontFamily: "Microsoft YaHei UI" }),
+      );
+    });
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--td-font-family"),
+      ).toContain("Microsoft YaHei UI");
+    });
+
+    // 点触发器展开浮层选字器
+    fireEvent.click(screen.getByTestId("font-picker-trigger"));
+    expect(await screen.findByTestId("font-popover")).toBeInTheDocument();
+
+    // 悬停试看：触发器样字临时切到悬停字体，并给出「悬停试看」提示
+    const consolasOption = screen.getByTestId("font-option-Consolas");
+    fireEvent.mouseEnter(consolasOption);
+    expect(await screen.findByTestId("font-hover-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("font-trigger-sample").style.fontFamily).toContain(
+      "Consolas",
+    );
+
+    // 移开恢复当前字体
+    fireEvent.mouseLeave(screen.getByTestId("font-list"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("font-hover-hint")).toBeNull();
+    });
+    expect(screen.getByTestId("font-trigger-sample").style.fontFamily).toContain(
+      "Microsoft YaHei UI",
+    );
+
+    // 点击落盘并自动收起浮层
+    ipcMocks.saveSettings.mockClear();
+    fireEvent.click(screen.getByTestId("font-option-Consolas"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ fontFamily: "Consolas" }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("font-popover")).toBeNull();
+    });
+
+    // 再次展开后按 Escape 收起
+    fireEvent.click(screen.getByTestId("font-picker-trigger"));
+    expect(await screen.findByTestId("font-popover")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("font-popover")).toBeNull();
+    });
+
+    // 「收起」按钮同样能关闭浮层
+    fireEvent.click(screen.getByTestId("font-picker-trigger"));
+    fireEvent.click(await screen.findByTestId("font-popover-close"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("font-popover")).toBeNull();
+    });
+  });
+
+  it("浮层选字器：中文优先排序，Bahnschrift 变体不会压过中文字体", async () => {
+    ipcMocks.listSystemFonts.mockResolvedValue([
+      "Bahnschrift Light",
+      "Bahnschrift",
+      "Arial",
+      "Consolas",
+      "Microsoft YaHei UI",
+      "Source Han Sans SC",
+    ]);
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    await screen.findByTestId("font-section");
+    fireEvent.click(screen.getByTestId("font-picker-trigger"));
+    await screen.findByTestId("font-popover");
+
+    // 全部列表里中文字体排在最前，Bahnschrift 变体被压到后面
+    await screen.findByTestId("font-option-Microsoft YaHei UI");
+    const order = screen
+      .getAllByTestId(/^font-option-/)
+      .map((node) => node.getAttribute("data-testid") ?? "");
+    expect(order.indexOf("font-option-Microsoft YaHei UI")).toBeLessThan(
+      order.indexOf("font-option-Bahnschrift"),
+    );
+    expect(order.indexOf("font-option-Consolas")).toBeLessThan(
+      order.indexOf("font-option-Bahnschrift Light"),
+    );
+
+    // 分类胶囊：等宽编程只剩等宽字体
+    fireEvent.click(screen.getByTestId("font-category-mono"));
+    expect(screen.getByTestId("font-option-Consolas")).toBeInTheDocument();
+    expect(screen.queryByTestId("font-option-Arial")).toBeNull();
+    expect(screen.queryByTestId("font-option-Microsoft YaHei UI")).toBeNull();
+
+    // 切回全部后按关键词过滤
+    fireEvent.click(screen.getByTestId("font-category-all"));
+    fireEvent.change(screen.getByTestId("font-search-input"), {
+      target: { value: "bahn" },
+    });
+    expect(await screen.findByTestId("font-option-Bahnschrift Light")).toBeInTheDocument();
+    expect(screen.queryByTestId("font-option-Consolas")).toBeNull();
+
+    // 中文推荐分类里只留中文家族
+    fireEvent.change(screen.getByTestId("font-search-input"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByTestId("font-category-cjk"));
+    expect(screen.getByTestId("font-option-Source Han Sans SC")).toBeInTheDocument();
+    expect(screen.queryByTestId("font-option-Bahnschrift")).toBeNull();
+  });
+
+  it("字体区块：字号滑杆与快捷档位写入 fontScale 并同步胶囊封顶令牌", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    await screen.findByTestId("font-section");
+
+    // 档位按钮：大字 125%
+    ipcMocks.saveSettings.mockClear();
+    fireEvent.click(screen.getByTestId("font-scale-preset-125"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ fontScale: 1.25 }),
+      );
+    });
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--td-font-scale"),
+      ).toBe("1.25");
+    });
+    // 胶囊独立封顶：1.25 被压到 1.08
+    expect(
+      document.documentElement.style.getPropertyValue("--td-capsule-font-scale"),
+    ).toBe("1.08");
+
+    // 滑杆：拖到 130% 时本地即时生效（防抖后落盘）
+    const slider = screen.getByTestId("font-scale-slider") as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: "130" } });
+    expect(slider.value).toBe("130");
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--td-font-scale"),
+      ).toBe("1.3");
+    });
+
+    // 恢复默认：字体回空串、缩放回 100%，按钮随之消失
+    ipcMocks.saveSettings.mockClear();
+    fireEvent.click(await screen.findByTestId("font-reset-default"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ fontFamily: "", fontScale: 1 }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("font-reset-default")).toBeNull();
+    });
+  });
+
+  it("「桌面布局」是独立一级导航：主题页不再内嵌布局面板，可从跳转按钮直达", async () => {
+    render(<SettingsApp />);
+
+    // 左侧导航里能直接看到「桌面布局」
+    const layoutNav = await screen.findByTestId("nav-tab-layout");
+    expect(layoutNav).toBeInTheDocument();
+    expect(layoutNav).toHaveTextContent("桌面布局");
+
+    // 「主题与外观」里只剩跳转入口，不再渲染布局历史面板
+    fireEvent.click(screen.getByRole("button", { name: "主题与外观" }));
+    await screen.findByTestId("font-section");
+    expect(screen.queryByTestId("layout-history-panel")).toBeNull();
+    expect(screen.getByTestId("themes-open-layout")).toBeInTheDocument();
+
+    // 点跳转按钮直达「桌面布局」页签
+    fireEvent.click(screen.getByTestId("themes-open-layout"));
+    expect(await screen.findByTestId("layout-history-panel")).toBeInTheDocument();
+
+    // 直接点左侧导航同样能进去
+    fireEvent.click(layoutNav);
+    expect(await screen.findByTestId("layout-history-panel")).toBeInTheDocument();
+  });
+
+  it("「桌面布局」导航项按快照数量显示角标", async () => {
+    ipcMocks.loadLayoutHistory.mockResolvedValue([
+      {
+        id: "lh-1",
+        createdAt: "2026-12-03T06:00:00.000Z",
+        updatedAt: "2026-12-03T06:00:00.000Z",
+        reason: "manual_save",
+        label: "当前布局",
+        viewport: { width: 1920, height: 1080 },
+        cards: [],
+      },
+    ]);
+    render(<SettingsApp />);
+
+    const badge = await screen.findByTestId("nav-layout-badge");
+    expect(badge).toHaveTextContent("1");
+  });
 });

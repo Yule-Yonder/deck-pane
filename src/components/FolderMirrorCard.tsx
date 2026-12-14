@@ -119,7 +119,7 @@ export function FolderMirrorCard({
               e.stopPropagation();
               setEditingPath((prev) => !prev);
             }}
-            className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-[0.6875rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
           >
             ✎
           </button>
@@ -140,7 +140,7 @@ export function FolderMirrorCard({
       <div className="space-y-2.5">
         {editingPath ? (
           <div className="space-y-1.5 rounded-xl p-2.5 td-surface-item border td-border-soft">
-            <div className="text-[10px] text-[var(--td-text-muted)]">
+            <div className="text-[0.625rem] text-[var(--td-text-muted)]">
               绑定本地文件夹路径
             </div>
             <input
@@ -163,7 +163,7 @@ export function FolderMirrorCard({
                     setPathDraft(card.mirrorFolderPath ?? "");
                     setEditingPath(false);
                   }}
-                  className="px-2 py-1 rounded-md td-surface-hover text-[10px]"
+                  className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem]"
                 >
                   取消
                 </button>
@@ -171,7 +171,7 @@ export function FolderMirrorCard({
               <button
                 type="button"
                 onClick={saveFolderPath}
-                className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px] hover:brightness-110 active:scale-[0.98] transition"
+                className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
               >
                 保存路径
               </button>
@@ -204,14 +204,14 @@ export function FolderMirrorCard({
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--td-text-muted)]">
+                  <span className="text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--td-text-muted)]">
                     镜像目录
                   </span>
-                  <span className="px-1 py-[1px] text-[9px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge">
+                  <span className="px-1 py-[1px] text-[0.5625rem] font-mono font-bold leading-none shrink-0 td-metro-entry-badge">
                     DIR
                   </span>
                 </div>
-                <div className="text-[11px] font-semibold break-all leading-snug text-[var(--td-text-primary)] mt-0.5">
+                <div className="text-[0.6875rem] font-semibold break-all leading-snug text-[var(--td-text-primary)] mt-0.5">
                   {card.mirrorFolderPath}
                 </div>
               </div>
@@ -224,7 +224,7 @@ export function FolderMirrorCard({
                   card.mirrorFolderPath &&
                   openFolderOrTerminal(card.mirrorFolderPath, false)
                 }
-                className="td-metro-mirror-btn px-2 py-1 text-[11px] font-semibold"
+                className="td-metro-mirror-btn px-2 py-1 text-[0.6875rem] font-semibold"
               >
                 打开文件夹
               </button>
@@ -234,7 +234,7 @@ export function FolderMirrorCard({
                   card.mirrorFolderPath &&
                   openFolderOrTerminal(card.mirrorFolderPath, true)
                 }
-                className="td-metro-mirror-btn px-2 py-1 text-[11px] font-mono font-semibold"
+                className="td-metro-mirror-btn px-2 py-1 text-[0.6875rem] font-mono font-semibold"
               >
                 &gt;_ 在终端打开
               </button>
@@ -245,7 +245,7 @@ export function FolderMirrorCard({
         {card.items.length > 0 && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="px-0.5 text-[10px] text-[var(--td-text-muted)]">
+              <span className="px-0.5 text-[0.625rem] text-[var(--td-text-muted)]">
                 {card.items.length} 个条目
               </span>
               <TileViewToggle

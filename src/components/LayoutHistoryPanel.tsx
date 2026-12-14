@@ -97,11 +97,11 @@ export function LayoutHistoryPanel({
             <h3 className="text-xs font-semibold text-slate-900">
               桌面布局记录
             </h3>
-            <span className="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-mono">
+            <span className="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[0.625rem] font-mono">
               {history.length}/20
             </span>
           </div>
-          <p className="text-[11px] text-slate-500 mt-0.5">
+          <p className="text-[0.6875rem] text-slate-500 mt-0.5">
             拖动卡片、缩放或「重排紧凑布局」前自动备份原布局（连续微调自动合并，不刷屏）；恢复仅还原位置与尺寸，不影响卡片内容数据
           </p>
         </div>
@@ -110,7 +110,7 @@ export function LayoutHistoryPanel({
           <button
             type="button"
             onClick={onSaveManualSnapshot}
-            className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700 transition"
+            className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[0.6875rem] font-medium hover:bg-blue-700 transition"
           >
             保存当前布局
           </button>
@@ -118,7 +118,7 @@ export function LayoutHistoryPanel({
             type="button"
             disabled={unpinnedCount === 0}
             onClick={onClearUnpinned}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 text-[11px] hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed transition"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 text-[0.6875rem] hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed transition"
           >
             清空未收藏
           </button>
@@ -126,7 +126,7 @@ export function LayoutHistoryPanel({
       </div>
 
       {history.length === 0 ? (
-        <div className="py-8 text-center rounded-xl border border-dashed border-slate-200 bg-white text-[11px] text-slate-400">
+        <div className="py-8 text-center rounded-xl border border-dashed border-slate-200 bg-white text-[0.6875rem] text-slate-400">
           暂无布局记录。在桌面上拖动卡片、调整大小或点击「重排紧凑布局」时会自动保留上一次布局，也可点击右上角「保存当前布局」。
         </div>
       ) : (
@@ -159,7 +159,7 @@ export function LayoutHistoryPanel({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="font-semibold text-[11px] text-slate-800 truncate">
+                    <span className="font-semibold text-[0.6875rem] text-slate-800 truncate">
                       {entry.label}
                     </span>
                     <button
@@ -180,7 +180,7 @@ export function LayoutHistoryPanel({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
+                  <div className="flex items-center justify-between text-[0.625rem] text-slate-500 font-mono">
                     <span>{formatSnapshotTime(entry.updatedAt || entry.createdAt)}</span>
                     <span>{visibleCount} 卡</span>
                   </div>
@@ -192,7 +192,7 @@ export function LayoutHistoryPanel({
                         e.stopPropagation();
                         onRestoreSnapshot(entry);
                       }}
-                      className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 text-[10px] font-medium"
+                      className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 text-[0.625rem] font-medium"
                     >
                       恢复
                     </button>
@@ -203,7 +203,7 @@ export function LayoutHistoryPanel({
                         e.stopPropagation();
                         onDeleteSnapshot(entry.id);
                       }}
-                      className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-600 hover:bg-rose-100 text-[10px]"
+                      className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-600 hover:bg-rose-100 text-[0.625rem]"
                     >
                       删除
                     </button>
@@ -220,11 +220,11 @@ export function LayoutHistoryPanel({
           >
             {selectedEntry ? (
               <>
-                <div className="flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
                   <div className="font-semibold text-slate-800 truncate">
                     {selectedEntry.label}
                   </div>
-                  <div className="text-[10px] font-mono text-slate-400 shrink-0">
+                  <div className="text-[0.625rem] font-mono text-slate-400 shrink-0">
                     {selectedEntry.viewport.width}×{selectedEntry.viewport.height}
                   </div>
                 </div>
@@ -237,7 +237,7 @@ export function LayoutHistoryPanel({
                   }}
                   className="relative w-full overflow-hidden rounded-lg border border-slate-700/40 bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950 shadow-inner"
                 >
-                    <span className="absolute right-1.5 top-1.5 z-10 rounded-full bg-slate-900/70 px-1.5 py-[1px] text-[9px] text-slate-200">
+                    <span className="absolute right-1.5 top-1.5 z-10 rounded-full bg-slate-900/70 px-1.5 py-[1px] text-[0.5625rem] text-slate-200">
                       第 {(selectedEntry.pageCount ?? 1) > 1 ? thumbPage + 1 : 1} / {selectedEntry.pageCount ?? 1} 页
                     </span>
                   {selectedEntry.cards
@@ -286,11 +286,11 @@ export function LayoutHistoryPanel({
                               : "border-sky-200/50 bg-sky-100/20 text-white"
                           }`}
                         >
-                          <div className="text-[8px] leading-tight font-medium truncate drop-shadow-sm">
+                          <div className="text-[0.5rem] leading-tight font-medium truncate drop-shadow-sm">
                             {cardSnap.title}
                           </div>
                           {cardSnap.collapsed && (
-                            <span className="text-[7px] text-sky-200/80 leading-none">
+                            <span className="text-[0.4375rem] text-sky-200/80 leading-none">
                               已折叠
                             </span>
                           )}
@@ -333,7 +333,7 @@ export function LayoutHistoryPanel({
                 )}
 
                 <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-[10px] text-slate-500 truncate">
+                  <span className="text-[0.625rem] text-slate-500 truncate">
                     共 {selectedEntry.cards.filter((c) => !c.hidden).length} 张显示卡 ·{" "}
                     {selectedEntry.cards.filter((c) => c.hidden).length} 张隐藏卡
                   </span>
@@ -341,14 +341,14 @@ export function LayoutHistoryPanel({
                     <button
                       type="button"
                       onClick={() => onDeleteSnapshot(selectedEntry.id)}
-                      className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px]"
+                      className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[0.6875rem]"
                     >
                       删除此记录
                     </button>
                     <button
                       type="button"
                       onClick={() => onRestoreSnapshot(selectedEntry)}
-                      className="px-3 py-1 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-[11px] font-medium"
+                      className="px-3 py-1 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-[0.6875rem] font-medium"
                     >
                       恢复此布局
                     </button>

@@ -80,6 +80,17 @@ describe("主题令牌铁律", () => {
 });
 
 describe("主题基线令牌", () => {
+  it("新增的字体令牌都已登记到 THEME_TOKEN_NAMES 白名单", () => {
+    for (const token of [
+      "--td-font-family",
+      "--td-font-scale",
+      "--td-capsule-font-scale",
+      "--td-font-mono",
+    ]) {
+      expect(THEME_TOKEN_NAMES, `${token} 未登记`).toContain(token);
+    }
+  });
+
   it("UI 引用的每个 --td-* 令牌都在基线里，主题漏声明也不会出现看不清的字", async () => {
     const { baseTokensFor } = await import("../shared/themeEngine");
     const sources = import.meta.glob("../**/*.{ts,tsx,css}", {
@@ -111,6 +122,11 @@ describe("主题基线令牌", () => {
       "--td-card-base-alpha",
       "--td-item-base-alpha",
       "--td-border-base-alpha",
+      // 字体与字号缩放：由 applyThemeTokens 按用户设置注入，不属于任何主题资产
+      "--td-font-family",
+      "--td-font-scale",
+      "--td-capsule-font-scale",
+      "--td-font-mono",
     ]);
 
     for (const scheme of ["light", "dark"] as const) {
@@ -137,4 +153,14 @@ describe("主题基线令牌", () => {
     expect(style.getPropertyValue("--td-warning").trim()).toBe("#fbbf24");
     expect(style.getPropertyValue("--td-on-accent").trim()).toBe("#0b1220");
     expect(document.documentElement.dataset.tdScheme).toBe("dark");
+  });
+
+  it("SettingsApp 挂载 data-window=settings 作用域以触发浅色主题实底线框覆盖", () => {
+    const settingsFiles = import.meta.glob("../windows/SettingsApp.tsx", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }) as Record<string, string>;
+    const source = Object.values(settingsFiles)[0] ?? "";
+    expect(source).toContain('data-window="settings"');
   });

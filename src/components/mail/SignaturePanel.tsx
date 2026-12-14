@@ -18,9 +18,9 @@ interface Props {
 }
 
 const SELECT_CLASS =
-  "w-full rounded-lg border td-border-soft td-input-surface px-2 py-1 text-[11.5px] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]";
+  "w-full rounded-lg border td-border-soft td-input-surface px-2 py-1 text-[0.71875rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]";
 const BUTTON_CLASS =
-  "inline-flex h-7 items-center gap-1 rounded-lg border td-border-soft px-2 text-[11px] text-[var(--td-text-primary)] hover:td-surface-hover disabled:opacity-50";
+  "inline-flex h-7 items-center gap-1 rounded-lg border td-border-soft px-2 text-[0.6875rem] text-[var(--td-text-primary)] hover:td-surface-hover disabled:opacity-50";
 
 /** 提取命令错误消息文本 */
 function readErrorText(error: unknown): string {
@@ -105,7 +105,7 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
 
   if (accounts.length === 0) {
     return (
-      <div className="rounded-xl px-3 py-4 text-center text-[11px] text-[var(--td-text-muted)] td-surface-item">
+      <div className="rounded-xl px-3 py-4 text-center text-[0.6875rem] text-[var(--td-text-muted)] td-surface-item">
         请先在「账户管理」中绑定至少一个邮箱账号
       </div>
     );
@@ -116,7 +116,7 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
   return (
     <div className="space-y-2.5" data-testid="mail-signature-panel">
       <div className="space-y-1">
-        <label className="block space-y-0.5 text-[10px] text-[var(--td-text-muted)]">
+        <label className="block space-y-0.5 text-[0.625rem] text-[var(--td-text-muted)]">
           <span>配置账号</span>
           <select
             data-testid="mail-signature-account"
@@ -132,7 +132,7 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
           </select>
         </label>
         {selectedAccount && (
-          <div className="flex items-center gap-1.5 text-[10px] text-[var(--td-text-muted)]">
+          <div className="flex items-center gap-1.5 text-[0.625rem] text-[var(--td-text-muted)]">
             <span
               aria-hidden="true"
               className="h-2 w-2 rounded-full shrink-0"
@@ -145,13 +145,13 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
       </div>
 
       {loading || !settings ? (
-        <div className="flex items-center justify-center gap-1.5 py-6 text-[11px] text-[var(--td-text-muted)]">
+        <div className="flex items-center justify-center gap-1.5 py-6 text-[0.6875rem] text-[var(--td-text-muted)]">
           <Loader2 size={13} className="animate-spin" />
           正在读取账号签名配置…
         </div>
       ) : (
         <>
-          <div className="space-y-1.5 rounded-xl border td-border-soft td-surface-item p-2.5 text-[11px]">
+          <div className="space-y-1.5 rounded-xl border td-border-soft td-surface-item p-2.5 text-[0.6875rem]">
             <label className="flex items-center justify-between gap-2 cursor-pointer">
               <span>写信时自动插入签名</span>
               <input
@@ -176,7 +176,7 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
           </div>
 
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] text-[var(--td-text-muted)]">
+            <div className="flex items-center justify-between text-[0.625rem] text-[var(--td-text-muted)]">
               <span>图文签名内容（支持文字排版、链接与工具栏/粘贴插入企业横幅图片）</span>
               {hasContent && (
                 <button
@@ -192,7 +192,7 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
             </div>
             <Suspense
               fallback={
-                <div className="flex h-[160px] items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+                <div className="flex h-[160px] items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
                   正在加载签名编辑器…
                 </div>
               }
@@ -211,7 +211,7 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
 
           {hasContent && (
             <div className="space-y-1">
-              <div className="text-[10px] text-[var(--td-text-muted)]">发信效果预览</div>
+              <div className="text-[0.625rem] text-[var(--td-text-muted)]">发信效果预览</div>
               <div
                 data-testid="mail-signature-preview"
                 className="max-h-44 overflow-y-auto rounded-xl border td-border-soft bg-white p-3 text-slate-900"
@@ -224,7 +224,7 @@ export function SignaturePanel({ accounts, defaultAccountId }: Props) {
 
           {message && (
             <div
-              className={`rounded-lg px-2 py-1 text-[10px] ${
+              className={`rounded-lg px-2 py-1 text-[0.625rem] ${
                 message.tone === "success" ? "td-success-surface" : "td-error-surface"
               }`}
               data-testid="mail-signature-message"

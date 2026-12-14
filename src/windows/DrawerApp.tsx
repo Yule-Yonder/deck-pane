@@ -17,6 +17,7 @@ import { paginateItems } from "../shared/pagination";
 import type { CardInstance } from "../shared/types";
 import type { DockSettings } from "../shared/types";
 import { TodoSourcesProvider } from "../shared/todoSources";
+import { buildRuntimeFontTokens } from "../shared/themeEngine";
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 import {
   installNativeContextMenuGuard,
@@ -262,6 +263,14 @@ export function DrawerApp({
   const isHorizontal =
     settings.dockEdge === "top" || settings.dockEdge === "bottom";
   const drawerAxis = isHorizontal ? "horizontal" : "vertical";
+  // 下发给卡片的令牌：主题令牌 + 字体相关运行时时令（沙箱插件 iframe 靠它拿到字体设置）
+  const runtimeThemeTokens = useMemo(
+    () => ({
+      ...activeTheme.tokens,
+      ...buildRuntimeFontTokens(settings.fontFamily, settings.fontScale),
+    }),
+    [activeTheme, settings.fontFamily, settings.fontScale],
+  );
   const hiddenCards = useMemo(
     () => cards.filter((c) => c.hidden),
     [cards],
@@ -316,7 +325,7 @@ export function DrawerApp({
               <button
                 type="button"
                 onClick={() => setGalleryOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-[var(--td-accent)] text-white text-[11px] font-medium"
+                className="px-3 py-1.5 rounded-xl bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium"
               >
                 + 新建第一张卡片
               </button>
@@ -324,7 +333,7 @@ export function DrawerApp({
                 <button
                   type="button"
                   onClick={handleAddStarterCards}
-                  className="td-metro-entry px-3 py-1.5 text-[var(--td-text-primary)] text-[11px] font-medium"
+                  className="td-metro-entry px-3 py-1.5 text-[var(--td-text-primary)] text-[0.6875rem] font-medium"
                 >
                   ✨ 一键生成默认卡片组
                 </button>
@@ -367,7 +376,7 @@ export function DrawerApp({
                 plugins={plugins}
                 enabledPluginIds={settings.enabledPlugins}
                 dockEdge={settings.dockEdge}
-                themeTokens={activeTheme.tokens}
+                themeTokens={runtimeThemeTokens}
                 layoutLocked={settings.layoutLocked}
                 singleClickOpen={Boolean(settings.singleClickOpen)}
                 variant="drawer"
@@ -423,7 +432,7 @@ export function DrawerApp({
                   plugins={plugins}
                   enabledPluginIds={settings.enabledPlugins}
                   dockEdge={settings.dockEdge}
-                  themeTokens={activeTheme.tokens}
+                  themeTokens={runtimeThemeTokens}
                   layoutLocked={settings.layoutLocked}
                   singleClickOpen={Boolean(settings.singleClickOpen)}
                   variant="drawer"

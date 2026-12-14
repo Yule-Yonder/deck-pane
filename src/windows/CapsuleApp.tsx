@@ -20,6 +20,7 @@ import type { DockSettings } from "../shared/types";
 import {
   BUILTIN_FALLBACK_THEMES,
   applyThemeTokens,
+  clampCapsuleFontScale,
   resolveActiveTheme,
   resolveAvailableThemes,
 } from "../shared/themeEngine";
@@ -92,7 +93,15 @@ export function CapsuleApp() {
     }
     applyThemeTokens(document, activeTheme.tokens, activeTheme.css, {
       alpha: settings.cardOpacity,
+      fontFamily: settings.fontFamily,
+      fontScale: settings.fontScale,
     });
+    // 胶囊是固定尺寸窗口（折叠态 220×44 / 展开态 380px 宽），
+    // 字号缩放必须单独封顶 0.95 ~ 1.08，否则大字号会把动作按钮挤出边界。
+    // 这里用内联样式覆写根字号：rem 只认根字号，靠父元素 font-size 压不住。
+    document.documentElement.style.fontSize = `calc(16px * ${clampCapsuleFontScale(
+      settings.fontScale,
+    )})`;
   }, [activeTheme, settings]);
 
   /** 拉取「已到点未处理 + 未来 10 分钟内到点」的提醒 */

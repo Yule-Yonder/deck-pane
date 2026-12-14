@@ -224,6 +224,29 @@ describe("metroTileStyle 纯函数映射", () => {
     expect(largeGrid.height).toBeGreaterThan(defaultGrid.height);
     expect(largeGrid.iconImg).toBeGreaterThan(defaultGrid.iconImg);
   });
+
+  it("磁贴字号跟随全局缩放但封顶在 0.92 ~ 1.12，几何尺寸不受影响", () => {
+    const base = resolveFlowTileMetrics(176);
+    const baseGrid = resolveGridTileMetrics(108);
+
+    // 100% 缩放：字号与几何和旧版完全一致（零回归）
+    expect(resolveFlowTileMetrics(176, 1)).toEqual(base);
+    expect(resolveGridTileMetrics(108, 1)).toEqual(baseGrid);
+
+    // 放大到 130%：标题/角标按 1.12 封顶，几何一个像素都不动
+    const zoomed = resolveFlowTileMetrics(176, 1.3);
+    expect(zoomed.titleSize).toBe(Number((base.titleSize * 1.12).toFixed(1)));
+    expect(zoomed.badgeSize).toBe(Number((base.badgeSize * 1.12).toFixed(1)));
+    expect(zoomed.height).toBe(base.height);
+    expect(zoomed.padX).toBe(base.padX);
+    expect(zoomed.iconBox).toBe(base.iconBox);
+
+    // 缩小到 85%：字号按 0.92 打底，格子尺寸同样保持原样
+    const shrunk = resolveGridTileMetrics(108, 0.85);
+    expect(shrunk.titleSize).toBe(Number((baseGrid.titleSize * 0.92).toFixed(1)));
+    expect(shrunk.height).toBe(baseGrid.height);
+    expect(shrunk.pad).toBe(baseGrid.pad);
+  });
 });
 
 describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {

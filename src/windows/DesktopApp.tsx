@@ -58,6 +58,8 @@ import type { HitRect } from "../shared/ipc";
 
 import type { CardInstance, DesktopRect, DockSettings } from "../shared/types";
 
+import { buildRuntimeFontTokens } from "../shared/themeEngine";
+
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
@@ -1564,6 +1566,16 @@ export function DesktopApp() {
     [explicitPages, goToPage, handleRestoreCard, pagedLayout.pageCount],
   );
 
+  // 下发给卡片的令牌：主题令牌 + 字体相关运行时时令
+  // 沙箱插件在独立 iframe 里拿不到宿主 :root，只能靠这里一并下发字体族与缩放
+  const runtimeThemeTokens = useMemo(
+    () => ({
+      ...activeTheme.tokens,
+      ...buildRuntimeFontTokens(settings.fontFamily, settings.fontScale),
+    }),
+    [activeTheme, settings.fontFamily, settings.fontScale],
+  );
+
   const renderDesktopCard = (card: CardInstance) => (
 
     <CardContent
@@ -1578,7 +1590,7 @@ export function DesktopApp() {
 
       dockEdge={settings.dockEdge}
 
-      themeTokens={activeTheme.tokens}
+      themeTokens={runtimeThemeTokens}
 
       layoutLocked={settings.layoutLocked}
 
@@ -1649,7 +1661,7 @@ export function DesktopApp() {
               <div className="text-xs font-semibold text-[var(--td-text-primary)]">
                 第 {slotPage + 1} 页为空白页
               </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-[var(--td-text-muted)]">
+              <p className="mt-1 text-[0.6875rem] leading-relaxed text-[var(--td-text-muted)]">
                 点击下方添加新卡片，或从其他页卡片的「⋯」菜单 / 拖到屏幕边缘移入
               </p>
               <div className="mt-3 flex items-center justify-center gap-2">
@@ -1657,7 +1669,7 @@ export function DesktopApp() {
                   type="button"
                   data-testid="empty-page-add-card"
                   onClick={() => setGalleryOpen(true)}
-                  className="px-3 py-1.5 rounded-xl bg-[var(--td-accent)] text-white text-[11px] font-medium hover:brightness-110 transition-all cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 transition-all cursor-pointer"
                 >
                   ＋ 添加卡片
                 </button>
@@ -1666,7 +1678,7 @@ export function DesktopApp() {
                     type="button"
                     data-testid="empty-page-delete"
                     onClick={handleRemoveCurrentEmptyPage}
-                    className="px-3 py-1.5 rounded-xl border td-border-soft td-surface-hover text-[11px] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] transition-colors cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl border td-border-soft td-surface-hover text-[0.6875rem] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] transition-colors cursor-pointer"
                   >
                     删除空白页
                   </button>
@@ -1813,7 +1825,7 @@ export function DesktopApp() {
                 }}
                 className="pointer-events-none absolute inset-y-3 left-0 z-[67] flex w-14 items-center justify-start pl-2 rounded-r-2xl"
               >
-                <span className="rounded-lg bg-[var(--td-accent)] px-1.5 py-1 text-[10px] font-medium text-white shadow">
+                <span className="rounded-lg bg-[var(--td-accent)] px-1.5 py-1 text-[0.625rem] font-medium text-white shadow">
                   ‹ 上页
                 </span>
               </div>
@@ -1827,7 +1839,7 @@ export function DesktopApp() {
                 }}
                 className="pointer-events-none absolute inset-y-3 right-0 z-[67] flex w-14 items-center justify-end pr-2 rounded-l-2xl"
               >
-                <span className="rounded-lg bg-[var(--td-accent)] px-1.5 py-1 text-[10px] font-medium text-white shadow">
+                <span className="rounded-lg bg-[var(--td-accent)] px-1.5 py-1 text-[0.625rem] font-medium text-white shadow">
                   {currentPage + 1 < pagedLayout.pageCount ? "下页 ›" : "＋ 新页"}
                 </span>
               </div>
@@ -1915,7 +1927,7 @@ export function DesktopApp() {
 
               onClick={handleUndoLastLayout}
 
-              className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium hover:brightness-110"
+              className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110"
 
             >
 
@@ -1935,7 +1947,7 @@ export function DesktopApp() {
 
               }}
 
-              className="px-2.5 py-1 rounded-lg border td-border-soft td-surface-hover text-[11px] font-medium"
+              className="px-2.5 py-1 rounded-lg border td-border-soft td-surface-hover text-[0.6875rem] font-medium"
 
             >
 
@@ -1953,7 +1965,7 @@ export function DesktopApp() {
 
                 onClick={() => dismissLayoutNotice(true)}
 
-                className="px-2 py-1 rounded-lg text-[10px] text-[var(--td-text-muted)] hover:td-surface-hover"
+                className="px-2 py-1 rounded-lg text-[0.625rem] text-[var(--td-text-muted)] hover:td-surface-hover"
 
               >
 

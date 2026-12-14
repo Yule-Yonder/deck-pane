@@ -1,9 +1,20 @@
 // 胶囊卡片：折叠态 220×44、展开态 380 宽，未读清零后自动消隐
 // 状态机抽成纯函数，便于单测
 import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { activeSnoozeUntil, unhandledFiredOccurrences } from "../shared/reminderOccurrence";
 import type { ReminderView } from "../shared/ipc";
+
+/**
+ * 胶囊根容器通用样式：字体族跟随全局设置，字号缩放走胶囊专用封顶变量
+ *
+ * 折叠态只有 220×44、展开态只有 380 宽，字号一旦跟随主界面放大到 130%
+ * 就会把动作按钮挤出边界，所以这里把胶囊内的缩放钳在 0.95 ~ 1.08。
+ */
+const CAPSULE_ROOT_STYLE: CSSProperties = {
+  fontFamily: "var(--td-font-family)",
+  ["--td-capsule-font-scale" as string]: "clamp(0.95, var(--td-font-scale, 1), 1.08)",
+};
 
 export interface CapsuleState {
   expanded: boolean;
@@ -101,6 +112,7 @@ function PinnedEmptyPill() {
       data-testid="capsule-pinned-empty"
       className="mx-auto flex items-center gap-2 rounded-full border pl-2 pr-2.5"
       style={{
+        ...CAPSULE_ROOT_STYLE,
         width: CAPSULE_COLLAPSED_WIDTH,
         height: CAPSULE_COLLAPSED_HEIGHT,
         background: "rgb(var(--td-card-rgb) / max(0.9, var(--td-alpha)))",
@@ -108,16 +120,16 @@ function PinnedEmptyPill() {
       }}
     >
       <span
-        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[12px]"
+        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[0.75rem]"
         style={{ background: "rgb(var(--td-accent-rgb) / 0.16)", color: "var(--td-accent)" }}
       >
         🔔
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[11.5px] font-semibold" style={{ color: "var(--td-text-primary)" }}>
+        <span className="block truncate text-[0.71875rem] font-semibold" style={{ color: "var(--td-text-primary)" }}>
           没有待提醒
         </span>
-        <span className="block truncate text-[9.5px]" style={{ color: "var(--td-text-muted)" }}>
+        <span className="block truncate text-[0.59375rem]" style={{ color: "var(--td-text-muted)" }}>
           到点会在这里出现
         </span>
       </span>
@@ -172,6 +184,7 @@ export function CapsuleCard({
         onClick={onExpand}
         className="mx-auto flex items-center gap-2 rounded-full border pl-2 pr-2.5 text-left"
         style={{
+          ...CAPSULE_ROOT_STYLE,
           width: CAPSULE_COLLAPSED_WIDTH,
           height: CAPSULE_COLLAPSED_HEIGHT,
           // 胶囊悬在任意应用之上：对比度优先，取「全局透明度」与 0.9 的较大值
@@ -192,22 +205,22 @@ export function CapsuleCard({
           </svg>
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[11.5px] font-semibold" style={{ color: "var(--td-text-primary)" }}>
+          <span className="block truncate text-[0.71875rem] font-semibold" style={{ color: "var(--td-text-primary)" }}>
             {latest.title}
           </span>
-          <span className="block truncate text-[9.5px]" style={{ color: "var(--td-text-muted)" }}>
+          <span className="block truncate text-[0.59375rem]" style={{ color: "var(--td-text-muted)" }}>
             {state.unread > 0 ? `${state.unread} 条待提醒` : "没有待提醒"}
           </span>
         </span>
         {state.unread > 0 && (
           <span
-            className="grid h-[18px] min-w-[18px] shrink-0 place-items-center rounded-full px-1 text-[10px] font-semibold text-white"
+            className="grid h-[18px] min-w-[18px] shrink-0 place-items-center rounded-full px-1 text-[0.625rem] font-semibold text-white"
             style={{ background: "var(--td-accent)" }}
           >
             {state.unread}
           </span>
         )}
-        <span className="shrink-0 text-[10px]" style={{ color: "var(--td-text-muted)" }}>
+        <span className="shrink-0 text-[0.625rem]" style={{ color: "var(--td-text-muted)" }}>
           ⌄
         </span>
       </button>
@@ -219,12 +232,13 @@ export function CapsuleCard({
       data-testid="capsule-expanded"
       className="h-full w-full rounded-[14px] border p-2.5"
       style={{
+        ...CAPSULE_ROOT_STYLE,
         background: "rgb(var(--td-card-rgb) / max(0.9, var(--td-alpha)))",
         borderColor: "var(--td-card-border)",
       }}
     >
       <div className="mb-1.5 flex items-center justify-between">
-        <span className="text-[11.5px] font-semibold" style={{ color: "var(--td-text-primary)" }}>
+        <span className="text-[0.71875rem] font-semibold" style={{ color: "var(--td-text-primary)" }}>
           待提醒 · {items.length}
         </span>
         <span className="flex gap-0.5">
@@ -275,10 +289,10 @@ export function CapsuleCard({
               style={{ background: "var(--td-accent)" }}
             />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[11px]" style={{ color: "var(--td-text-primary)" }}>
+              <span className="block truncate text-[0.6875rem]" style={{ color: "var(--td-text-primary)" }}>
                 {item.title}
               </span>
-              <span className="block truncate text-[9.5px]" style={{ color: "var(--td-text-muted)" }}>
+              <span className="block truncate text-[0.59375rem]" style={{ color: "var(--td-text-muted)" }}>
                 {formatOccurrence(item)}
               </span>
             </span>

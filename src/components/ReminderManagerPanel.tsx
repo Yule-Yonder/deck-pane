@@ -154,8 +154,8 @@ export function ReminderManagerPanel({
     <div className="flex h-full flex-col gap-2 text-[var(--td-text-primary)]">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-[12px] font-semibold">提醒 · 管理</div>
-          <div className="mt-0.5 text-[9.5px] text-[var(--td-text-muted)]">
+          <div className="truncate text-[0.75rem] font-semibold">提醒 · 管理</div>
+          <div className="mt-0.5 text-[0.59375rem] text-[var(--td-text-muted)]">
             {counts.total} 条规则 · {counts.paused} 条暂停 · {counts.pending} 条待处理
           </div>
         </div>
@@ -183,7 +183,7 @@ export function ReminderManagerPanel({
             key={key}
             type="button"
             onClick={() => setFilter(key)}
-            className="rounded-full px-2 py-0.5 text-[10px]"
+            className="rounded-full px-2 py-0.5 text-[0.625rem]"
             style={{
               background: filter === key ? "var(--td-item-bg)" : "transparent",
               color: filter === key ? "var(--td-accent)" : "var(--td-text-muted)",
@@ -198,14 +198,14 @@ export function ReminderManagerPanel({
       </div>
 
       {error && (
-        <div className="rounded-lg px-2 py-1 text-[10px]" style={{ color: "var(--td-danger)" }}>
+        <div className="rounded-lg px-2 py-1 text-[0.625rem]" style={{ color: "var(--td-danger)" }}>
           {error}
         </div>
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
         {visible.length === 0 && (
-          <div className="flex flex-1 items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+          <div className="flex flex-1 items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
             这里还没有提醒
           </div>
         )}
@@ -220,7 +220,7 @@ export function ReminderManagerPanel({
             }}
           >
             <span
-              className="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[9px]"
+              className="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[0.5625rem]"
               title={view.producerCardId}
               style={{
                 background: "rgb(var(--td-accent-rgb) / 0.12)",
@@ -230,13 +230,13 @@ export function ReminderManagerPanel({
               {sourceLabel(view.producerCardId)}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[11px] font-medium">{view.title}</span>
-              <span className="mt-0.5 block truncate text-[9.5px] text-[var(--td-text-muted)]">
+              <span className="block truncate text-[0.6875rem] font-medium">{view.title}</span>
+              <span className="mt-0.5 block truncate text-[0.59375rem] text-[var(--td-text-muted)]">
                 {nextLabel(view)} · {view.kind === "recurring" ? "周期" : "一次性"}
               </span>
             </span>
             <span
-              className="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[9px]"
+              className="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[0.5625rem]"
               style={{
                 color: view.state === "active" ? "var(--td-success)" : "var(--td-text-muted)",
                 background:
@@ -277,7 +277,7 @@ export function ReminderManagerPanel({
             type="button"
             onClick={onOpenCapsule}
             data-testid="reminder-open-capsule"
-            className="rounded-lg border px-2 py-1 text-[10px]"
+            className="rounded-lg border px-2 py-1 text-[0.625rem]"
             style={{ borderColor: "var(--td-card-border)", color: "var(--td-text-muted)" }}
           >
             打开胶囊预览
@@ -290,7 +290,7 @@ export function ReminderManagerPanel({
           <button
             type="button"
             onClick={onCreate}
-            className="rounded-lg px-2 py-1 text-[10px] font-semibold text-white"
+            className="rounded-lg px-2 py-1 text-[0.625rem] font-semibold text-white"
             style={{ background: "var(--td-accent)" }}
           >
             新建提醒

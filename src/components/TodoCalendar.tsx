@@ -58,7 +58,7 @@ function CalendarLegend() {
   return (
     <span
       data-testid="calendar-legend"
-      className="flex items-center gap-1.5 text-[9px] text-[var(--td-text-muted)]"
+      className="flex items-center gap-1.5 text-[0.5625rem] text-[var(--td-text-muted)]"
     >
       {LEGEND_ITEMS.map((entry) => (
         <span key={entry.key} className="flex items-center gap-0.5">
@@ -462,7 +462,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
       <div className={wide ? "flex flex-1 items-start gap-2" : "flex flex-1 flex-col gap-2"}>
       <div className={wide ? "flex min-w-[248px] flex-[1.6_1_0] flex-col gap-2 overflow-hidden" : "flex flex-1 flex-col gap-2"}>
       <div className="flex items-center justify-between">
-        <span className="text-[11px] font-semibold">
+        <span className="text-[0.6875rem] font-semibold">
           {view.year} 年 {view.monthIndex + 1} 月
         </span>
         <span className="flex items-center gap-2">
@@ -471,7 +471,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
             type="button"
             aria-label="上个月"
             onClick={() => goMonth(-1)}
-            className="flex h-5 w-5 items-center justify-center rounded-md text-[11px] leading-none text-[var(--td-text-muted)] hover:bg-[rgb(var(--td-scrim-rgb)/0.08)] hover:text-[var(--td-text-primary)]"
+            className="flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] leading-none text-[var(--td-text-muted)] hover:bg-[rgb(var(--td-scrim-rgb)/0.08)] hover:text-[var(--td-text-primary)]"
           >
             ‹
           </button>
@@ -479,7 +479,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
             type="button"
             aria-label="下个月"
             onClick={() => goMonth(1)}
-            className="flex h-5 w-5 items-center justify-center rounded-md text-[11px] leading-none text-[var(--td-text-muted)] hover:bg-[rgb(var(--td-scrim-rgb)/0.08)] hover:text-[var(--td-text-primary)]"
+            className="flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] leading-none text-[var(--td-text-muted)] hover:bg-[rgb(var(--td-scrim-rgb)/0.08)] hover:text-[var(--td-text-primary)]"
           >
             ›
           </button>
@@ -490,7 +490,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
         {WEEKDAY_LABELS[weekStartsOn].map((label) => (
           <span
             key={label}
-            className="py-0.5 text-center text-[9px] text-[var(--td-text-muted)]"
+            className="py-0.5 text-center text-[0.5625rem] text-[var(--td-text-muted)]"
           >
             {label}
           </span>
@@ -519,7 +519,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
                 }
               }}
               className={[
-                "relative flex h-8 flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] transition",
+                "relative flex h-8 flex-col items-center justify-center gap-0.5 rounded-lg text-[0.625rem] transition",
                 cell.muted
                   ? "cursor-default text-[var(--td-text-muted)] opacity-45"
                   : "cursor-pointer hover:bg-[rgb(var(--td-scrim-rgb)/0.08)]",
@@ -547,10 +547,10 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
       </div>
 
       {loading && occurrences.length === 0 && (
-        <div className="text-center text-[9.5px] text-[var(--td-text-muted)]">加载中…</div>
+        <div className="text-center text-[0.59375rem] text-[var(--td-text-muted)]">加载中…</div>
       )}
       {errorText && (
-        <div className="text-[9.5px] text-[var(--td-danger)]">提醒加载失败：{errorText}</div>
+        <div className="text-[0.59375rem] text-[var(--td-danger)]">提醒加载失败：{errorText}</div>
       )}
       </div>
 
@@ -564,16 +564,16 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
       >
 
         <div className="flex items-center justify-between">
-          <span className="text-[10.5px] font-medium">
+          <span className="text-[0.65625rem] font-medium">
             {view.monthIndex + 1} 月 {selectedDay} 日
           </span>
-          <span className="text-[9px] text-[var(--td-text-muted)]">
+          <span className="text-[0.5625rem] text-[var(--td-text-muted)]">
             {selectedItems.length} 条
           </span>
         </div>
         <div className="flex flex-col gap-1">
           {selectedItems.length === 0 && (
-            <div className="px-1 py-2 text-center text-[10px] text-[var(--td-text-muted)]">
+            <div className="px-1 py-2 text-center text-[0.625rem] text-[var(--td-text-muted)]">
               这天没有待办
             </div>
           )}
@@ -587,7 +587,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
               ].join(" ")}
             >
               {item.recurring ? (
-                <span className="shrink-0 rounded px-1 py-0.5 text-[8.5px] leading-none text-[var(--td-accent)] bg-[rgb(var(--td-accent-rgb)/0.12)]">
+                <span className="shrink-0 rounded px-1 py-0.5 text-[0.53125rem] leading-none text-[var(--td-accent)] bg-[rgb(var(--td-accent-rgb)/0.12)]">
                   预期
                 </span>
               ) : (
@@ -595,7 +595,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
                   type="button"
                   aria-label="按住拖动改期"
                   title="按住拖动可改期"
-                  className="flex h-5 w-3 shrink-0 cursor-grab touch-none items-center justify-center rounded text-[9px] leading-none tracking-[1px] text-[var(--td-text-muted)] hover:bg-[rgb(var(--td-accent-rgb)/0.1)] hover:text-[var(--td-accent)] active:cursor-grabbing"
+                  className="flex h-5 w-3 shrink-0 cursor-grab touch-none items-center justify-center rounded text-[0.5625rem] leading-none tracking-[1px] text-[var(--td-text-muted)] hover:bg-[rgb(var(--td-accent-rgb)/0.1)] hover:text-[var(--td-accent)] active:cursor-grabbing"
                   onPointerDown={(event) => handleGripPointerDown(event, item)}
                   onPointerMove={handleGripPointerMove}
                   onPointerUp={handleGripPointerUp}
@@ -606,20 +606,20 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
                 </button>
               )}
               {item.state === "done" && (
-                <span aria-hidden className="shrink-0 text-[9px] text-[var(--td-success)]">
+                <span aria-hidden className="shrink-0 text-[0.5625rem] text-[var(--td-success)]">
                   ✓
                 </span>
               )}
               <span
                 className={[
-                  "min-w-0 flex-1 truncate text-[10.5px]",
+                  "min-w-0 flex-1 truncate text-[0.65625rem]",
                   item.state === "done" ? "line-through" : "",
                   item.state === "skipped" ? "opacity-50" : "",
                 ].join(" ")}
               >
                 {item.title}
               </span>
-              <span className="shrink-0 text-[9px] tabular-nums text-[var(--td-text-muted)]">
+              <span className="shrink-0 text-[0.5625rem] tabular-nums text-[var(--td-text-muted)]">
                 {clockOf(item.at)}
               </span>
             </div>
@@ -632,7 +632,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
         <div
           role="status"
           data-testid="calendar-undo"
-          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[10px] td-surface-hover"
+          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[0.625rem] td-surface-hover"
         >
           <span className="truncate">
             已改期到 {view.monthIndex + 1} 月 {undo.targetDay} 日
@@ -640,7 +640,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
           <button
             type="button"
             onClick={() => void handleUndo()}
-            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-[var(--td-accent)] hover:bg-[rgb(var(--td-accent-rgb)/0.12)]"
+            className="shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] text-[var(--td-accent)] hover:bg-[rgb(var(--td-accent-rgb)/0.12)]"
           >
             撤销
           </button>
@@ -650,7 +650,7 @@ export default function TodoCalendar({ weekStartsOn = "monday" }: TodoCalendarPr
       {drag &&
         createPortal(
           <div
-            className="pointer-events-none fixed z-[999] max-w-[180px] truncate rounded-md bg-[var(--td-accent)] px-2 py-1 text-[10.5px] font-semibold text-white shadow-lg"
+            className="pointer-events-none fixed z-[999] max-w-[180px] truncate rounded-md bg-[var(--td-accent)] px-2 py-1 text-[0.65625rem] font-semibold text-white shadow-lg"
             style={{ left: drag.x + 14, top: drag.y + 10 }}
           >
             {drag.targetDay === null

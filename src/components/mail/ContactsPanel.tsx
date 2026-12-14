@@ -26,10 +26,10 @@ interface Props {
 }
 
 const FIELD_CLASS =
-  "w-full rounded-lg border td-border-soft td-input-surface px-2 py-1 text-[11.5px] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]";
-const LABEL_CLASS = "block space-y-0.5 text-[10px] text-[var(--td-text-muted)]";
+  "w-full rounded-lg border td-border-soft td-input-surface px-2 py-1 text-[0.71875rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]";
+const LABEL_CLASS = "block space-y-0.5 text-[0.625rem] text-[var(--td-text-muted)]";
 const BUTTON_CLASS =
-  "inline-flex h-7 items-center gap-1 rounded-lg border td-border-soft px-2 text-[11px] text-[var(--td-text-primary)] hover:td-surface-hover disabled:opacity-50";
+  "inline-flex h-7 items-center gap-1 rounded-lg border td-border-soft px-2 text-[0.6875rem] text-[var(--td-text-primary)] hover:td-surface-hover disabled:opacity-50";
 
 type Tone = "success" | "danger" | "muted";
 
@@ -215,7 +215,7 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
     : "尚未同步";
 
   return (
-    <div className="space-y-2 text-[11px] text-[var(--td-text-primary)]" data-testid="mail-contacts-panel">
+    <div className="space-y-2 text-[0.6875rem] text-[var(--td-text-primary)]" data-testid="mail-contacts-panel">
       <div className="flex items-center gap-1.5">
         <select
           value={accountId}
@@ -255,10 +255,10 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
             className="space-y-1.5 rounded-xl border td-border-soft p-2.5"
             data-testid="mail-exchange-channel-info"
           >
-            <div className="flex items-center gap-1 text-[11px] font-semibold">
+            <div className="flex items-center gap-1 text-[0.6875rem] font-semibold">
               <Send size={12} /> Exchange (EWS HTTPS) 统一通道
             </div>
-            <p className="text-[10.5px] leading-relaxed text-[var(--td-text-muted)]">
+            <p className="text-[0.65625rem] leading-relaxed text-[var(--td-text-muted)]">
               当前账号已启用通用 Exchange (EWS) 协议，收信、发件（自动保存「已发送」）与企业通讯录查询共用同一个账号配置，无需单独配置 SMTP 或明文 LDAP。
             </p>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -276,12 +276,12 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
                 )}
                 测试 EWS 通道
               </button>
-              <span className="text-[10px] text-[var(--td-text-muted)]">
+              <span className="text-[0.625rem] text-[var(--td-text-muted)]">
                 本地已缓存 {contacts.length} 位联系人（上次同步：{lastSyncText}）
               </span>
             </div>
             {settings.ldapLastError && (
-              <div className="break-words text-[10px]" style={{ color: "var(--td-danger)" }}>
+              <div className="break-words text-[0.625rem]" style={{ color: "var(--td-danger)" }}>
                 {settings.ldapLastError}
               </div>
             )}
@@ -289,7 +289,7 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
 
           {message && (
             <div
-              className={`flex items-start gap-1 rounded-lg px-2 py-1 text-[10.5px] ${
+              className={`flex items-start gap-1 rounded-lg px-2 py-1 text-[0.65625rem] ${
                 message.tone === "danger" ? "td-error-surface" : "td-success-surface"
               }`}
               data-testid="mail-contacts-message"
@@ -317,7 +317,7 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
       ) : (
         <>
           <section className="space-y-1.5 rounded-xl border td-border-soft p-2">
-            <div className="flex items-center gap-1 text-[11px] font-semibold">
+            <div className="flex items-center gap-1 text-[0.6875rem] font-semibold">
               <Send size={12} /> 发件（SMTP）
             </div>
             <div className="grid grid-cols-3 gap-1.5">
@@ -394,14 +394,14 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
                 )}
                 测试发件通道
               </button>
-              <span className="text-[10px] text-[var(--td-text-muted)]">
+              <span className="text-[0.625rem] text-[var(--td-text-muted)]">
                 只做连接与认证，不真正发信
               </span>
             </div>
           </section>
 
           <section className="space-y-1.5 rounded-xl border td-border-soft p-2">
-            <div className="flex items-center gap-1 text-[11px] font-semibold">
+            <div className="flex items-center gap-1 text-[0.6875rem] font-semibold">
               <Users size={12} /> 地址簿（LDAP）
             </div>
             <div className="grid grid-cols-3 gap-1.5">
@@ -459,16 +459,16 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
                 )}
                 测试 LDAP
               </button>
-              <span className="text-[10px] text-[var(--td-text-muted)]">
+              <span className="text-[0.625rem] text-[var(--td-text-muted)]">
                 当前使用未加密 LDAP（389），仅限内网使用
               </span>
             </div>
-            <div className="flex items-center justify-between text-[10px] text-[var(--td-text-muted)]">
+            <div className="flex items-center justify-between text-[0.625rem] text-[var(--td-text-muted)]">
               <span>上次同步：{lastSyncText}</span>
               <span>本地 {contacts.length} 人</span>
             </div>
             {settings.ldapLastError && (
-              <div className="break-words text-[10px]" style={{ color: "var(--td-danger)" }}>
+              <div className="break-words text-[0.625rem]" style={{ color: "var(--td-danger)" }}>
                 {settings.ldapLastError}
               </div>
             )}
@@ -485,14 +485,14 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
               {busy === "save" ? <Loader2 size={12} className="animate-spin" /> : null}
               保存设置
             </button>
-            <span className="text-[10px] text-[var(--td-text-muted)]">
+            <span className="text-[0.625rem] text-[var(--td-text-muted)]">
               密码沿用账号已保存的保险箱凭据
             </span>
           </div>
 
           {message && (
             <div
-              className={`flex items-start gap-1 rounded-lg px-2 py-1 text-[10.5px] ${
+              className={`flex items-start gap-1 rounded-lg px-2 py-1 text-[0.65625rem] ${
                 message.tone === "danger" ? "td-error-surface" : "td-success-surface"
               }`}
               data-testid="mail-contacts-message"
@@ -570,7 +570,7 @@ function ContactListSection({
       </div>
       <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
         {contacts.length === 0 ? (
-          <div className="py-4 text-center text-[10.5px] text-[var(--td-text-muted)]">
+          <div className="py-4 text-center text-[0.65625rem] text-[var(--td-text-muted)]">
             {emptyText}
           </div>
         ) : (
@@ -581,15 +581,15 @@ function ContactListSection({
             >
               <ContactAvatar name={contact.displayName} email={contact.email} size={22} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11.5px]">
+                <span className="block truncate text-[0.71875rem]">
                   {contact.displayName || contact.email}
                 </span>
-                <span className="block truncate text-[10px] text-[var(--td-text-muted)]">
+                <span className="block truncate text-[0.625rem] text-[var(--td-text-muted)]">
                   {[contact.department, contact.email].filter(Boolean).join(" · ")}
                 </span>
               </span>
               {(contact.source === "history" || contact.source === "ews_gal") && (
-                <span className="shrink-0 rounded px-1 text-[9px] text-[var(--td-text-muted)] td-surface-item">
+                <span className="shrink-0 rounded px-1 text-[0.5625rem] text-[var(--td-text-muted)] td-surface-item">
                   {contact.source === "history" ? "最近" : "GAL"}
                 </span>
               )}

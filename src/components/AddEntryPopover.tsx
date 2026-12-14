@@ -185,7 +185,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
               type="button"
               data-active={entryType === opt.value ? "true" : "false"}
               onClick={() => handleSelectEntryType(opt.value)}
-              className="td-surface-tab py-1.5 rounded-lg text-[11px] font-medium"
+              className="td-surface-tab py-1.5 rounded-lg text-[0.6875rem] font-medium"
             >
               {opt.label}
             </button>
@@ -193,7 +193,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
         </div>
 
         <label className="block space-y-1">
-          <span className="text-[11px] text-[var(--td-text-muted)]">标题</span>
+          <span className="text-[0.6875rem] text-[var(--td-text-muted)]">标题</span>
           <input
             type="text"
             value={title}
@@ -206,7 +206,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
         {entryType === "tool" && (
           <>
             <label className="block space-y-1">
-              <span className="text-[11px] text-[var(--td-text-muted)]">
+              <span className="text-[0.6875rem] text-[var(--td-text-muted)]">
                 程序 / 脚本路径
               </span>
               <input
@@ -220,7 +220,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="block space-y-1">
-                <span className="text-[11px] text-[var(--td-text-muted)]">
+                <span className="text-[0.6875rem] text-[var(--td-text-muted)]">
                   子类型
                 </span>
                 <select
@@ -236,7 +236,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                 </select>
               </label>
               <label className="block space-y-1">
-                <span className="text-[11px] text-[var(--td-text-muted)]">
+                <span className="text-[0.6875rem] text-[var(--td-text-muted)]">
                   启动参数
                 </span>
                 <input
@@ -248,7 +248,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                 />
               </label>
             </div>
-            <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+            <label className="flex items-center gap-2 text-[0.6875rem] cursor-pointer">
               <input
                 type="checkbox"
                 checked={silent}
@@ -262,7 +262,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
 
         {(entryType === "folder" || entryType === "file") && (
           <label className="block space-y-1">
-            <span className="text-[11px] text-[var(--td-text-muted)]">
+            <span className="text-[0.6875rem] text-[var(--td-text-muted)]">
               目标路径
             </span>
             <input
@@ -282,7 +282,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
 
         {entryType === "url" && (
           <div className="space-y-1">
-            <span className="text-[11px] text-[var(--td-text-muted)]">
+            <span className="text-[0.6875rem] text-[var(--td-text-muted)]">
               网页地址
             </span>
             <div className="flex gap-1.5">
@@ -298,20 +298,20 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
                 type="button"
                 disabled={fetchingMeta}
                 onClick={handleFetchUrlMeta}
-                className="px-2.5 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover text-[11px] shrink-0"
+                className="px-2.5 py-1.5 rounded-lg td-surface-hover hover:td-surface-hover text-[0.6875rem] shrink-0"
               >
                 {fetchingMeta ? "抓取中..." : "抓标题"}
               </button>
             </div>
             {metaError && (
-              <div className="text-[10px] text-rose-600">{metaError}</div>
+              <div className="text-[0.625rem] text-rose-600">{metaError}</div>
             )}
           </div>
         )}
 
         {entryType === "vault" && (
           <label className="block space-y-1">
-            <span className="text-[11px] text-[var(--td-text-muted)]">
+            <span className="text-[0.6875rem] text-[var(--td-text-muted)]">
               关联保险箱凭据
             </span>
             <select
@@ -330,10 +330,10 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
               ))}
             </select>
             {vaultError && (
-              <div className="text-[10px] text-rose-600">{vaultError}</div>
+              <div className="text-[0.625rem] text-rose-600">{vaultError}</div>
             )}
             {!vaultError && vaultEntries.length === 0 && (
-              <div className="text-[10px] text-[var(--td-text-muted)]">
+              <div className="text-[0.625rem] text-[var(--td-text-muted)]">
                 暂无可选凭据，请先在保险箱卡片解锁并新增
               </div>
             )}
@@ -341,7 +341,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
         )}
 
         <label className="block space-y-1">
-          <span className="text-[11px] text-[var(--td-text-muted)]">
+          <span className="text-[0.6875rem] text-[var(--td-text-muted)]">
             副标题 / 备注（可选）
           </span>
           <input

@@ -304,14 +304,14 @@ export function ContainerCard({
           }`}
         >
           {statusNotice && (
-            <div className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 text-[10px]">
+            <div className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 text-[0.625rem]">
               {statusNotice}
             </div>
           )}
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="px-0.5 text-[10px] text-[var(--td-text-muted)]">
+              <span className="px-0.5 text-[0.625rem] text-[var(--td-text-muted)]">
                 {card.items.length} 个条目
               </span>
               <div className="flex items-center gap-1.5">
@@ -319,7 +319,7 @@ export function ContainerCard({
                   type="button"
                   data-testid="container-add-entry"
                   onClick={() => setAddModalOpen(true)}
-                  className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px]"
+                  className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.625rem]"
                 >
                   ＋ 添加条目
                 </button>
@@ -339,9 +339,9 @@ export function ContainerCard({
             </div>
 
             {card.items.length === 0 ? (
-              <div className="h-28 flex flex-col items-center justify-center text-center px-3 text-[11px] text-[var(--td-text-muted)] border border-dashed td-border-soft rounded-xl">
+              <div className="h-28 flex flex-col items-center justify-center text-center px-3 text-[0.6875rem] text-[var(--td-text-muted)] border border-dashed td-border-soft rounded-xl">
                 <span>暂无条目</span>
-                <span className="text-[10px] mt-1">
+                <span className="text-[0.625rem] mt-1">
                   拖拽文件、目录或网址到此处，或点击「＋ 添加条目」
                 </span>
               </div>

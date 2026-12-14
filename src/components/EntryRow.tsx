@@ -12,6 +12,7 @@ import {
 } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
 import type { CardItem, OrganizerTileSize } from "../shared/types";
+import { useThemeFontScale } from "../shared/useThemeFontScale";
 import { MetroTileIcon } from "./MetroTileIcon";
 
 interface Props {
@@ -183,8 +184,10 @@ export function EntryRow({
         : "双击打开";
 
   const resolvedSize = clampOrganizerTileSize(tileSize);
-  const flowMetrics = resolveFlowTileMetrics(resolvedSize.flow);
-  const gridMetrics = resolveGridTileMetrics(resolvedSize.grid);
+  // 磁贴字号不能靠 rem 自动缩放（字号是内联 px），这里订阅全局缩放再交给度量函数封顶
+  const fontScale = useThemeFontScale();
+  const flowMetrics = resolveFlowTileMetrics(resolvedSize.flow, fontScale);
+  const gridMetrics = resolveGridTileMetrics(resolvedSize.grid, fontScale);
   const isGrid = tileView === "grid";
 
   const actions = (
@@ -199,7 +202,7 @@ export function EntryRow({
           }}
           onDoubleClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
-          className="px-1.5 py-0.5 rounded-lg td-surface-hover hover:td-backdrop text-[10px] font-mono text-[var(--td-text-primary)]"
+          className="px-1.5 py-0.5 rounded-lg td-surface-hover hover:td-backdrop text-[0.625rem] font-mono text-[var(--td-text-primary)]"
         >
           &gt;_
         </button>
@@ -215,7 +218,7 @@ export function EntryRow({
           }}
           onDoubleClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
-          className="px-1.5 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-[10px] text-rose-700"
+          className="px-1.5 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-[0.625rem] text-rose-700"
         >
           ×
         </button>

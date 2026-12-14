@@ -63,11 +63,12 @@ import type { CardInstance, DesktopRect } from "../shared/types";
 import { indexContacts, searchContacts } from "../shared/mailContacts";
 import type { IndexedContact } from "../shared/mailContacts";
 import { METRO_TONE_RGB } from "../shared/metroTileStyle";
-import { splitColorToken } from "../shared/themeEngine";
+import { clampFontScale, resolveFontFamilyStack, splitColorToken } from "../shared/themeEngine";
 import { CardShell } from "./CardShell";
 import { ModalPortal } from "./ModalPortal";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { usePrivacyLock } from "../shared/usePrivacyLock";
+import { useThemeFontSettings } from "../shared/useThemeFontScale";
 import { AccountProtocolBadge } from "./mail/AccountProtocolBadge";
 import { ContactAvatar } from "./mail/Avatar";
 import { ComposeModal } from "./mail/ComposeModal";
@@ -214,11 +215,11 @@ interface MailDetailState {
 const INPUT_CLASS =
   "w-full rounded-lg px-2 py-1 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none";
 const HEADER_BUTTON_CLASS =
-  "h-6 min-w-6 px-1.5 rounded-lg flex items-center justify-center text-[10px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)] disabled:opacity-60";
+  "h-6 min-w-6 px-1.5 rounded-lg flex items-center justify-center text-[0.625rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)] disabled:opacity-60";
 const SMALL_BUTTON_CLASS =
-  "px-2 py-1 rounded-md td-surface-hover text-[10px] font-medium text-[var(--td-text-primary)] hover:td-surface-hover disabled:opacity-60";
+  "px-2 py-1 rounded-md td-surface-hover text-[0.625rem] font-medium text-[var(--td-text-primary)] hover:td-surface-hover disabled:opacity-60";
 const PRIMARY_BUTTON_CLASS =
-  "px-2 py-1 rounded-md bg-[var(--td-accent)] text-white text-[10px] font-medium hover:brightness-110 disabled:opacity-60";
+  "px-2 py-1 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] font-medium hover:brightness-110 disabled:opacity-60";
 
 /* ========================= 纯函数工具 ========================= */
 
@@ -337,33 +338,54 @@ export function sanitizeMailHtml(html: string): string {
   return doc.body.innerHTML;
 }
 
-/** 邮件正文 iframe 的基础样式：等宽自适应图片与紧凑排版，避免宽图撑出横向滚动条 */
-const MAIL_FRAME_STYLE =
-  '<style>html,body{margin:0;padding:8px}' +
-  'body{font-family:system-ui,"Segoe UI","Microsoft YaHei",sans-serif;font-size:13px;line-height:1.6;color:#1f2937;word-break:break-word}' +
-  "img,video{max-width:100%!important;height:auto!important}" +
-  "table{max-width:100%!important}" +
-  "a{color:#2563eb}</style>";
+/**
+ * 邮件正文 iframe 的基础样式：等宽自适应图片与紧凑排版，避免宽图撑出横向滚动条
+ *
+ * iframe 是独立文档，拿不到宿主的 rem 基准与 `:root` 变量，
+ * 因此字体族与阅读字号必须按当前全局设置算好后直接写进样式串。
+ */
+function buildMailFrameStyle(options?: {
+  fontFamily?: string;
+  fontScale?: number;
+}): string {
+  const family = resolveFontFamilyStack(options?.fontFamily);
+  // 13px 是原有阅读字号；缩放倍率直接乘算，1.0 时像素与旧版完全一致
+  const baseSize = Number((13 * clampFontScale(options?.fontScale)).toFixed(2));
+  return (
+    "<style>html,body{margin:0;padding:8px}" +
+    `body{font-family:${family};font-size:${baseSize}px;line-height:1.6;color:#1f2937;word-break:break-word}` +
+    "img,video{max-width:100%!important;height:auto!important}" +
+    "table{max-width:100%!important}" +
+    "a{color:#2563eb}</style>"
+  );
+}
 
 /**
- * 把清洗后的正文包装为完整 HTML 文档：注入基础样式（图片自适应），
+ * 把清洗后的正文包装为完整 HTML 文档：注入基础样式（图片自适应 + 当前字体设置），
  * 保证在沙箱 iframe 中不出现横向滚动条并保持可读字号。
  */
-export function buildMailFrameDocument(html: string): string {
+export function buildMailFrameDocument(
+  html: string,
+  options?: { fontFamily?: string; fontScale?: number },
+): string {
   const source = typeof html === "string" ? html : "";
   if (!source.trim()) {
     return "";
   }
+  const frameStyle = buildMailFrameStyle(options);
   if (/<head[^>]*>/i.test(source)) {
-    return source.replace(/<head[^>]*>/i, (match) => `${match}<meta charset="utf-8">${MAIL_FRAME_STYLE}`);
+    return source.replace(
+      /<head[^>]*>/i,
+      (match) => `${match}<meta charset="utf-8">${frameStyle}`,
+    );
   }
   if (/<html[^>]*>/i.test(source)) {
     return source.replace(
       /<html[^>]*>/i,
-      (match) => `${match}<head><meta charset="utf-8">${MAIL_FRAME_STYLE}</head>`,
+      (match) => `${match}<head><meta charset="utf-8">${frameStyle}</head>`,
     );
   }
-  return `<!doctype html><html><head><meta charset="utf-8">${MAIL_FRAME_STYLE}</head><body>${source}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${frameStyle}</head><body>${source}</body></html>`;
 }
 
 /** 将后端返回值规范化为可安全渲染的总览快照 */
@@ -543,7 +565,7 @@ function applySeenToOverview(
 function tabProps(active: boolean) {
   return {
     "data-active": active ? "true" : "false",
-    className: "shrink-0 px-2 py-1 rounded-lg text-[10px] font-medium td-surface-tab",
+    className: "shrink-0 px-2 py-1 rounded-lg text-[0.625rem] font-medium td-surface-tab",
   } as const;
 }
 
@@ -574,6 +596,8 @@ export function MailCard({
   onDeleteCard,
 }: Props) {
   const privacy = usePrivacyLock("mail");
+  // 阅读预览 iframe 是独立文档：字体族与基础阅读字号按当前全局设置算好再注入
+  const fontSettings = useThemeFontSettings();
   const privacyLockedRef = useRef(privacy.locked);
   privacyLockedRef.current = privacy.locked;
   /* ---------- 总览与导航状态 ---------- */
@@ -1710,18 +1734,18 @@ export function MailCard({
           <div className={`min-w-0 flex-1 ${isSentView ? "pr-6 group-hover:pr-8" : "pr-10 group-hover:pr-12"}`}>
             <div className="flex items-baseline justify-between gap-2">
               <span
-                className={`truncate text-[12.5px] ${
+                className={`truncate text-[0.78125rem] ${
                   showUnreadMark ? "font-semibold" : "font-medium"
                 } text-[var(--td-text-primary)]`}
               >
                 {displayPerson}
               </span>
-              <span className="shrink-0 text-[10px] text-[var(--td-text-muted)]">
+              <span className="shrink-0 text-[0.625rem] text-[var(--td-text-muted)]">
                 {message.dateDisplay}
               </span>
             </div>
             <div
-              className={`mt-0.5 truncate text-[12px] ${
+              className={`mt-0.5 truncate text-[0.75rem] ${
                 showUnreadMark
                   ? "font-semibold text-[var(--td-text-primary)]"
                   : "text-[var(--td-text-muted)]"
@@ -1730,14 +1754,14 @@ export function MailCard({
               {message.subject || "(无主题)"}
             </div>
             {message.snippet && (
-              <div className="mt-0.5 truncate text-[11px] text-[var(--td-text-muted)]">
+              <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--td-text-muted)]">
                 {message.snippet}
               </div>
             )}
             {showAccountBadge && account && (
               <span
                 data-testid={`mail-account-badge-${account.id}`}
-                className="mt-1 inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium text-white"
+                className="mt-1 inline-flex items-center rounded-md px-1.5 py-0.5 text-[0.625rem] font-medium text-white"
                 style={{ backgroundColor: account.colorHex }}
               >
                 {account.label}
@@ -1845,7 +1869,7 @@ export function MailCard({
               {showUnreadCount && account.unreadCount > 0 && (
                 <span
                   data-testid={`mail-account-unread-${account.id}`}
-                  className="text-[10px] font-semibold"
+                  className="text-[0.625rem] font-semibold"
                   style={{ color: accountActive ? "#ffffff" : "var(--td-accent)" }}
                 >
                   {account.unreadCount}
@@ -1882,17 +1906,17 @@ export function MailCard({
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ backgroundColor: account.colorHex }}
                 />
-                <span className="truncate text-[11px] font-semibold text-[var(--td-text-muted)]">
+                <span className="truncate text-[0.6875rem] font-semibold text-[var(--td-text-muted)]">
                   {account.label}
                 </span>
-                <span className="truncate text-[10px] text-[var(--td-text-muted)]">
+                <span className="truncate text-[0.625rem] text-[var(--td-text-muted)]">
                   {PROVIDER_PRESETS[account.provider]?.label ?? account.provider}
                 </span>
                 <AccountProtocolBadge account={account} showLabel />
                 {activeNav !== "sent" && account.unreadCount > 0 && (
                   <span
                     data-testid={`mail-group-unread-${account.id}`}
-                    className="shrink-0 text-[10px] font-semibold"
+                    className="shrink-0 text-[0.625rem] font-semibold"
                     style={{ color: "var(--td-accent)" }}
                   >
                     {account.unreadCount}
@@ -1916,7 +1940,7 @@ export function MailCard({
             {!collapsed && (
               <div className="mt-1 space-y-1.5">
                 {accountMessages.length === 0 ? (
-                  <div className="py-2 text-center text-[10px] text-[var(--td-text-muted)]">
+                  <div className="py-2 text-center text-[0.625rem] text-[var(--td-text-muted)]">
                     该账号暂无缓存邮件
                   </div>
                 ) : (
@@ -1943,7 +1967,7 @@ export function MailCard({
     const accountMessages = messagesByAccount[activeAccountId] ?? [];
     if (accountMessages.length === 0) {
       return (
-        <div className="py-4 text-center text-[11px] text-[var(--td-text-muted)]">
+        <div className="py-4 text-center text-[0.6875rem] text-[var(--td-text-muted)]">
           该账号暂无缓存邮件
         </div>
       );
@@ -2018,7 +2042,7 @@ export function MailCard({
             data-testid="mail-compose-open"
             title="写邮件"
             onClick={() => openComposeWindow({ mode: "new" })}
-            className="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-white shadow-sm shrink-0 hover:brightness-110 transition"
+            className="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[0.6875rem] font-medium text-white shadow-sm shrink-0 hover:brightness-110 transition"
             style={{ backgroundColor: "var(--td-accent)" }}
           >
             <PenLine size={11} />
@@ -2032,7 +2056,7 @@ export function MailCard({
             aria-label={activeNav === "sent" ? "同步已发送" : "收件"}
             disabled={syncBusy}
             onClick={() => void handleSync(null)}
-            className="td-surface-tab inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium shrink-0 disabled:opacity-60"
+            className="td-surface-tab inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[0.6875rem] font-medium shrink-0 disabled:opacity-60"
           >
             <RefreshCw size={11} className={syncBusy ? "animate-spin" : ""} />
             <span>{activeNav === "sent" ? "同步" : "收件"}</span>
@@ -2049,13 +2073,13 @@ export function MailCard({
                 data-testid={`mail-nav-${item.id}`}
                 data-active={active ? "true" : "false"}
                 onClick={() => handleSelectNav(item.id)}
-                className="td-surface-tab inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] shrink-0"
+                className="td-surface-tab inline-flex h-6 items-center gap-1 rounded-md px-2 text-[0.6875rem] shrink-0"
               >
                 {item.icon}
                 <span>{item.label}</span>
                 {item.count !== undefined && (
                   <span
-                    className="td-tab-count rounded-full px-1 text-[10px] font-semibold leading-tight"
+                    className="td-tab-count rounded-full px-1 text-[0.625rem] font-semibold leading-tight"
                     style={
                       active
                         ? undefined
@@ -2084,7 +2108,7 @@ export function MailCard({
           data-testid="mail-drafts-empty"
           className="rounded-xl px-3 py-6 border border-dashed td-border-soft td-surface-item text-center space-y-2"
         >
-          <div className="text-[11px] text-[var(--td-text-muted)]">暂无本地草稿</div>
+          <div className="text-[0.6875rem] text-[var(--td-text-muted)]">暂无本地草稿</div>
           <button
             type="button"
             onClick={() => openComposeWindow({ mode: "new" })}
@@ -2127,15 +2151,15 @@ export function MailCard({
                       style={{ backgroundColor: account.colorHex }}
                     />
                   )}
-                  <span className="truncate text-[12px] font-semibold text-[var(--td-text-primary)]">
+                  <span className="truncate text-[0.75rem] font-semibold text-[var(--td-text-primary)]">
                     {item.subject || "(无主题)"}
                   </span>
                 </div>
-                <div className="truncate text-[11px] text-[var(--td-text-muted)]">
+                <div className="truncate text-[0.6875rem] text-[var(--td-text-muted)]">
                   收件人：{recipientSummary}
                 </div>
                 {item.bodyText && (
-                  <div className="truncate text-[10px] text-[var(--td-text-muted)]">
+                  <div className="truncate text-[0.625rem] text-[var(--td-text-muted)]">
                     {item.bodyText}
                   </div>
                 )}
@@ -2188,7 +2212,7 @@ export function MailCard({
               aria-label="切换通讯录账号"
               value={targetAccountId}
               onChange={(event) => setSelectedAccountId(event.target.value)}
-              className="rounded-lg px-2 py-1 text-[11px] border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none max-w-[110px]"
+              className="rounded-lg px-2 py-1 text-[0.6875rem] border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none max-w-[110px]"
             >
               {overview.accounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
@@ -2212,7 +2236,7 @@ export function MailCard({
         </div>
 
         {filteredCardContacts.length === 0 ? (
-          <div className="rounded-xl px-3 py-5 border border-dashed td-border-soft td-surface-item text-center text-[11px] text-[var(--td-text-muted)]">
+          <div className="rounded-xl px-3 py-5 border border-dashed td-border-soft td-surface-item text-center text-[0.6875rem] text-[var(--td-text-muted)]">
             {contacts.length === 0
               ? "暂无缓存联系人，可点击右侧「同步配置」拉取企业通讯录"
               : "未找到匹配的联系人"}
@@ -2257,16 +2281,16 @@ export function MailCard({
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-[12px] font-medium text-[var(--td-text-primary)]">
+                    <span className="truncate text-[0.75rem] font-medium text-[var(--td-text-primary)]">
                       {contact.displayName || contact.email}
                     </span>
                     {contact.department && (
-                      <span className="shrink-0 text-[10px] text-[var(--td-text-muted)] truncate max-w-[100px]">
+                      <span className="shrink-0 text-[0.625rem] text-[var(--td-text-muted)] truncate max-w-[100px]">
                         {contact.department}
                       </span>
                     )}
                   </div>
-                  <div className="truncate text-[10px] text-[var(--td-text-muted)]">
+                  <div className="truncate text-[0.625rem] text-[var(--td-text-muted)]">
                     {contact.email}
                   </div>
                 </div>
@@ -2321,7 +2345,7 @@ export function MailCard({
               <span>重试收件</span>
             </button>
           </div>
-          <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
+          <p className="text-[0.625rem] leading-relaxed text-[var(--td-text-muted)]">
             {overview.lockedReason || "请先在保险箱解锁后再同步邮件"}
           </p>
         </div>
@@ -2343,7 +2367,7 @@ export function MailCard({
           <div className="text-xs font-semibold text-[var(--td-text-primary)]">
             尚未绑定邮箱
           </div>
-          <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
+          <p className="text-[0.625rem] leading-relaxed text-[var(--td-text-muted)]">
             点击绑定 QQ / 163 / 企业邮箱或 Gmail，统一聚合未读邮件
           </p>
         </button>
@@ -2365,7 +2389,7 @@ export function MailCard({
                 type="button"
                 data-testid="mail-empty-sync"
                 onClick={() => void handleSync(null)}
-                className="td-surface-row w-full rounded-xl px-3 py-5 text-[11px] text-[var(--td-text-muted)]"
+                className="td-surface-row w-full rounded-xl px-3 py-5 text-[0.6875rem] text-[var(--td-text-muted)]"
               >
                 {activeNav === "sent"
                   ? "暂无已发送邮件，点击同步服务端已发送"
@@ -2401,7 +2425,7 @@ export function MailCard({
               <span
                 data-testid="mail-unread-badge"
                 title={`${overview.totalUnread} 封未读邮件`}
-                className="h-[18px] min-w-[18px] px-1.5 inline-flex items-center justify-center rounded-full text-[10px] font-semibold shrink-0"
+                className="h-[18px] min-w-[18px] px-1.5 inline-flex items-center justify-center rounded-full text-[0.625rem] font-semibold shrink-0"
                 style={{
                   backgroundColor: "color-mix(in srgb, var(--td-accent) 12%, transparent)",
                   color: "var(--td-accent)",
@@ -2430,13 +2454,13 @@ export function MailCard({
       >
         <div className="space-y-2">
           {errorTip && !privacy.locked && (
-            <div className="px-2 py-1 rounded-lg td-error-surface text-[10px] break-words">
+            <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
               {errorTip}
             </div>
           )}
           {sendTip && !privacy.locked && (
             <div
-              className="px-2 py-1 rounded-lg td-success-surface text-[10px] break-words"
+              className="px-2 py-1 rounded-lg td-success-surface text-[0.625rem] break-words"
               data-testid="mail-send-tip"
             >
               {sendTip}
@@ -2461,7 +2485,7 @@ export function MailCard({
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-semibold">邮箱卡片设置</h3>
-                <p className="text-[10px] text-[var(--td-text-muted)]">
+                <p className="text-[0.625rem] text-[var(--td-text-muted)]">
                   账户凭据仅单向上行写入本地加密保险箱，界面与日志永不回显
                 </p>
               </div>
@@ -2521,7 +2545,7 @@ export function MailCard({
               />
             ) : settingsTab === "card" ? (
               <div className="space-y-3">
-                <label className="block text-[11px] space-y-1">
+                <label className="block text-[0.6875rem] space-y-1">
                   <span className="text-[var(--td-text-muted)]">每账号拉取条数</span>
                   <select
                     data-testid="mail-fetch-limit"
@@ -2540,7 +2564,7 @@ export function MailCard({
                 </label>
 
                 <div className="space-y-1">
-                  <div className="text-[11px] text-[var(--td-text-muted)]">
+                  <div className="text-[0.6875rem] text-[var(--td-text-muted)]">
                     「全部账号」展示模式
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -2565,7 +2589,7 @@ export function MailCard({
                   </div>
                 </div>
 
-                <label className="block text-[11px] space-y-1">
+                <label className="block text-[0.6875rem] space-y-1">
                   <span className="text-[var(--td-text-muted)]">自动同步频率</span>
                   <select
                     data-testid="mail-auto-sync"
@@ -2582,7 +2606,7 @@ export function MailCard({
                   </select>
                 </label>
 
-                <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
+                <p className="text-[0.625rem] leading-relaxed text-[var(--td-text-muted)]">
                   配置修改后立即持久化到卡片实例；自动同步仅在卡片挂载期间生效，卸载后定时器会被清理。
                 </p>
               </div>
@@ -2591,12 +2615,12 @@ export function MailCard({
                 {(formError || formTip) && (
                   <div className="space-y-1">
                     {formError && (
-                      <div className="px-2 py-1 rounded-lg td-error-surface text-[10px] break-words">
+                      <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
                         {formError}
                       </div>
                     )}
                     {formTip && (
-                      <div className="px-2 py-1 rounded-lg td-success-surface text-[10px] break-words">
+                      <div className="px-2 py-1 rounded-lg td-success-surface text-[0.625rem] break-words">
                         {formTip}
                       </div>
                     )}
@@ -2604,11 +2628,11 @@ export function MailCard({
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-[var(--td-text-muted)]">
+                  <div className="text-[0.6875rem] font-semibold text-[var(--td-text-muted)]">
                     已绑定账号（{overview.accounts.length}）
                   </div>
                   {overview.accounts.length === 0 ? (
-                    <div className="rounded-xl px-2.5 py-3 text-center text-[10px] text-[var(--td-text-muted)] td-surface-item">
+                    <div className="rounded-xl px-2.5 py-3 text-center text-[0.625rem] text-[var(--td-text-muted)] td-surface-item">
                       还没有绑定任何邮箱账号
                     </div>
                   ) : (
@@ -2627,17 +2651,17 @@ export function MailCard({
                           <span className="text-xs font-medium truncate">
                             {account.label}
                           </span>
-                          <span className="text-[10px] truncate text-[var(--td-text-muted)]">
+                          <span className="text-[0.625rem] truncate text-[var(--td-text-muted)]">
                             {account.email}
                           </span>
                           <AccountProtocolBadge account={account} showLabel />
                           {!account.enabled && (
-                            <span className="text-[10px] px-1 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
+                            <span className="text-[0.625rem] px-1 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                               已停用
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] truncate text-[var(--td-text-muted)]">
+                        <div className="text-[0.625rem] truncate text-[var(--td-text-muted)]">
                           {PROVIDER_PRESETS[account.provider]?.label ?? account.provider} ·{" "}
                           {account.protocol === "exchange" ? "Exchange EWS" : "IMAP"} ·{" "}
                           {account.imapHost}:{account.imapPort} ·{" "}
@@ -2648,7 +2672,7 @@ export function MailCard({
                             : account.tlsMode}
                         </div>
                         {account.lastError && (
-                          <div className="text-[10px] break-words text-[var(--td-danger)]">
+                          <div className="text-[0.625rem] break-words text-[var(--td-danger)]">
                             {account.lastError}
                           </div>
                         )}
@@ -2667,7 +2691,7 @@ export function MailCard({
                                 type="button"
                                 data-testid={`mail-account-delete-confirm-${account.id}`}
                                 onClick={() => void handleDeleteAccount(account.id)}
-                                className="px-2 py-1 rounded-md td-danger-badge text-[10px] font-medium"
+                                className="px-2 py-1 rounded-md td-danger-badge text-[0.625rem] font-medium"
                               >
                                 确认删除
                               </button>
@@ -2684,7 +2708,7 @@ export function MailCard({
                               type="button"
                               data-testid={`mail-account-delete-${account.id}`}
                               onClick={() => setPendingDeleteId(account.id)}
-                              className="px-2 py-1 rounded-md td-error-surface text-[10px] font-medium hover:brightness-110"
+                              className="px-2 py-1 rounded-md td-error-surface text-[0.625rem] font-medium hover:brightness-110"
                             >
                               删除
                             </button>
@@ -2700,11 +2724,11 @@ export function MailCard({
                   onSubmit={handleSubmitAccount}
                   className="space-y-1.5 rounded-xl p-2.5 border td-border-soft td-surface-item"
                 >
-                  <div className="text-[11px] font-semibold">
+                  <div className="text-[0.6875rem] font-semibold">
                     {draft.editingId ? "编辑邮箱账号" : "新增邮箱账号"}
                   </div>
 
-                  <label className="block text-[10px] space-y-0.5">
+                  <label className="block text-[0.625rem] space-y-0.5">
                     <span className="text-[var(--td-text-muted)]">服务商</span>
                     <select
                       data-testid="mail-provider-select"
@@ -2722,7 +2746,7 @@ export function MailCard({
                     </select>
                   </label>
 
-                  <label className="block text-[10px] space-y-0.5">
+                  <label className="block text-[0.625rem] space-y-0.5">
                     <span className="text-[var(--td-text-muted)]">别名</span>
                     <input
                       type="text"
@@ -2739,7 +2763,7 @@ export function MailCard({
                     />
                   </label>
 
-                  <label className="block text-[10px] space-y-0.5">
+                  <label className="block text-[0.625rem] space-y-0.5">
                     <span className="text-[var(--td-text-muted)]">邮箱地址</span>
                     <input
                       type="email"
@@ -2757,7 +2781,7 @@ export function MailCard({
                     />
                   </label>
 
-                  <label className="block text-[10px] space-y-0.5">
+                  <label className="block text-[0.625rem] space-y-0.5">
                     <span className="text-[var(--td-text-muted)]">
                       密码 / IMAP 授权码
                     </span>
@@ -2776,7 +2800,7 @@ export function MailCard({
                       className={INPUT_CLASS}
                     />
                     {/* 授权码获取方式与常见失败原因，避免用户误填登录密码 */}
-                    <span className="block text-[9px] leading-relaxed text-[var(--td-text-muted)]">
+                    <span className="block text-[0.5625rem] leading-relaxed text-[var(--td-text-muted)]">
                       {draft.provider === "gmail"
                         ? "Gmail 请填「应用专用密码」（开启两步验证后生成），或改用 OAuth2 授权。"
                         : "企业邮箱填登录密码；QQ / 163 必须填网页端「安全设置」生成的 16 位授权码（不是登录密码），并先开启 IMAP 服务。"}
@@ -2784,7 +2808,7 @@ export function MailCard({
                   </label>
 
                   {draft.provider === "gmail" && (
-                    <label className="block text-[10px] space-y-0.5">
+                    <label className="block text-[0.625rem] space-y-0.5">
                       <span className="text-[var(--td-text-muted)]">登录方式</span>
                       <select
                         data-testid="mail-auth-type"
@@ -2803,7 +2827,7 @@ export function MailCard({
                     </label>
                   )}
                   {draft.provider !== "gmail" && draft.provider !== "enterprise" && (
-                    <label className="block text-[10px] space-y-0.5">
+                    <label className="block text-[0.625rem] space-y-0.5">
                       <span className="text-[var(--td-text-muted)]">登录方式</span>
                       <select
                         data-testid="mail-auth-type"
@@ -2825,7 +2849,7 @@ export function MailCard({
 
                   {draft.provider === "gmail" && draft.authType === "oauth2" && (
                     <>
-                      <label className="block text-[10px] space-y-0.5">
+                      <label className="block text-[0.625rem] space-y-0.5">
                         <span className="text-[var(--td-text-muted)]">
                           OAuth Client ID
                         </span>
@@ -2843,7 +2867,7 @@ export function MailCard({
                           className={INPUT_CLASS}
                         />
                       </label>
-                      <label className="block text-[10px] space-y-0.5">
+                      <label className="block text-[0.625rem] space-y-0.5">
                         <span className="text-[var(--td-text-muted)]">
                           OAuth Client Secret（可选）
                         </span>
@@ -2867,7 +2891,7 @@ export function MailCard({
                   {draft.provider === "enterprise" ? (
                     <div className="space-y-1.5">
                       <div className="space-y-1">
-                        <span className="block text-[10px] text-[var(--td-text-muted)]">
+                        <span className="block text-[0.625rem] text-[var(--td-text-muted)]">
                           企业邮箱接入协议
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -2890,7 +2914,7 @@ export function MailCard({
                         </div>
                       </div>
 
-                      <label className="block text-[10px] space-y-0.5">
+                      <label className="block text-[0.625rem] space-y-0.5">
                         <span className="text-[var(--td-text-muted)]">
                           {draft.protocol === "exchange"
                             ? "账号 / 登录名（参考 Foxmail：域\\账号 或 UPN）"
@@ -2915,7 +2939,7 @@ export function MailCard({
                         />
                       </label>
 
-                      <label className="block text-[10px] space-y-0.5">
+                      <label className="block text-[0.625rem] space-y-0.5">
                         <span className="text-[var(--td-text-muted)]">
                           {draft.protocol === "exchange" ? "Exchange 服务器" : "IMAP 主机"}
                         </span>
@@ -2940,7 +2964,7 @@ export function MailCard({
 
                       {draft.protocol === "exchange" ? (
                         <div className="grid grid-cols-2 gap-1.5">
-                          <label className="block text-[10px] space-y-0.5">
+                          <label className="block text-[0.625rem] space-y-0.5">
                             <span className="text-[var(--td-text-muted)]">HTTPS 端口</span>
                             <input
                               type="number"
@@ -2955,7 +2979,7 @@ export function MailCard({
                               className={INPUT_CLASS}
                             />
                           </label>
-                          <label className="block text-[10px] space-y-0.5">
+                          <label className="block text-[0.625rem] space-y-0.5">
                             <span className="text-[var(--td-text-muted)]">登录网络安全性</span>
                             <select
                               data-testid="mail-auth-type"
@@ -2975,7 +2999,7 @@ export function MailCard({
                         </div>
                       ) : (
                         <div className="grid grid-cols-2 gap-1.5">
-                          <label className="block text-[10px] space-y-0.5">
+                          <label className="block text-[0.625rem] space-y-0.5">
                             <span className="text-[var(--td-text-muted)]">端口</span>
                             <input
                               type="number"
@@ -2990,7 +3014,7 @@ export function MailCard({
                               className={INPUT_CLASS}
                             />
                           </label>
-                          <label className="block text-[10px] space-y-0.5">
+                          <label className="block text-[0.625rem] space-y-0.5">
                             <span className="text-[var(--td-text-muted)]">加密方式</span>
                             <select
                               data-testid="mail-tls-mode"
@@ -3011,7 +3035,7 @@ export function MailCard({
                       )}
                       {draft.provider === "enterprise" && draft.protocol === "exchange" && (
                         <>
-                          <label className="flex items-center gap-1.5 text-[10px] text-[var(--td-text-muted)]">
+                          <label className="flex items-center gap-1.5 text-[0.625rem] text-[var(--td-text-muted)]">
                             <input
                               type="checkbox"
                               data-testid="mail-ews-ignore-hostname"
@@ -3025,12 +3049,12 @@ export function MailCard({
                             />
                             允许证书域名与服务器地址不一致（内网别名 / IP 常用，仍校验 CA 与有效期）
                           </label>
-                          <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
+                          <p className="text-[0.625rem] leading-relaxed text-[var(--td-text-muted)]">
                             已启用 HTTPS 加密（EWS）：收信、发信与企业通讯录查询共用此配置，无需再配 SMTP 或 LDAP。
                           </p>
                         </>
                       )}
-                      <label className="block text-[10px] space-y-0.5">
+                      <label className="block text-[0.625rem] space-y-0.5">
                         <span className="text-[var(--td-text-muted)]">Webmail 地址</span>
                         <input
                           type="text"
@@ -3048,7 +3072,7 @@ export function MailCard({
                       </label>
                     </div>
                   ) : (
-                    <p className="text-[10px] text-[var(--td-text-muted)]">
+                    <p className="text-[0.625rem] text-[var(--td-text-muted)]">
                       预设 {PROVIDER_PRESETS[draft.provider].host}:
                       {PROVIDER_PRESETS[draft.provider].port} ·{" "}
                       {PROVIDER_PRESETS[draft.provider].tlsMode} · Webmail{" "}
@@ -3056,7 +3080,7 @@ export function MailCard({
                     </p>
                   )}
 
-                  <label className="flex items-center gap-1.5 text-[10px] text-[var(--td-text-muted)]">
+                  <label className="flex items-center gap-1.5 text-[0.625rem] text-[var(--td-text-muted)]">
                     <input
                       type="checkbox"
                       data-testid="mail-enabled"
@@ -3163,7 +3187,7 @@ export function MailCard({
                     detailFullscreen ? "退出全屏（Esc）" : "全屏查看大图正文"
                   }
                   onClick={() => setDetailFullscreen((previous) => !previous)}
-                  className="h-6 px-1.5 rounded-lg hover:td-surface-hover text-[11px] font-medium"
+                  className="h-6 px-1.5 rounded-lg hover:td-surface-hover text-[0.6875rem] font-medium"
                 >
                   {detailFullscreen ? "⤡ 退出全屏" : "⤢ 全屏"}
                 </button>
@@ -3179,7 +3203,7 @@ export function MailCard({
               </div>
             </div>
 
-            <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-[11px]">
+            <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-[0.6875rem]">
               <span className="text-[var(--td-text-muted)]">发件人</span>
               <span className="break-words">{detailSender}</span>
               <span className="text-[var(--td-text-muted)]">收件人</span>
@@ -3278,7 +3302,7 @@ export function MailCard({
                 data-testid="mail-detail-attachments"
                 className="flex flex-wrap items-center gap-1.5 rounded-xl border td-border-soft td-surface-item px-2.5 py-1.5"
               >
-                <span className="inline-flex items-center gap-1 text-[10px] text-[var(--td-text-muted)]">
+                <span className="inline-flex items-center gap-1 text-[0.625rem] text-[var(--td-text-muted)]">
                   <Paperclip size={11} />
                   附件（{detailData!.attachments!.length}）
                 </span>
@@ -3289,7 +3313,7 @@ export function MailCard({
                     title={`点击下载 ${att.name}`}
                     disabled={downloadingAttachmentId === att.id}
                     onClick={() => void handleDownloadDetailAttachment(att)}
-                    className="inline-flex items-center gap-1 rounded-lg border td-border-soft px-2 py-0.5 text-[10px] hover:td-surface-hover disabled:opacity-60"
+                    className="inline-flex items-center gap-1 rounded-lg border td-border-soft px-2 py-0.5 text-[0.625rem] hover:td-surface-hover disabled:opacity-60"
                   >
                     {downloadingAttachmentId === att.id ? (
                       <Loader2 size={10} className="animate-spin" />
@@ -3306,11 +3330,11 @@ export function MailCard({
             )}
 
             {detailState.loading ? (
-              <div className="py-6 text-center text-[11px] text-[var(--td-text-muted)]">
+              <div className="py-6 text-center text-[0.6875rem] text-[var(--td-text-muted)]">
                 正文加载中…
               </div>
             ) : detailState.error ? (
-              <div className="px-2 py-1 rounded-lg td-error-surface text-[10px] break-words">
+              <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
                 {detailState.error}
               </div>
             ) : (
@@ -3327,17 +3351,17 @@ export function MailCard({
                     data-testid="mail-detail-html-frame"
                     title="邮件正文"
                     sandbox=""
-                    srcDoc={buildMailFrameDocument(cleanedDetailHtml)}
+                    srcDoc={buildMailFrameDocument(cleanedDetailHtml, fontSettings)}
                     className={`w-full rounded-lg border td-border-soft bg-white ${
                       detailFullscreen ? "flex-1 min-h-[240px]" : "h-80"
                     }`}
                   />
                 ) : detailData?.bodyText ? (
-                  <div className="rounded-xl px-2.5 py-2 td-surface-item border td-border-soft whitespace-pre-wrap break-words text-[11px] leading-relaxed">
+                  <div className="rounded-xl px-2.5 py-2 td-surface-item border td-border-soft whitespace-pre-wrap break-words text-[0.6875rem] leading-relaxed">
                     {detailData.bodyText}
                   </div>
                 ) : (
-                  <div className="py-6 text-center text-[11px] text-[var(--td-text-muted)]">
+                  <div className="py-6 text-center text-[0.6875rem] text-[var(--td-text-muted)]">
                     该邮件没有可展示的正文内容
                   </div>
                 )}

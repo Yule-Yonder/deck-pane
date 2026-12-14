@@ -85,7 +85,7 @@ export function TileViewToggle({ value, onChange }: TileViewToggleProps) {
       data-testid="tile-view-toggle"
       title={value === "flow" ? "切换为方格墙" : "切换为磁贴流"}
       onClick={() => onChange(value === "flow" ? "grid" : "flow")}
-      className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px]"
+      className="td-surface-tab inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[0.625rem]"
     >
       {value === "flow" ? (
         <>

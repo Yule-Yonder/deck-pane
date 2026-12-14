@@ -174,7 +174,7 @@ export function CardContent({
           <div className="text-xs font-semibold text-[var(--td-text-primary)]">
             插件已禁用
           </div>
-          <p className="text-[11px] text-[var(--td-text-muted)] leading-relaxed">
+          <p className="text-[0.6875rem] text-[var(--td-text-muted)] leading-relaxed">
             该卡片所属插件（{plugin.manifest.name}
             ）已在设置中禁用，重新启用后即可恢复运行。
           </p>

@@ -323,7 +323,7 @@ export function FloatingOrb({
             borderColor: "var(--td-card-border)",
             color: "var(--td-text-primary)",
           }}
-          className="pointer-events-none absolute z-[75] px-3 py-1.5 rounded-xl border shadow-lg text-[11px] font-medium whitespace-nowrap"
+          className="pointer-events-none absolute z-[75] px-3 py-1.5 rounded-xl border shadow-lg text-[0.6875rem] font-medium whitespace-nowrap"
         >
           {tooltipText}
         </div>

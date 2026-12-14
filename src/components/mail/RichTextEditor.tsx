@@ -334,13 +334,13 @@ export function RichTextEditor({
                 setLinkOpen(false);
               }
             }}
-            className="min-w-0 flex-1 rounded-md border td-border-soft bg-transparent px-1.5 py-0.5 text-[11px] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+            className="min-w-0 flex-1 rounded-md border td-border-soft bg-transparent px-1.5 py-0.5 text-[0.6875rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
             aria-label="链接地址"
           />
           <button
             type="button"
             onClick={commitLink}
-            className="rounded-md px-2 py-0.5 text-[11px] font-medium text-white"
+            className="rounded-md px-2 py-0.5 text-[0.6875rem] font-medium text-white"
             style={{ backgroundColor: "var(--td-accent)" }}
           >
             应用
@@ -351,7 +351,7 @@ export function RichTextEditor({
               editor?.chain().focus().extendMarkRange("link").unsetLink().run();
               setLinkOpen(false);
             }}
-            className="rounded-md px-1.5 py-0.5 text-[11px] text-[var(--td-text-muted)] hover:td-surface-hover"
+            className="rounded-md px-1.5 py-0.5 text-[0.6875rem] text-[var(--td-text-muted)] hover:td-surface-hover"
           >
             移除
           </button>
@@ -359,7 +359,7 @@ export function RichTextEditor({
       )}
 
       <div
-        className={`mail-editor flex-1 cursor-text px-3 py-2.5 text-[13px] leading-[1.7] text-[var(--td-text-primary)] ${
+        className={`mail-editor flex-1 cursor-text px-3 py-2.5 text-[0.8125rem] leading-[1.7] text-[var(--td-text-primary)] ${
           fullscreen ? "mail-editor-fullscreen" : ""
         }`}
         onClick={() => {

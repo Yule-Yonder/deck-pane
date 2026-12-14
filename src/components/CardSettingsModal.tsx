@@ -156,7 +156,7 @@ export function CardSettingsModal({
             </div>
 
             <div className="rounded-xl border td-border-soft td-surface-item p-2.5 space-y-1.5">
-              <div className="text-[10px] text-[var(--td-text-muted)]">
+              <div className="text-[0.625rem] text-[var(--td-text-muted)]">
                 尺寸预览
               </div>
               <div className="flex items-end justify-center gap-4 py-1">
@@ -169,7 +169,7 @@ export function CardSettingsModal({
                   className="flex items-center gap-1.5 rounded-[10px] border border-slate-300 bg-white px-2 text-slate-800 shadow-sm"
                 >
                   <span className="h-[18px] w-[18px] shrink-0 rounded-md border border-blue-500/20 bg-blue-500/10" />
-                  <span className="truncate text-[9px] font-semibold">
+                  <span className="truncate text-[0.5625rem] font-semibold">
                     示例磁贴
                   </span>
                 </div>
@@ -182,7 +182,7 @@ export function CardSettingsModal({
                   className="flex flex-col justify-between rounded-[10px] border border-slate-300 bg-white p-1.5 text-slate-800 shadow-sm"
                 >
                   <span className="h-[18px] w-[18px] rounded-md border border-blue-500/20 bg-blue-500/10" />
-                  <span className="truncate text-[8.5px] font-semibold">
+                  <span className="truncate text-[0.53125rem] font-semibold">
                     示例方格
                   </span>
                 </div>

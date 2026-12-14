@@ -389,7 +389,7 @@ export function CardShell({
           {card.pinnedInDrawer && (
             <span
               title="已固定到边缘抽屉"
-              className="text-[10px] text-[var(--td-accent)] shrink-0"
+              className="text-[0.625rem] text-[var(--td-accent)] shrink-0"
             >
               📌
             </span>
@@ -443,7 +443,7 @@ export function CardShell({
                   e.stopPropagation();
                   onMoveInDrawer(-1);
                 }}
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-[0.6875rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
               >
                 {drawerAxis === "horizontal" ? "←" : "↑"}
               </button>
@@ -454,7 +454,7 @@ export function CardShell({
                   e.stopPropagation();
                   onMoveInDrawer(1);
                 }}
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-[0.6875rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
               >
                 {drawerAxis === "horizontal" ? "→" : "↓"}
               </button>
@@ -538,7 +538,7 @@ export function CardShell({
 
                 {onMoveCardToPage && (
                   <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">
-                    <div className="text-[10px] text-[var(--td-text-muted)]">
+                    <div className="text-[0.625rem] text-[var(--td-text-muted)]">
                       移动到页面
                     </div>
                     <div className="flex flex-wrap items-center gap-1">
@@ -554,7 +554,7 @@ export function CardShell({
                               setMenuOpen(false);
                               onMoveCardToPage(pIdx);
                             }}
-                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                            className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition-colors ${
                               isCurrent
                                 ? "bg-[var(--td-accent)] text-white cursor-default"
                                 : "td-surface-hover text-[var(--td-text-primary)] hover:brightness-95"
@@ -573,7 +573,7 @@ export function CardShell({
                             setMenuOpen(false);
                             onMoveCardToPage(pageCount);
                           }}
-                          className="px-2 py-0.5 rounded-md text-[11px] font-medium td-surface-hover text-[var(--td-accent)] hover:brightness-95"
+                          className="px-2 py-0.5 rounded-md text-[0.6875rem] font-medium td-surface-hover text-[var(--td-accent)] hover:brightness-95"
                         >
                           + 新页
                         </button>
@@ -612,14 +612,14 @@ export function CardShell({
                         setMenuOpen(false);
                         onDeleteCard(card.id);
                       }}
-                      className="flex-1 px-2 py-1 rounded-md bg-rose-600 text-white text-[10px] font-semibold"
+                      className="flex-1 px-2 py-1 rounded-md bg-rose-600 text-white text-[0.625rem] font-semibold"
                     >
                       确认删除
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      className="px-2 py-1 rounded-md td-surface-hover text-[10px]"
+                      className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem]"
                     >
                       取消
                     </button>
@@ -643,7 +643,7 @@ export function CardShell({
           title="拖拽调整卡片尺寸"
           aria-label="调整卡片尺寸"
           onMouseDown={handleResizeMouseDown}
-          className="absolute right-1 bottom-1 z-10 w-5 h-5 flex items-center justify-center text-[11px] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] opacity-0 group-hover/card:opacity-100 cursor-nwse-resize select-none"
+          className="absolute right-1 bottom-1 z-10 w-5 h-5 flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] opacity-0 group-hover/card:opacity-100 cursor-nwse-resize select-none"
         >
           ↘
         </div>

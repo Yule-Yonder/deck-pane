@@ -133,6 +133,10 @@ export interface DockSettings {
   ignoredPluginVersions: Record<string, string>;
   /** 提醒服务设置（默认通道与勿扰时段） */
   reminders: ReminderSettingsView;
+  /** 全局字体样式（空串 = 跟随系统默认字体栈） */
+  fontFamily?: string;
+  /** 全局字号缩放（0.85 ~ 1.30，步进 0.05） */
+  fontScale?: number;
 }
 
 /** 提醒设置的前端视图（与 Rust 侧 ReminderSettings 对齐） */

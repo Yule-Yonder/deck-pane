@@ -164,7 +164,7 @@ export function ReminderActions({
                   setMenuOpen(false);
                   handlers[item.id]();
                 }}
-                className={`block w-full rounded-[7px] px-1.5 py-1 text-left text-[10px] hover:td-surface-hover ${
+                className={`block w-full rounded-[7px] px-1.5 py-1 text-left text-[0.625rem] hover:td-surface-hover ${
                   item.danger
                     ? "text-[var(--td-danger)]"
                     : "text-[var(--td-text-primary)]"

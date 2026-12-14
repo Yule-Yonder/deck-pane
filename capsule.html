@@ -16,7 +16,8 @@
         overflow: hidden;
       }
       body {
-        font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+        /* 字体族统一继承主题引擎注入的 --td-font-family，不再硬编码，
+           这样胶囊窗与桌面卡片跟随用户选择的字体一致。 */
         color: var(--td-text-primary);
         -webkit-font-smoothing: antialiased;
       }

@@ -51,7 +51,7 @@ export function PrivacyLockOverlay({
       <div className="text-xs font-semibold text-[var(--td-text-primary)]">
         {title}已锁定
       </div>
-      <p className="text-[10px] leading-relaxed text-[var(--td-text-muted)]">
+      <p className="text-[0.625rem] leading-relaxed text-[var(--td-text-muted)]">
         {hint ?? "为保护隐私，内容已隐藏；解锁后可继续查看。"}
       </p>
 
@@ -68,14 +68,14 @@ export function PrivacyLockOverlay({
             }}
             placeholder="输入主密码"
             data-testid="privacy-password-input"
-            className="flex-1 min-w-0 rounded-lg px-2 py-1.5 text-[11px] border td-border-soft td-input-surface text-[var(--td-text-primary)]"
+            className="flex-1 min-w-0 rounded-lg px-2 py-1.5 text-[0.6875rem] border td-border-soft td-input-surface text-[var(--td-text-primary)]"
           />
           <button
             type="button"
             onClick={() => void submitPassword()}
             disabled={busy || password.trim().length === 0}
             data-testid="privacy-password-submit"
-            className="px-2.5 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
+            className="px-2.5 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
           >
             {busy ? "验证中…" : "确认"}
           </button>
@@ -86,14 +86,14 @@ export function PrivacyLockOverlay({
           onClick={onUnlock}
           disabled={busy}
           data-testid="privacy-unlock-button"
-          className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium hover:brightness-110 disabled:opacity-60 disabled:cursor-not-allowed"
+          className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {busy ? "验证中…" : "解锁"}
         </button>
       )}
 
       {error && (
-        <p className="text-[10px] text-red-500 leading-relaxed">{error}</p>
+        <p className="text-[0.625rem] text-red-500 leading-relaxed">{error}</p>
       )}
     </div>
   );

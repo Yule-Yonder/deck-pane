@@ -4,6 +4,7 @@ pub mod capsule;
 pub mod context_menu;
 pub mod desktop_layer;
 pub mod edge_handle;
+pub mod fonts;
 pub mod foreground_hook;
 pub mod fullscreen;
 pub mod hello;

@@ -451,6 +451,23 @@ export function saveSettings(settings: DockSettings): Promise<void> {
   return safeInvoke("save_settings", { settings }, () => undefined);
 }
 
+/**
+ * 枚举本机已安装字体家族名（仅返回字体名，不加载也不分发任何字体文件）
+ *
+ * 浏览器预览或测试环境没有系统字体接口，退化为一份常见安全字体清单，
+ * 至少保证设置页的选择器不会是空的。
+ */
+export function listSystemFonts(): Promise<string[]> {
+  return safeInvoke("list_system_fonts", undefined, () => [
+    "Arial",
+    "Consolas",
+    "Courier New",
+    "Microsoft YaHei UI",
+    "Segoe UI",
+    "SimSun",
+  ]);
+}
+
 /** 列出当前已加载的本地插件 */
 export function listPlugins(): Promise<LoadedPlugin[]> {
   return safeInvoke("list_plugins", undefined, () => []);

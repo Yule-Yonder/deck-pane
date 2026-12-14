@@ -111,7 +111,7 @@ export function RecipientField({
 
   return (
     <div className="flex items-start gap-2 border-b td-border-soft py-2" data-testid={testId}>
-      <span className="w-11 shrink-0 pt-1 text-[11px] text-[var(--td-text-muted)]">{label}</span>
+      <span className="w-11 shrink-0 pt-1 text-[0.6875rem] text-[var(--td-text-muted)]">{label}</span>
       <div className="relative min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
           {value.map((address) => {
@@ -120,7 +120,7 @@ export function RecipientField({
             return (
               <span
                 key={address}
-                className="inline-flex h-6 items-center gap-1.5 rounded-full pr-2 pl-1 text-[11px] text-[var(--td-text-primary)]"
+                className="inline-flex h-6 items-center gap-1.5 rounded-full pr-2 pl-1 text-[0.6875rem] text-[var(--td-text-primary)]"
                 style={{ backgroundColor: "var(--td-item-bg)" }}
                 title={address}
               >
@@ -144,7 +144,7 @@ export function RecipientField({
             value={query}
             disabled={disabled}
             placeholder={value.length === 0 ? placeholder : ""}
-            className="h-6 min-w-[110px] flex-1 border-0 bg-transparent text-[12px] text-[var(--td-text-primary)] outline-none placeholder:text-[var(--td-text-muted)]"
+            className="h-6 min-w-[110px] flex-1 border-0 bg-transparent text-[0.75rem] text-[var(--td-text-primary)] outline-none placeholder:text-[var(--td-text-muted)]"
             onChange={(event) => {
               setQuery(event.target.value);
               setActiveIndex(0);
@@ -165,7 +165,7 @@ export function RecipientField({
             data-hit-region="modal"
           >
             {remoteBusy && (
-              <div className="px-2 py-1 text-[10px] text-[var(--td-text-muted)] border-b td-border-soft">
+              <div className="px-2 py-1 text-[0.625rem] text-[var(--td-text-muted)] border-b td-border-soft">
                 正在检索 Exchange 企业通讯录…
               </div>
             )}
@@ -185,10 +185,10 @@ export function RecipientField({
                   size={22}
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] text-[var(--td-text-primary)]">
+                  <span className="block truncate text-[0.75rem] text-[var(--td-text-primary)]">
                     {contact.displayName || contact.email}
                   </span>
-                  <span className="block truncate text-[10px] text-[var(--td-text-muted)]">
+                  <span className="block truncate text-[0.625rem] text-[var(--td-text-muted)]">
                     {[contact.department, contact.email].filter(Boolean).join(" · ")}
                   </span>
                 </span>

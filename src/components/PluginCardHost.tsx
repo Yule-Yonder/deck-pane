@@ -66,7 +66,7 @@ class PluginErrorBoundary extends Component<
       return (
         <div className="h-full flex flex-col items-center justify-center gap-2 p-3 text-center rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs">
           <div className="font-semibold text-rose-700">插件卡片渲染异常</div>
-          <div className="text-[10px] text-[var(--td-text-muted)] break-all">
+          <div className="text-[0.625rem] text-[var(--td-text-muted)] break-all">
             {this.state.errorMessage}
           </div>
           <button
@@ -75,7 +75,7 @@ class PluginErrorBoundary extends Component<
               this.setState({ hasError: false, errorMessage: "" });
               this.props.onReset?.();
             }}
-            className="px-2.5 py-1 rounded-md bg-rose-600 text-white text-[10px]"
+            className="px-2.5 py-1 rounded-md bg-rose-600 text-white text-[0.625rem]"
           >
             重试加载
           </button>
@@ -338,7 +338,7 @@ function PluginSandboxFrame({
 
   if (!plugin || !cardType) {
     return (
-      <div className="h-full flex items-center justify-center text-center p-3 text-[11px] text-[var(--td-text-muted)]">
+      <div className="h-full flex items-center justify-center text-center p-3 text-[0.6875rem] text-[var(--td-text-muted)]">
         未找到插件卡片类型：{card.pluginTypeId ?? "未知"}
       </div>
     );
@@ -346,7 +346,7 @@ function PluginSandboxFrame({
 
   if (entryError) {
     return (
-      <div className="h-full flex items-center justify-center text-center p-3 text-[11px] text-rose-600">
+      <div className="h-full flex items-center justify-center text-center p-3 text-[0.6875rem] text-rose-600">
         加载插件入口失败：{entryError}
       </div>
     );
@@ -357,7 +357,7 @@ function PluginSandboxFrame({
 
   if (frameDoc === null) {
     return (
-      <div className="h-full flex items-center justify-center text-[11px] text-[var(--td-text-muted)]">
+      <div className="h-full flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
         正在加载插件...
       </div>
     );

@@ -96,7 +96,7 @@ export function CardGalleryModal({
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold">新建 Deck Pane 卡片</h2>
-            <p className="text-[11px] text-[var(--td-text-muted)]">
+            <p className="text-[0.6875rem] text-[var(--td-text-muted)]">
               选择卡片类型，将自动寻找桌面右侧不重叠空位放置
             </p>
           </div>
@@ -122,7 +122,7 @@ export function CardGalleryModal({
           <div className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 border border-[var(--td-accent)]/30 td-surface-item">
             <div className="min-w-0">
               <div className="text-xs font-semibold">推荐初始卡片组</div>
-              <div className="text-[10px] text-[var(--td-text-muted)]">
+              <div className="text-[0.625rem] text-[var(--td-text-muted)]">
                 开发工具、桌面整理、随笔速记、Todo 与剪贴板（14px 非等高紧凑排布）
               </div>
             </div>
@@ -131,7 +131,7 @@ export function CardGalleryModal({
                 <button
                   type="button"
                   onClick={onApplyRecommendedLayout}
-                  className="td-surface-tab px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0"
+                  className="td-surface-tab px-2.5 py-1 rounded-lg text-[0.6875rem] font-medium shrink-0"
                 >
                   重排紧凑布局
                 </button>
@@ -139,7 +139,7 @@ export function CardGalleryModal({
               <button
                 type="button"
                 onClick={onAddStarterCards}
-                className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium hover:brightness-110 shrink-0 active:scale-[0.98] transition"
+                className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 shrink-0 active:scale-[0.98] transition"
               >
                 一键补齐
               </button>
@@ -148,7 +148,7 @@ export function CardGalleryModal({
         )}
 
         <div className="space-y-2">
-          <div className="text-[11px] font-semibold text-[var(--td-text-muted)]">
+          <div className="text-[0.6875rem] font-semibold text-[var(--td-text-muted)]">
             核心卡片
           </div>
           <div className="grid grid-cols-2 gap-2.5">
@@ -168,12 +168,12 @@ export function CardGalleryModal({
                     <span>{tpl.icon}</span>
                     <span>{tpl.title}</span>
                     {added && (
-                      <span className="ml-auto text-[9px] px-1 py-px rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
+                      <span className="ml-auto text-[0.5625rem] px-1 py-px rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                         已添加
                       </span>
                     )}
                   </div>
-                  <p className="text-[10px] text-[var(--td-text-muted)] leading-relaxed">
+                  <p className="text-[0.625rem] text-[var(--td-text-muted)] leading-relaxed">
                     {tpl.desc}
                   </p>
                 </button>
@@ -183,7 +183,7 @@ export function CardGalleryModal({
         </div>
 
         <div className="space-y-2">
-          <div className="text-[11px] font-semibold text-[var(--td-text-muted)]">
+          <div className="text-[0.6875rem] font-semibold text-[var(--td-text-muted)]">
             扩展卡片
           </div>
           <div className="grid grid-cols-2 gap-2.5">
@@ -226,7 +226,7 @@ export function CardGalleryModal({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold">{cardType.title}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded td-surface-hover">
+                    <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover">
                       {added
                         ? "已添加"
                         : cardType.rendering === "native"
@@ -234,7 +234,7 @@ export function CardGalleryModal({
                           : pluginName}
                     </span>
                   </div>
-                  <p className="text-[10px] text-[var(--td-text-muted)]">
+                  <p className="text-[0.625rem] text-[var(--td-text-muted)]">
                     {cardType.description ?? "沙箱插件卡片"}
                     {cardType.rendering === "native" ? " · 宿主原生渲染" : ""}
                   </p>
@@ -246,7 +246,7 @@ export function CardGalleryModal({
 
         {hiddenCards.length > 0 && (
           <div className="space-y-2 pt-2 border-t td-border-soft">
-            <div className="text-[11px] font-semibold text-[var(--td-text-muted)]">
+            <div className="text-[0.6875rem] font-semibold text-[var(--td-text-muted)]">
               已隐藏卡片（可随时恢复）
             </div>
             <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
@@ -259,14 +259,14 @@ export function CardGalleryModal({
                     <span className="text-xs font-medium truncate">
                       {card.title}
                     </span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
+                    <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                       {card.kind}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => onRestoreCard?.(card.id)}
-                    className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[11px] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
+                    className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
                   >
                     恢复显示
                   </button>

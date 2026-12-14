@@ -43,7 +43,7 @@ function RangeRow({
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[var(--td-text-muted)]">{label}</span>
-        <span className="font-mono text-[10px] text-[var(--td-text-primary)]">
+        <span className="font-mono text-[0.625rem] text-[var(--td-text-primary)]">
           {minWidth} × {height} px
         </span>
       </div>
@@ -65,7 +65,7 @@ function RangeRow({
             type="button"
             data-testid={`${testId}-preset-${preset.value}`}
             onClick={() => onChange(preset.value)}
-            className={`flex-1 py-0.5 rounded-md border td-border-soft text-[10px] ${
+            className={`flex-1 py-0.5 rounded-md border td-border-soft text-[0.625rem] ${
               value === preset.value
                 ? "bg-[var(--td-accent)] text-white"
                 : "td-surface-hover text-[var(--td-text-primary)]"
@@ -91,7 +91,7 @@ export function TileSizeEditor({ value, onChange }: TileSizeEditorProps) {
     size.grid === DEFAULT_ORGANIZER_TILE_SIZE.grid;
 
   return (
-    <div className="space-y-2.5 text-[11px]">
+    <div className="space-y-2.5 text-[0.6875rem]">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold">磁贴尺寸</span>
         <button
@@ -99,7 +99,7 @@ export function TileSizeEditor({ value, onChange }: TileSizeEditorProps) {
           disabled={isDefault}
           data-testid="card-tile-size-reset"
           onClick={() => onChange({ ...DEFAULT_ORGANIZER_TILE_SIZE })}
-          className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-hover text-[10px] disabled:opacity-45"
+          className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-hover text-[0.625rem] disabled:opacity-45"
         >
           恢复默认
         </button>

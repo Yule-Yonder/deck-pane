@@ -1,9 +1,40 @@
 @import "tailwindcss";
 
+/*
+ * 等宽字体族统一走主题令牌：命令输出、剪贴板文本、番茄钟倒计时都用 font-mono，
+ * 让它引用 --td-font-mono 后，用户换字体时等宽区仍保持等宽，只是回退栈跟着变。
+ */
+@theme {
+  --font-mono: var(--td-font-mono);
+}
+
+/* ---------- 全局字体基准：字号缩放只改根字号，不动卡片宽高与 Win32 命中区 ---------- */
+/*
+ * 为什么用 rem 而不是 zoom：
+ * zoom 会把整棵子树的布局尺寸一起放大，卡片的 16px 网格坐标与 Win32 命中矩形
+ * 都是按 px 上报给桌面层的，一旦缩放就会「看得见、点不到」。
+ * 改成根字号基准后，只有文字尺寸（rem）跟着变，几何全部保持 px 原样。
+ */
+html {
+  /* 默认 16px；--td-font-scale 由主题引擎按用户设置注入（0.85 ~ 1.30） */
+  font-size: calc(16px * var(--td-font-scale, 1));
+}
+
+body {
+  /* 跟随用户选择的字体族；未选择时主题引擎注入系统默认栈 */
+  font-family: var(--td-font-family);
+}
+
 /* ---------- 卡片表面令牌：实效变量由主题引擎按绝对透明度合成 ---------- */
 :root {
   --td-alpha: 0.66;
   --td-detail-scale: 1;
+  /* 字体相关兜底：JS 注入前的一帧也保持系统默认观感 */
+  --td-font-scale: 1;
+  --td-capsule-font-scale: 1;
+  --td-font-family: -apple-system, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
+    system-ui, sans-serif;
+  --td-font-mono: "Cascadia Mono", Consolas, "Courier New", monospace;
   --td-card-rgb: 255 255 255;
   --td-card-base-alpha: 0.66;
   --td-item-rgb: 255 255 255;
@@ -61,6 +92,13 @@
 /* 卡片边框 */
 @utility td-border-soft {
   border-color: var(--td-card-border);
+}
+
+/* 设置窗是普通实底窗口（非桌面透明壁纸玻璃）：浅色主题下 --td-card-border 默认为纯白高光，
+   在白底设置窗上会直接隐形；在设置窗作用域内改按主题对比前景色 --td-scrim-rgb 自适应显色，
+   不影响桌面端与抽屉端毛玻璃卡片的白色高光描边 */
+[data-window="settings"] {
+  --td-card-border: rgb(var(--td-scrim-rgb) / 0.16);
 }
 
 /* 卡内柔和细边框（基于中性前景色微透明混合，避免高白边框在玻璃卡内反差过强） */

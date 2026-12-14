@@ -318,7 +318,7 @@ export function PluginMarketPanel({
     <div className="space-y-3">
       {updates.length > 0 && (
         <div
-          className="rounded-xl border px-3 py-2 text-[12px]"
+          className="rounded-xl border px-3 py-2 text-[0.75rem]"
           style={{
             borderColor: "var(--td-accent)",
             background: "rgba(var(--td-card-rgb) / 0.5)",
@@ -333,7 +333,7 @@ export function PluginMarketPanel({
 
       {error && (
         <div
-          className="rounded-xl border px-3 py-2 text-[12px]"
+          className="rounded-xl border px-3 py-2 text-[0.75rem]"
           style={{
             borderColor: "var(--td-danger)",
             color: "var(--td-danger)",
@@ -359,7 +359,7 @@ export function PluginMarketPanel({
 
       {pendingPermission && (
         <div
-          className="rounded-xl border px-3 py-2 text-[12px] space-y-1.5"
+          className="rounded-xl border px-3 py-2 text-[0.75rem] space-y-1.5"
           style={{
             borderColor: "var(--td-warning)",
             color: "var(--td-text-primary)",
@@ -370,7 +370,7 @@ export function PluginMarketPanel({
           <div style={{ color: "var(--td-text-muted)" }}>
             {pendingPermission.detail}
           </div>
-          <div className="text-[11px] opacity-80">
+          <div className="text-[0.6875rem] opacity-80">
             不确认则保留当前已安装版本，不会自动提权。
           </div>
           <div className="flex items-center gap-2">
@@ -383,7 +383,7 @@ export function PluginMarketPanel({
                 );
                 if (target) void handleInstall(target, true);
               }}
-              className="px-2.5 py-1 rounded-lg border text-[11px]"
+              className="px-2.5 py-1 rounded-lg border text-[0.6875rem]"
               style={{
                 borderColor: "var(--td-accent)",
                 color: "var(--td-accent)",
@@ -394,7 +394,7 @@ export function PluginMarketPanel({
             <button
               type="button"
               onClick={() => setPendingPermission(null)}
-              className="px-2.5 py-1 rounded-lg border text-[11px]"
+              className="px-2.5 py-1 rounded-lg border text-[0.6875rem]"
               style={{
                 borderColor: "var(--td-card-border)",
                 color: "var(--td-text-muted)",
@@ -415,7 +415,7 @@ export function PluginMarketPanel({
               key={tab.id}
               type="button"
               onClick={() => setCapability(tab.id)}
-              className="px-2.5 py-1 rounded-full text-[11px] border transition-colors"
+              className="px-2.5 py-1 rounded-full text-[0.6875rem] border transition-colors"
               style={{
                 borderColor: active
                   ? "var(--td-accent)"
@@ -437,14 +437,14 @@ export function PluginMarketPanel({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="搜索插件、作者或标签"
-          className="flex-1 ml-1 px-2.5 py-1.5 rounded-xl border text-[12px] bg-transparent"
+          className="flex-1 ml-1 px-2.5 py-1.5 rounded-xl border text-[0.75rem] bg-transparent"
           style={{
             borderColor: "var(--td-card-border)",
             color: "var(--td-text-primary)",
           }}
         />
         </div>
-        <div className="ml-auto flex items-center gap-2 text-[11px]" style={{ color: "var(--td-text-secondary)" }} data-testid="plugin-index-status">
+        <div className="ml-auto flex items-center gap-2 text-[0.6875rem]" style={{ color: "var(--td-text-secondary)" }} data-testid="plugin-index-status">
           <span className="whitespace-nowrap">
             {payload
               ? `索引${payload.source === "cache" ? "（缓存）" : ""}${payload.stale ? " · 离线数据" : ""} · ${
@@ -476,7 +476,7 @@ export function PluginMarketPanel({
               key={tag.id}
               type="button"
               onClick={() => toggleTag(tag.id)}
-              className="px-2 py-0.5 rounded-full text-[10px] border"
+              className="px-2 py-0.5 rounded-full text-[0.625rem] border"
               style={{
                 borderColor: active
                   ? "var(--td-accent)"
@@ -497,7 +497,7 @@ export function PluginMarketPanel({
 
       {loading && plugins.length === 0 ? (
         <div
-          className="py-10 text-center text-[12px] border border-dashed rounded-2xl"
+          className="py-10 text-center text-[0.75rem] border border-dashed rounded-2xl"
           style={{
             borderColor: "var(--td-card-border)",
             color: "var(--td-text-muted)",
@@ -507,7 +507,7 @@ export function PluginMarketPanel({
         </div>
       ) : filtered.length === 0 ? (
         <div
-          className="py-10 text-center text-[12px] border border-dashed rounded-2xl"
+          className="py-10 text-center text-[0.75rem] border border-dashed rounded-2xl"
           style={{
             borderColor: "var(--td-card-border)",
             color: "var(--td-text-muted)",
@@ -562,13 +562,13 @@ export function PluginMarketPanel({
                           if (next) loadDetail(plugin.name, displayVersion(plugin) || undefined);
                         }}
                         data-testid={`plugin-title-${plugin.name}`}
-                        className="font-semibold text-[13px] text-left"
+                        className="font-semibold text-[0.8125rem] text-left"
                         style={{ color: "var(--td-text-primary)" }}
                       >
                         {localized(plugin.title, plugin.name)}
                       </button>
                       <span
-                        className="text-[10px] font-mono"
+                        className="text-[0.625rem] font-mono"
                         style={{ color: "var(--td-text-secondary)" }}
                       >
                         v{displayVersion(plugin)}
@@ -576,7 +576,7 @@ export function PluginMarketPanel({
                       {caps.map((cap) => (
                         <span
                           key={cap}
-                          className="text-[10px] px-1.5 py-0.5 rounded"
+                          className="text-[0.625rem] px-1.5 py-0.5 rounded"
                           style={{
                             background: "var(--td-item-bg)",
                             color: "var(--td-text-secondary)",
@@ -587,7 +587,7 @@ export function PluginMarketPanel({
                       ))}
                       {!compatible && (
                         <span
-                          className="text-[10px] px-1.5 py-0.5 rounded"
+                          className="text-[0.625rem] px-1.5 py-0.5 rounded"
                           style={{ color: "var(--td-warning)" }}
                         >
                           需要 {plugin.hostRequires}
@@ -595,7 +595,7 @@ export function PluginMarketPanel({
                       )}
                       {plugin.yanked && (
                         <span
-                          className="text-[10px] px-1.5 py-0.5 rounded"
+                          className="text-[0.625rem] px-1.5 py-0.5 rounded"
                           style={{ color: "var(--td-danger)" }}
                         >
                           已下架
@@ -603,7 +603,7 @@ export function PluginMarketPanel({
                       )}
                     </div>
                     <div
-                      className="text-[11.5px] mt-0.5 line-clamp-2"
+                      className="text-[0.71875rem] mt-0.5 line-clamp-2"
                       style={{ color: "var(--td-text-secondary)" }}
                     >
                       {localized(plugin.description, "")}
@@ -612,7 +612,7 @@ export function PluginMarketPanel({
                       {(plugin.tags ?? []).map((tag) => (
                         <span
                           key={tag}
-                          className="text-[10px] px-1.5 py-0.5 rounded-full border"
+                          className="text-[0.625rem] px-1.5 py-0.5 rounded-full border"
                           style={{
                             borderColor: "var(--td-card-border)",
                             color: "var(--td-text-secondary)",
@@ -628,7 +628,7 @@ export function PluginMarketPanel({
                     {installing ? (
                       <div className="w-24">
                         <div
-                          className="text-[10px] mb-1"
+                          className="text-[0.625rem] mb-1"
                           style={{ color: "var(--td-text-muted)" }}
                         >
                           {installing.stage} {installing.percent}%
@@ -648,7 +648,7 @@ export function PluginMarketPanel({
                         <button
                           type="button"
                           onClick={() => void handleCancel(plugin.name)}
-                          className="mt-1 text-[10px] underline"
+                          className="mt-1 text-[0.625rem] underline"
                           style={{ color: "var(--td-text-muted)" }}
                         >
                           取消
@@ -656,14 +656,14 @@ export function PluginMarketPanel({
                       </div>
                     ) : plugin.yanked ? (
                       <span
-                        className="text-[11px]"
+                        className="text-[0.6875rem]"
                         style={{ color: "var(--td-text-muted)" }}
                       >
                         不可安装
                       </span>
                     ) : !compatible ? (
                       <span
-                        className="text-[11px]"
+                        className="text-[0.6875rem]"
                         style={{ color: "var(--td-text-muted)" }}
                       >
                         版本不兼容
@@ -673,7 +673,7 @@ export function PluginMarketPanel({
                         type="button"
                         data-testid={`plugin-install-${plugin.name}`}
                         onClick={() => void handleInstall(plugin)}
-                        className="px-3 py-1 rounded-lg text-[11px] font-medium border"
+                        className="px-3 py-1 rounded-lg text-[0.6875rem] font-medium border"
                         style={{
                           borderColor: "var(--td-accent)",
                           color: newer
@@ -694,7 +694,7 @@ export function PluginMarketPanel({
 
                 {expanded === plugin.name && (
                   <div
-                    className="mt-2.5 pt-2.5 border-t text-[11px] space-y-1"
+                    className="mt-2.5 pt-2.5 border-t text-[0.6875rem] space-y-1"
                     style={{
                       borderColor: "var(--td-card-border)",
                       color: "var(--td-text-muted)",
@@ -812,7 +812,7 @@ export function PluginMarketPanel({
                               return (
                                 <pre
                                   key={index}
-                                  className="rounded p-1.5 overflow-x-auto text-[10px] whitespace-pre-wrap break-all"
+                                  className="rounded p-1.5 overflow-x-auto text-[0.625rem] whitespace-pre-wrap break-all"
                                   style={{
                                     background:
                                       "var(--td-item-bg)",

@@ -554,8 +554,10 @@ export function useCardWorkspace({
   useEffect(() => {
     applyThemeTokens(document, activeTheme.tokens, activeTheme.css, {
       alpha: settings.cardOpacity,
+      fontFamily: settings.fontFamily,
+      fontScale: settings.fontScale,
     });
-  }, [activeTheme, settings.cardOpacity]);
+  }, [activeTheme, settings.cardOpacity, settings.fontFamily, settings.fontScale]);
 
   const commitHistorySnapshot = useCallback(
     (
