@@ -73,11 +73,30 @@ function clickAction(title: string) {
 
 describe("CapsuleApp 动作接线", () => {
   beforeEach(() => {
+    ipcMocks.loadSettings.mockReset();
+    ipcMocks.listPlugins.mockReset();
+    ipcMocks.reminderQuery.mockReset();
+    ipcMocks.reminderAct.mockReset();
+    ipcMocks.capsuleShow.mockReset();
+    ipcMocks.capsuleHide.mockReset();
+    ipcMocks.revealCard.mockReset();
+    ipcMocks.openSettingsWindow.mockReset();
+    windowMocks.setSize.mockReset();
+    windowMocks.destroy.mockReset();
+
     ipcMocks.loadSettings.mockResolvedValue({
       ...DEFAULT_DOCK_SETTINGS,
       reminders: { ...DEFAULT_DOCK_SETTINGS.reminders, capsulePinned: false },
     });
+    ipcMocks.listPlugins.mockResolvedValue([]);
     ipcMocks.reminderQuery.mockResolvedValue([reminder]);
+    ipcMocks.reminderAct.mockResolvedValue(true);
+    ipcMocks.capsuleShow.mockResolvedValue(undefined);
+    ipcMocks.capsuleHide.mockResolvedValue(undefined);
+    ipcMocks.revealCard.mockResolvedValue(undefined);
+    ipcMocks.openSettingsWindow.mockResolvedValue(undefined);
+    windowMocks.setSize.mockResolvedValue(undefined);
+    windowMocks.destroy.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -194,7 +213,10 @@ describe("CapsuleApp 动作接线", () => {
 
     render(<CapsuleApp />);
     await screen.findByTestId("capsule-expanded");
-    expect(screen.getByText("已到点 00:26")).toBeInTheDocument();
+    const firedAt = new Date("2026-12-12T00:26:00+08:00");
+    const hh = String(firedAt.getHours()).padStart(2, "0");
+    const mm = String(firedAt.getMinutes()).padStart(2, "0");
+    expect(screen.getByText(`已到点 ${hh}:${mm}`)).toBeInTheDocument();
 
     clickAction("完成");
 
