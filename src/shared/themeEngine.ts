@@ -248,7 +248,9 @@ export function resolveFontFamilyStack(fontFamily?: string): string {
 /** 最近一次注入到文档的字体设置：供磁贴、邮件预览等需要按 px 计算的场景同步 */
 let appliedFontScale = 1;
 let appliedFontFamily = SYSTEM_DEFAULT_FONT_STACK;
+let appliedAppearance: ResolvedThemeAppearance = resolveThemeAppearance(undefined);
 const fontScaleListeners = new Set<(scale: number) => void>();
+const appearanceListeners = new Set<(appearance: ResolvedThemeAppearance) => void>();
 
 /** 读取当前生效的字号缩放（未注入过时为 1） */
 export function getAppliedFontScale(): number {
@@ -258,6 +260,11 @@ export function getAppliedFontScale(): number {
 /** 读取当前生效的字体族栈（未注入过时为系统默认栈） */
 export function getAppliedFontFamily(): string {
   return appliedFontFamily;
+}
+
+/** 读取当前生效的 Theme Pack v2 外观解析结果 */
+export function getAppliedAppearance(): ResolvedThemeAppearance {
+  return appliedAppearance;
 }
 
 /** 订阅字体设置变化（applyThemeTokens 每次注入后广播），返回退订函数 */
@@ -270,12 +277,30 @@ export function subscribeAppliedFontScale(
   };
 }
 
-/** 记录并广播新的字体设置（内部使用，仅 applyThemeTokens 调用） */
-function publishAppliedFont(scale: number, family: string): void {
+/** 订阅 Theme Pack v2 外观变化，返回退订函数 */
+export function subscribeAppliedAppearance(
+  listener: (appearance: ResolvedThemeAppearance) => void,
+): () => void {
+  appearanceListeners.add(listener);
+  return () => {
+    appearanceListeners.delete(listener);
+  };
+}
+
+/** 记录并广播新的字体设置与外观（内部使用，仅 applyThemeTokens 调用） */
+function publishAppliedFont(
+  scale: number,
+  family: string,
+  appearance: ResolvedThemeAppearance,
+): void {
   appliedFontScale = scale;
   appliedFontFamily = family;
+  appliedAppearance = appearance;
   for (const listener of fontScaleListeners) {
     listener(scale);
+  }
+  for (const listener of appearanceListeners) {
+    listener(appearance);
   }
 }
 
@@ -668,7 +693,7 @@ export function applyThemeTokens(
   rootStyle.setProperty("--td-font-scale", String(fontScale));
   rootStyle.setProperty("--td-capsule-font-scale", String(clampCapsuleFontScale(fontScale)));
   rootStyle.setProperty("--td-font-mono", DEFAULT_FONT_MONO_STACK);
-  publishAppliedFont(fontScale, fontFamily);
+  publishAppliedFont(fontScale, fontFamily, appearance);
   // 绝对不透明度（0.30 ~ 1.0）：100% 即真·完全不透明（alpha = 1），条目/边框按相对主题基准缩放保证浅深主题皆可读
   const alpha = clampCardOpacity(options?.alpha);
   const cardRgb = normalized["--td-card-rgb"] ?? "255 255 255";

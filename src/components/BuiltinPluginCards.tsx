@@ -29,7 +29,10 @@ import { openFolderOrTerminal } from "../shared/ipc";
 import { resolveShortcutIconSrc } from "../shared/ipc";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
-import { useThemeFontScale } from "../shared/useThemeFontScale";
+import {
+  useThemeAppearance,
+  useThemeFontScale,
+} from "../shared/useThemeFontScale";
 import { queryClipboardHistory } from "../shared/ipc";
 import { runQuickCommand } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
@@ -182,6 +185,7 @@ export function DesktopOrganizerNativeCard({
   const [activeKind, setActiveKind] = useState<"all" | OrganizerGroupKind>(
     "all",
   );
+  const [iconPage, setIconPage] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const cardRef = useRef(card);
@@ -284,6 +288,8 @@ export function DesktopOrganizerNativeCard({
   }, [shortcuts, activeKind]);
 
   const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
+  const appearance = useThemeAppearance();
+  const isIconOnly = appearance.surface.tileStyle === "icon-only";
   const resolvedTileSize = clampOrganizerTileSize(card.tileSize);
   // 磁贴字号是内联 px（几何由 tileSize 决定），只能订阅全局缩放后交给度量函数封顶
   const fontScale = useThemeFontScale();
@@ -291,8 +297,21 @@ export function DesktopOrganizerNativeCard({
   const baseGrid = resolveGridTileMetrics(resolvedTileSize.grid, fontScale);
   const activeMetrics = tileView === "grid" ? baseGrid : baseFlow;
   const sizeRange = tileView === "grid" ? ORGANIZER_GRID_SIZE_RANGE : ORGANIZER_FLOW_SIZE_RANGE;
+  const ICON_ONLY_PAGE_SIZE = 12;
+  const iconPageCount = Math.max(1, Math.ceil(filtered.length / ICON_ONLY_PAGE_SIZE));
+  const safeIconPage = Math.min(iconPage, iconPageCount - 1);
+  const iconPageItems = useMemo(
+    () =>
+      filtered.slice(
+        safeIconPage * ICON_ONLY_PAGE_SIZE,
+        (safeIconPage + 1) * ICON_ONLY_PAGE_SIZE,
+      ),
+    [filtered, safeIconPage],
+  );
   const tileGridStyle: CSSProperties = {
-    gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${activeMetrics.minWidth}px), 1fr))`,
+    gridTemplateColumns: isIconOnly && !custom && !orbit
+      ? "repeat(4, minmax(0, 1fr))"
+      : `repeat(auto-fill, minmax(min(100%, ${activeMetrics.minWidth}px), 1fr))`,
     gap: `${activeMetrics.gap}px`,
   };
 
@@ -332,6 +351,12 @@ export function DesktopOrganizerNativeCard({
             gap: `${flowMetrics.innerGap}px`,
           } as CSSProperties);
 
+    const iconOnlyTileStyle: CSSProperties = {
+      "--tile-rgb": visual.rgb,
+      height: `${Math.max(gridMetrics.height, 74)}px`,
+      padding: "6px 4px",
+    } as CSSProperties;
+
     return (
       <button
         key={`${kind}-${item.path}`}
@@ -339,9 +364,9 @@ export function DesktopOrganizerNativeCard({
         data-selectable-tile="true"
         data-metro-kind={kind}
         data-metro-tone={visual.tone}
-        data-metro-view={tileView}
+        data-metro-view={isIconOnly ? "icon-only" : tileView}
         data-metro-size={String(metrics.minWidth)}
-        style={tileStyle}
+        style={isIconOnly && !custom && !orbit ? iconOnlyTileStyle : tileStyle}
         title={`${item.path}（${singleClickOpen ? "单击打开" : "双击打开"}）`}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -387,13 +412,56 @@ export function DesktopOrganizerNativeCard({
             handleOpenShortcut(item, kind);
           }
         }}
-        className={`td-metro-tile ${shapeClass} text-left min-w-0 ${
-          tileView === "grid"
-            ? "flex flex-col justify-between"
-            : "flex items-center"
-        }`}
+        className={`td-metro-tile td-card-item ${shapeClass} ${
+          isIconOnly && !custom && !orbit
+            ? "flex flex-col items-center justify-center gap-1.5 text-center"
+            : tileView === "grid"
+              ? "text-left flex flex-col justify-between"
+              : "text-left flex items-center"
+        } min-w-0`}
       >
-        {tileView === "grid" ? (
+        {isIconOnly && !custom && !orbit ? (
+          <>
+            {iconSrc ? (
+              <span
+                style={{
+                  width: `${Math.max(gridMetrics.iconBox, 36)}px`,
+                  height: `${Math.max(gridMetrics.iconBox, 36)}px`,
+                }}
+                className="td-metro-icon-plate inline-flex items-center justify-center shrink-0"
+              >
+                <img
+                  src={iconSrc}
+                  alt=""
+                  style={{
+                    width: `${Math.max(gridMetrics.iconImg, 28)}px`,
+                    height: `${Math.max(gridMetrics.iconImg, 28)}px`,
+                  }}
+                  className="object-contain rounded-lg"
+                />
+              </span>
+            ) : (
+              <span
+                style={{
+                  width: `${Math.max(gridMetrics.iconBox, 36)}px`,
+                  height: `${Math.max(gridMetrics.iconBox, 36)}px`,
+                }}
+                className="td-metro-icon-glyph inline-flex items-center justify-center shrink-0"
+              >
+                <MetroTileIcon
+                  kind={visual.iconKind}
+                  size={Math.max(gridMetrics.iconGlyph, 20)}
+                />
+              </span>
+            )}
+            <span
+              style={{ fontSize: `${Math.max(gridMetrics.titleSize, 11)}px` }}
+              className="font-medium leading-tight line-clamp-2 break-words w-full text-[var(--td-text-primary)]"
+            >
+              {item.name}
+            </span>
+          </>
+        ) : tileView === "grid" ? (
           <>
             <div className="flex items-start justify-between gap-1 w-full">
               {iconSrc ? (
@@ -429,6 +497,7 @@ export function DesktopOrganizerNativeCard({
                 </span>
               )}
               <span
+                data-td-tile-badge="true"
                 style={{ fontSize: `${gridMetrics.badgeSize}px` }}
                 className="px-1.5 py-[1px] font-mono font-bold tracking-tight shrink-0 td-metro-badge"
               >
@@ -483,7 +552,10 @@ export function DesktopOrganizerNativeCard({
               >
                 {item.name}
               </div>
-              <div className="flex items-center justify-between gap-1 leading-none">
+              <div
+                data-td-tile-subtitle="true"
+                className="flex items-center justify-between gap-1 leading-none"
+              >
                 <span
                   style={{ fontSize: `${flowMetrics.metaSize}px` }}
                   className="truncate td-metro-meta"
@@ -491,6 +563,7 @@ export function DesktopOrganizerNativeCard({
                   {visual.metaText}
                 </span>
                 <span
+                  data-td-tile-badge="true"
                   style={{ fontSize: `${flowMetrics.badgeSize}px` }}
                   className="px-1.5 py-[1px] font-mono font-bold tracking-tight shrink-0 td-metro-badge"
                 >
@@ -599,8 +672,19 @@ export function DesktopOrganizerNativeCard({
           }}
         />
       )}
-      {!custom && <div className="organizer-tools td-surface-item border td-border-soft">{navigation}</div>}
-      {!custom && !orbit && <div className="flex items-center gap-1 shrink-0">
+      {!custom && (
+        <div
+          data-td-chrome="action"
+          className="organizer-tools td-surface-item border td-border-soft"
+        >
+          {navigation}
+        </div>
+      )}
+      {!custom && !orbit && (
+        <div
+          data-td-chrome={isIconOnly ? "action" : undefined}
+          className="flex items-center gap-1 shrink-0"
+        >
         {(
           [
             { id: "all", label: "全部" },
@@ -626,7 +710,8 @@ export function DesktopOrganizerNativeCard({
             </button>
           );
         })}
-      </div>}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 text-[0.625rem] shrink-0">
@@ -658,6 +743,74 @@ export function DesktopOrganizerNativeCard({
           onSave={(organizerLayout) => updateOrganizer({ organizerLayout })}
           navigation={navigation}
         />
+      ) : isIconOnly ? (
+      <div
+        className="flex-1 min-h-0 flex flex-col justify-between gap-2 overflow-hidden"
+        onWheel={(e) => {
+          if (iconPageCount <= 1 || Math.abs(e.deltaY) < 6) return;
+          setIconPage((prev) =>
+            e.deltaY > 0
+              ? (prev + 1) % iconPageCount
+              : (prev - 1 + iconPageCount) % iconPageCount,
+          );
+        }}
+      >
+        {filtered.length === 0 ? (
+          <div className="h-full min-h-[100px] flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
+            当前分类下暂无桌面项目
+          </div>
+        ) : (
+          <div style={tileGridStyle} className="grid content-start flex-1 min-h-0 overflow-y-auto">
+            {iconPageItems.map((item) =>
+              renderTile(
+                item,
+                (activeKind === "all" ? item.kind : activeKind) as OrganizerGroupKind,
+              ),
+            )}
+          </div>
+        )}
+        {iconPageCount > 1 && (
+          <div
+            data-testid="organizer-icon-pagination"
+            className="flex items-center justify-center gap-2 pt-0.5 shrink-0"
+          >
+            <button
+              type="button"
+              aria-label="上一页快捷方式"
+              onClick={() =>
+                setIconPage((prev) => (prev - 1 + iconPageCount) % iconPageCount)
+              }
+              className="px-1.5 py-0.5 rounded-full text-[0.6875rem] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] hover:td-surface-hover cursor-pointer"
+            >
+              ‹
+            </button>
+            <div className="flex items-center gap-1.5">
+              {Array.from({ length: iconPageCount }).map((_, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  aria-label={`快捷方式第 ${idx + 1} 页`}
+                  aria-current={idx === safeIconPage ? "page" : undefined}
+                  onClick={() => setIconPage(idx)}
+                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                    idx === safeIconPage
+                      ? "w-3.5 bg-[var(--td-accent)]"
+                      : "w-1.5 bg-[var(--td-text-muted)] opacity-45 hover:opacity-80"
+                  }`}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              aria-label="下一页快捷方式"
+              onClick={() => setIconPage((prev) => (prev + 1) % iconPageCount)}
+              className="px-1.5 py-0.5 rounded-full text-[0.6875rem] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] hover:td-surface-hover cursor-pointer"
+            >
+              ›
+            </button>
+          </div>
+        )}
+      </div>
       ) : (
       <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-2">
         {filtered.length === 0 ? (

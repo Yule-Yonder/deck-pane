@@ -251,7 +251,7 @@ export function NotesCard({
                   disabled={loadingNoteId === note.id}
                   onClick={() => void handleOpenNote(note)}
                   style={{ "--tile-rgb": METRO_TONE_RGB.note } as CSSProperties}
-                  className="w-full text-left flex items-start gap-2 rounded-xl px-2.5 py-2 td-surface-row td-row-pressable disabled:opacity-60"
+                  className="w-full text-left flex items-start gap-2 rounded-xl px-2.5 py-2 td-surface-row td-card-item td-row-pressable disabled:opacity-60"
                 >
                   <span className="w-1 h-6 rounded-full bg-violet-500 shrink-0 mt-0.5" />
                   <div className="min-w-0 flex-1">

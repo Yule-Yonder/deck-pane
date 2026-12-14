@@ -1135,8 +1135,7 @@ input[type="range"] {
 }
 
 :root[data-td-surface="frameless"] [data-window="desktop"] [data-td-card]:hover,
-:root[data-td-surface="frameless"] [data-window="desktop"] [data-td-card]:focus-within,
-:root[data-td-surface="frameless"] [data-window="desktop"] [data-td-card][data-td-locked="true"] {
+:root[data-td-surface="frameless"] [data-window="desktop"] [data-td-card]:focus-within {
   background-color: var(--td-hover-card-bg) !important;
   border-color: var(--td-hover-card-border) !important;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.22) !important;
@@ -1154,14 +1153,15 @@ input[type="range"] {
 }
 
 :root[data-td-chrome-visibility="hover"] [data-window="desktop"] [data-td-card]:hover [data-td-chrome="action"],
-:root[data-td-chrome-visibility="hover"] [data-window="desktop"] [data-td-card]:focus-within [data-td-chrome="action"],
-:root[data-td-chrome-visibility="hover"] [data-window="desktop"] [data-td-card][data-td-locked="true"] [data-td-chrome="action"] {
+:root[data-td-chrome-visibility="hover"] [data-window="desktop"] [data-td-card]:focus-within [data-td-chrome="action"] {
   opacity: 1;
 }
 
 /* 条目级裸表面模式（桌面无框风格下，快捷项、待办项、便签项去掉静态胶囊底框，悬停才亮起） */
 :root[data-td-item-surface="bare"] [data-window="desktop"] .td-card-item,
-:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry {
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-surface-row {
   background: transparent !important;
   background-color: transparent !important;
   border-color: transparent !important;
@@ -1169,13 +1169,24 @@ input[type="range"] {
 }
 
 :root[data-td-item-surface="bare"] [data-window="desktop"] .td-card-item:hover,
-:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry:hover {
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry:hover,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile:hover,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile[data-selected="true"],
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-surface-row:hover {
   background-color: var(--td-hover-card-bg) !important;
   border-color: var(--td-hover-card-border) !important;
 }
 
 /* 桌面端纯图标风格：隐藏类型角标与冗长副标题，聚焦大图标 + 名称 */
 :root[data-td-tile-style="icon-only"] [data-window="desktop"] [data-td-tile-badge],
-:root[data-td-tile-style="icon-only"] [data-window="desktop"] [data-td-tile-subtitle] {
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] [data-td-tile-subtitle],
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-badge,
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-entry-badge,
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-meta {
+  display: none !important;
+}
+
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-tile-folder::before,
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-tile-file::after {
   display: none !important;
 }

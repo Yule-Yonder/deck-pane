@@ -449,7 +449,7 @@ export function VaultCard({
                           : METRO_TONE_RGB.vault,
                       } as CSSProperties
                     }
-                    className="group relative rounded-xl td-surface-row overflow-hidden"
+                    className="group relative rounded-xl td-surface-row td-card-item overflow-hidden"
                   >
                     <div className="flex items-center">
                       <button

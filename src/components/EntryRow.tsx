@@ -258,7 +258,7 @@ export function EntryRow({
         }
       }}
       onContextMenu={handleContextMenu}
-      className={`group td-metro-entry relative cursor-pointer select-none min-w-0 ${
+      className={`group td-metro-entry td-card-item relative cursor-pointer select-none min-w-0 ${
         isGrid
           ? "flex flex-col justify-between"
           : "flex items-center justify-between gap-1.5"
@@ -277,6 +277,7 @@ export function EntryRow({
               <MetroTileIcon kind={visual.iconKind} size={gridMetrics.iconGlyph} />
             </span>
             <span
+              data-td-tile-badge="true"
               style={{ fontSize: `${gridMetrics.badgeSize}px` }}
               className="px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge"
             >
@@ -318,6 +319,7 @@ export function EntryRow({
                   {item.title}
                 </span>
                 <span
+                  data-td-tile-badge="true"
                   style={{ fontSize: `${flowMetrics.badgeSize}px` }}
                   className="px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge"
                 >
@@ -325,6 +327,7 @@ export function EntryRow({
                 </span>
               </div>
               <div
+                data-td-tile-subtitle="true"
                 style={{ fontSize: `${flowMetrics.metaSize}px` }}
                 className="leading-tight truncate text-[var(--td-text-muted)] mt-0.5"
               >

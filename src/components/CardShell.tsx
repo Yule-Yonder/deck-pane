@@ -335,6 +335,7 @@ export function CardShell({
         borderColor: "var(--td-card-border)",
         borderRadius: "var(--td-card-radius)",
         color: "var(--td-text-primary)",
+        boxShadow: "var(--td-card-shadow)",
       };
 
   const sectionClassName = isDrawer
@@ -345,12 +346,15 @@ export function CardShell({
             ? "w-full shrink-0"
             : "w-full shrink-0 min-h-[240px] max-h-[340px]"
       }`
-    : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col border shadow-[0_4px_12px_rgb(15_23_42/0.09)] transition-shadow`;
+    : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col border transition-shadow`;
 
   return (
     <section
       data-hit-region="card"
       data-card-id={card.id}
+      data-td-card={card.pluginTypeId ?? card.kind}
+      data-td-locked={layoutLocked ? "true" : "false"}
+      data-collapsed={isCollapsed ? "true" : "false"}
       onMouseDownCapture={!isDrawer ? bringToFront : undefined}
       style={sectionStyle}
       className={background ? `${sectionClassName} isolate` : sectionClassName}
@@ -385,7 +389,10 @@ export function CardShell({
               className="w-full rounded-md px-1.5 py-0.5 text-xs font-semibold td-input-surface text-slate-900 border td-border-soft outline-none"
             />
           ) : (
-            <h2 className="text-xs font-semibold truncate tracking-tight text-[var(--td-text-primary)]">
+            <h2
+              data-td-chrome="title"
+              className="text-xs font-semibold truncate tracking-tight text-[var(--td-text-primary)]"
+            >
               {card.title}
             </h2>
           )}
@@ -401,6 +408,7 @@ export function CardShell({
 
         <div
           data-testid="card-header-actions"
+          data-td-chrome="action"
           className={`flex items-center gap-1 transition-opacity shrink-0 ${
             menuOpen || isCollapsed
               ? "opacity-100"
