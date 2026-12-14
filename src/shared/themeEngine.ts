@@ -1,7 +1,29 @@
 // 主题引擎：CSS 安全净化、--td-* 样式变量注入、内置主题兜底与插件主题合并
-import type { LoadedPlugin } from "./ipc";
-import type { LoadedTheme } from "./ipc";
-import type { DockSettings } from "./types";
+import type {
+  LoadedPlugin,
+  LoadedTheme,
+  ThemeAmbientSpec,
+  ThemeChromeKind,
+  ThemeChromeSpec,
+  ThemeChromeVisibility,
+  ThemeItemSurface,
+  ThemeLayoutPresetSpec,
+  ThemeSurfaceMode,
+  ThemeSurfaceSpec,
+  ThemeTileStyle,
+} from "./ipc";
+import type { AmbientClockMode, DesktopChromeMode, DockSettings } from "./types";
+
+/** 归一化后的主题包完整外观规格（所有字段均已兜底到默认值） */
+export interface ResolvedThemeAppearance {
+  surface: Required<ThemeSurfaceSpec>;
+  chrome: {
+    kind: ThemeChromeKind;
+    orbId?: string;
+  };
+  ambient: Required<ThemeAmbientSpec>;
+  layoutPreset?: ThemeLayoutPresetSpec;
+}
 
 /** 内置 3 套高颜主题兜底定义 */
 export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
@@ -106,6 +128,8 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     yPct: 0.85,
   },
   orbStyle: "builtin.orb-stack",
+  desktopChromeMode: "auto",
+  ambientClock: "auto",
   hotkeys: {
     toggleDrawer: "Shift+Space",
     newCard: "Ctrl+Alt+N",
@@ -436,7 +460,8 @@ export function normalizeSurfaceTokens(
   return normalized;
 }
 /**
- * 清理主题插件自定义 CSS 中的危险指令，防止外链加载与脚本执行
+ * 清理主题插件自定义 CSS 中的危险指令与禁用高开销 GPU 模糊属性，
+ * 防止外链加载、脚本执行以及大面积 backdrop-filter 导致显存飙升。
  */
 export function sanitizeThemeCss(cssText: string): string {
   return cssText
@@ -444,7 +469,66 @@ export function sanitizeThemeCss(cssText: string): string {
     .replace(/<\/?script[^>]*>/gi, "")
     .replace(/@import[^;]*;/gi, "")
     .replace(/url\(\s*['"]?\s*https?:[^)]*\)/gi, "none")
-    .replace(/expression\s*\((?:[^()]*|\([^()]*\))*\)/gi, "none");
+    .replace(/expression\s*\((?:[^()]*|\([^()]*\))*\)/gi, "none")
+    .replace(/(?:^|[;{\s])(?:-webkit-)?backdrop-filter\s*:[^;{}]*;?/gi, (m) =>
+      m.startsWith("{") ? "{" : "",
+    );
+}
+
+/** 归一化 Theme Pack v2 外观规格，缺省自动回退默认经典磨砂卡 + 悬浮球 */
+export function resolveThemeAppearance(theme?: LoadedTheme | null): ResolvedThemeAppearance {
+  const modeRaw = theme?.surface?.mode;
+  const mode: ThemeSurfaceMode =
+    modeRaw === "minimal" || modeRaw === "frameless" ? modeRaw : "card";
+  const itemRaw = theme?.surface?.itemSurface;
+  const itemSurface: ThemeItemSurface = itemRaw === "bare" ? "bare" : "pill";
+  const tileRaw = theme?.surface?.tileStyle;
+  const tileStyle: ThemeTileStyle = tileRaw === "icon-only" ? "icon-only" : "badge";
+  const chromeVisRaw = theme?.surface?.chromeVisibility;
+  const chromeVisibility: ThemeChromeVisibility =
+    chromeVisRaw === "hover" ? "hover" : "always";
+  const chromeKind: ThemeChromeKind =
+    theme?.chrome?.kind === "bottom-dock" ? "bottom-dock" : "orb";
+
+  return {
+    surface: {
+      mode,
+      itemSurface,
+      tileStyle,
+      chromeVisibility,
+    },
+    chrome: {
+      kind: chromeKind,
+      orbId: theme?.chrome?.orbId,
+    },
+    ambient: {
+      clock: Boolean(theme?.ambient?.clock),
+      clockStyle: theme?.ambient?.clockStyle === "thin" ? "thin" : "regular",
+      scrim: Boolean(theme?.ambient?.scrim),
+    },
+    layoutPreset: theme?.layoutPreset,
+  };
+}
+
+/** 结合用户设置偏好与当前激活主题，解析桌面端实际使用的控制岛形态 */
+export function resolveEffectiveDesktopChrome(
+  chromeMode: DesktopChromeMode | undefined,
+  theme?: LoadedTheme | null,
+): ThemeChromeKind {
+  if (chromeMode === "orb" || chromeMode === "bottom-dock") {
+    return chromeMode;
+  }
+  return resolveThemeAppearance(theme).chrome.kind;
+}
+
+/** 结合用户设置偏好与当前激活主题，解析是否启用桌面居中数字时钟 */
+export function resolveEffectiveAmbientClock(
+  clockMode: AmbientClockMode | undefined,
+  theme?: LoadedTheme | null,
+): boolean {
+  if (clockMode === "on") return true;
+  if (clockMode === "off") return false;
+  return resolveThemeAppearance(theme).ambient.clock;
 }
 
 /**
@@ -490,6 +574,12 @@ const BASE_TOKENS_LIGHT: Record<string, string> = {
   "--td-item-bg": "rgb(255 255 255 / 0.56)",
   "--td-card-border": "rgb(255 255 255 / 0.78)",
   "--td-card-radius": "14px",
+  "--td-card-shadow": "0 4px 12px rgb(15 23 42 / 0.09)",
+  "--td-hover-card-bg": "rgb(255 255 255 / 0.76)",
+  "--td-hover-card-border": "rgb(255 255 255 / 0.88)",
+  "--td-text-shadow": "none",
+  "--td-item-border": "transparent",
+  "--td-item-radius": "10px",
   "--td-scrim-rgb": "15 23 42",
   "--td-avatar-1": "#4f7cf0",
   "--td-avatar-2": "#d98a3d",
@@ -514,6 +604,12 @@ const BASE_TOKENS_DARK: Record<string, string> = {
   "--td-item-bg": "rgb(255 255 255 / 0.06)",
   "--td-card-border": "rgb(255 255 255 / 0.14)",
   "--td-card-radius": "14px",
+  "--td-card-shadow": "0 4px 12px rgb(15 23 42 / 0.24)",
+  "--td-hover-card-bg": "rgb(15 23 42 / 0.44)",
+  "--td-hover-card-border": "rgb(255 255 255 / 0.16)",
+  "--td-text-shadow": "none",
+  "--td-item-border": "transparent",
+  "--td-item-radius": "10px",
   "--td-scrim-rgb": "255 255 255",
   "--td-avatar-1": "#7aa2ff",
   "--td-avatar-2": "#ffb27a",
@@ -532,15 +628,33 @@ export function applyThemeTokens(
   doc: Document,
   tokens: Record<string, string>,
   cssText: string,
-  options?: { alpha?: number; fontFamily?: string; fontScale?: number },
+  options?: {
+    alpha?: number;
+    fontFamily?: string;
+    fontScale?: number;
+    appearance?: ResolvedThemeAppearance;
+  },
 ): void {
   const rootStyle = doc.documentElement.style;
   const normalized = normalizeSurfaceTokens(tokens);
   const scheme = schemeFromTokens(normalized);
+  const appearance = options?.appearance ?? resolveThemeAppearance(undefined);
   // 原生控件（日期/时间选择器）跟随主题明暗，避免深色卡片里冒出白色控件
   doc.documentElement.dataset.tdScheme = scheme;
+  // Theme Pack v2 语义挂钩（作用域通过 [data-window] 分流，桌面无框不误伤抽屉/设置）
+  doc.documentElement.dataset.tdSurface = appearance.surface.mode;
+  doc.documentElement.dataset.tdItemSurface = appearance.surface.itemSurface;
+  doc.documentElement.dataset.tdTileStyle = appearance.surface.tileStyle;
+  doc.documentElement.dataset.tdChromeVisibility = appearance.surface.chromeVisibility;
   // 先铺基线再叠主题：主题缺哪个令牌都不会留下"未定义 → 继承"的坑
   const merged = { ...baseTokensFor(scheme), ...normalized };
+  if (appearance.surface.mode === "frameless") {
+    merged["--td-card-shadow"] = normalized["--td-card-shadow"] ?? "none";
+    merged["--td-text-shadow"] =
+      normalized["--td-text-shadow"] ?? "0 2px 8px rgba(15, 23, 42, 0.62)";
+  } else if (appearance.surface.mode === "minimal") {
+    merged["--td-card-shadow"] = normalized["--td-card-shadow"] ?? "none";
+  }
   for (const [key, value] of Object.entries(merged)) {
     if (key.startsWith("--td-")) {
       rootStyle.setProperty(key, value);
@@ -605,6 +719,8 @@ export function applyThemeTokens(
  */
 export const THEME_TOKEN_NAMES: string[] = [
   ...new Set([
+    ...Object.keys(BASE_TOKENS_LIGHT),
+    ...Object.keys(BASE_TOKENS_DARK),
     ...BUILTIN_FALLBACK_THEMES.flatMap((theme) => Object.keys(theme.tokens)),
     ...SURFACE_TOKEN_MAP.flatMap(([source, rgbKey, alphaKey]) => [
       source,

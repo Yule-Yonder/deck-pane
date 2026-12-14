@@ -80,12 +80,18 @@ describe("主题令牌铁律", () => {
 });
 
 describe("主题基线令牌", () => {
-  it("新增的字体令牌都已登记到 THEME_TOKEN_NAMES 白名单", () => {
+  it("新增的字体与 v2 语义外观令牌都已登记到 THEME_TOKEN_NAMES 白名单", () => {
     for (const token of [
       "--td-font-family",
       "--td-font-scale",
       "--td-capsule-font-scale",
       "--td-font-mono",
+      "--td-card-shadow",
+      "--td-hover-card-bg",
+      "--td-hover-card-border",
+      "--td-text-shadow",
+      "--td-item-border",
+      "--td-item-radius",
     ]) {
       expect(THEME_TOKEN_NAMES, `${token} 未登记`).toContain(token);
     }

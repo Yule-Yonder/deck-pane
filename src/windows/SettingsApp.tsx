@@ -32,7 +32,10 @@ import { toggleDrawer } from "../shared/ipc";
 import { BUILTIN_ORB_SKIN_ID, resolveOrbSkinId } from "../shared/orbSkin";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { LoadedTheme } from "../shared/ipc";
-import { applyThemeTokens } from "../shared/themeEngine";
+import {
+  applyThemeTokens,
+  resolveThemeAppearance,
+} from "../shared/themeEngine";
 import { privacySetOptions, privacySetTimeout } from "../shared/ipc";
 import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
@@ -466,6 +469,7 @@ export function SettingsApp({
       alpha: settings.cardOpacity,
       fontFamily: settings.fontFamily,
       fontScale: settings.fontScale,
+      appearance: resolveThemeAppearance(activeTheme),
     });
   }, [activeTheme, settings.cardOpacity, settings.fontFamily, settings.fontScale]);
 

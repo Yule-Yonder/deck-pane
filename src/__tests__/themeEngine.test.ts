@@ -18,9 +18,13 @@ import {
   getAppliedFontFamily,
   getAppliedFontScale,
   normalizeSurfaceTokens,
+  resolveEffectiveAmbientClock,
+  resolveEffectiveDesktopChrome,
   resolveFontFamilyStack,
+  resolveThemeAppearance,
   resolveThemeDefaultOpacity,
   sanitizeFontFamilyName,
+  sanitizeThemeCss,
   splitColorToken,
 } from "../shared/themeEngine";
 
@@ -239,5 +243,76 @@ describe("全局字体设置", () => {
     );
     expect(style.getPropertyValue("--td-font-scale")).toBe("1");
     expect(getAppliedFontScale()).toBe(1);
+  });
+});
+
+describe("Theme Pack v2 外观解析与 CSS 净化", () => {
+  it("sanitizeThemeCss 禁用 backdrop-filter 但保留常规样式", () => {
+    const css =
+      ".x { backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(12px); color: red; }";
+    const cleaned = sanitizeThemeCss(css);
+    expect(cleaned).not.toContain("backdrop-filter");
+    expect(cleaned).toContain("color: red;");
+  });
+
+  it("resolveThemeAppearance 为 v1 主题自动回退经典卡面与悬浮球", () => {
+    const resolved = resolveThemeAppearance(BUILTIN_FALLBACK_THEMES[0]);
+    expect(resolved.surface).toEqual({
+      mode: "card",
+      itemSurface: "pill",
+      tileStyle: "badge",
+      chromeVisibility: "always",
+    });
+    expect(resolved.chrome.kind).toBe("orb");
+    expect(resolved.ambient).toEqual({
+      clock: false,
+      clockStyle: "regular",
+      scrim: false,
+    });
+  });
+
+  it("用户设置覆写优先于主题预设推荐值", () => {
+    const theme = {
+      id: "minimal-frameless",
+      name: "无框",
+      tokens: {},
+      css: "",
+      chrome: { kind: "bottom-dock" as const, orbId: "builtin.orb-halo" },
+      ambient: { clock: true, clockStyle: "thin" as const, scrim: false },
+    };
+    expect(resolveEffectiveDesktopChrome("auto", theme)).toBe("bottom-dock");
+    expect(resolveEffectiveDesktopChrome("orb", theme)).toBe("orb");
+    expect(resolveEffectiveAmbientClock("auto", theme)).toBe(true);
+    expect(resolveEffectiveAmbientClock("off", theme)).toBe(false);
+  });
+
+  it("applyThemeTokens 将 v2 语义挂钩写入 documentElement.dataset", () => {
+    const appearance = resolveThemeAppearance({
+      id: "frameless-test",
+      name: "Frameless",
+      tokens: { "--td-text-primary": "#ffffff" },
+      css: "",
+      surface: {
+        mode: "frameless",
+        itemSurface: "bare",
+        tileStyle: "icon-only",
+        chromeVisibility: "hover",
+      },
+      chrome: { kind: "bottom-dock" },
+      ambient: { clock: true, clockStyle: "thin", scrim: false },
+    });
+    applyThemeTokens(document, { "--td-text-primary": "#ffffff" }, "", {
+      appearance,
+    });
+    expect(document.documentElement.dataset.tdSurface).toBe("frameless");
+    expect(document.documentElement.dataset.tdItemSurface).toBe("bare");
+    expect(document.documentElement.dataset.tdTileStyle).toBe("icon-only");
+    expect(document.documentElement.dataset.tdChromeVisibility).toBe("hover");
+    expect(document.documentElement.style.getPropertyValue("--td-card-shadow")).toBe(
+      "none",
+    );
+    expect(
+      document.documentElement.style.getPropertyValue("--td-text-shadow"),
+    ).toContain("rgba");
   });
 });

@@ -32,7 +32,10 @@ import {
 import { removeCardWithoutReflow } from "./layoutEngine";
 import { appendLayoutHistorySnapshot } from "./layoutHistory";
 import { restoreCardsFromLayoutSnapshot } from "./layoutHistory";
-import { applyThemeTokens } from "./themeEngine";
+import {
+  applyThemeTokens,
+  resolveThemeAppearance,
+} from "./themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
 import { resolveActiveTheme } from "./themeEngine";
 import { resolveAvailableThemes } from "./themeEngine";
@@ -556,6 +559,7 @@ export function useCardWorkspace({
       alpha: settings.cardOpacity,
       fontFamily: settings.fontFamily,
       fontScale: settings.fontScale,
+      appearance: resolveThemeAppearance(activeTheme),
     });
   }, [activeTheme, settings.cardOpacity, settings.fontFamily, settings.fontScale]);
 

@@ -23,6 +23,7 @@ import {
   clampCapsuleFontScale,
   resolveActiveTheme,
   resolveAvailableThemes,
+  resolveThemeAppearance,
 } from "../shared/themeEngine";
 import {
   CAPSULE_COLLAPSED_HEIGHT,
@@ -95,6 +96,7 @@ export function CapsuleApp() {
       alpha: settings.cardOpacity,
       fontFamily: settings.fontFamily,
       fontScale: settings.fontScale,
+      appearance: resolveThemeAppearance(activeTheme),
     });
     // 胶囊是固定尺寸窗口（折叠态 220×44 / 展开态 380px 宽），
     // 字号缩放必须单独封顶 0.95 ~ 1.08，否则大字号会把动作按钮挤出边界。
