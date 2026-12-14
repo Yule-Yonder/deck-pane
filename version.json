@@ -8,5 +8,20 @@
     "合并桌面快捷整理自定义布局：磁贴支持方格墙与 3D 轨道两种排布，新增壁纸、个性化面板与格子尺寸/排序自定义，并将整块新界面的字号纳入全局缩放",
     "边缘与热区页签新增「抽屉触发方式」：可分别选择仅热区、仅全局快捷键或两者并存，并同步优化抽屉呼出与收起链路"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v1.1.3-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "9d7be44488f2b6b3d35a1c821328e7843aced7f790800063dde967c0495150b4",
+      "size": 6418448,
+      "sizeText": "6.12 MiB"
+    },
+    {
+      "name": "DeckPane-v1.1.3-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "25902a21136278cf35db3a3abcd1f11a7c28186091ed04d0110abb6da34d9170",
+      "size": 5371331,
+      "sizeText": "5.12 MiB"
+    }
+  ]
 }
