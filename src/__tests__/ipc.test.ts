@@ -9,6 +9,7 @@ import {
   insertClipboardEntry,
   isTauriRuntime,
   launchTool,
+  openFolderOrTerminal,
   listDesktopShortcuts,
   listenEvent,
   listenPluginsReloaded,
@@ -75,8 +76,9 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
 
     const settings = await loadSettings();
     expect(settings.dockEdge).toBe("right");
+    expect(settings.drawerTrigger).toBe("both");
     expect(settings.hotkeys).toEqual({
-      toggleDrawer: "Alt+\\",
+      toggleDrawer: "Shift+Space",
       newCard: "Ctrl+Alt+N",
       quickNote: "Ctrl+Alt+Q",
       globalSearch: "Ctrl+Alt+F",
@@ -95,6 +97,23 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
 
     expect(invoke).not.toHaveBeenCalled();
     expect(listen).not.toHaveBeenCalled();
+  });
+
+  it("只有工具或文件夹成功打开才通知当前窗口", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const success = vi.fn();
+    window.addEventListener("deck:launch-succeeded", success);
+    try {
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("失败"));
+      await expect(launchTool({ path: "test" })).rejects.toThrow("失败");
+      expect(success).not.toHaveBeenCalled();
+      vi.mocked(invoke).mockResolvedValue(undefined);
+      await launchTool({ path: "test" });
+      await openFolderOrTerminal("folder", false);
+      expect(success).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener("deck:launch-succeeded", success);
+    }
   });
 
   it("在 Tauri 运行时内按规范命令名与驼峰参数调用 invoke 与 listen", async () => {

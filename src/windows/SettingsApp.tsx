@@ -17,7 +17,7 @@ import { reminderCreateTest } from "../shared/ipc";
 import { listenSettingsUpdated } from "../shared/ipc";
 import { loadCards } from "../shared/ipc";
 import { loadLayoutHistory } from "../shared/ipc";
-import { loadSettings } from "../shared/ipc";
+import { loadHotkeyFailures, loadSettings } from "../shared/ipc";
 import { migrateLegacyPlugins, reloadPlugins } from "../shared/ipc";
 import { uninstallPlugin } from "../shared/ipc";
 import { checkPluginUpdates } from "../shared/ipc";
@@ -93,11 +93,33 @@ const HOTKEY_FIELDS: Array<{
   label: string;
   desc: string;
 }> = [
-  { key: "toggleDrawer", label: "呼出 / 收起抽屉", desc: "默认 Alt+\\" },
+  { key: "toggleDrawer", label: "呼出 / 收起抽屉", desc: "默认 Shift+Space，居中置顶" },
   { key: "newCard", label: "新建卡片", desc: "默认 Ctrl+Alt+N" },
   { key: "quickNote", label: "随笔速记", desc: "默认 Ctrl+Alt+Q" },
   { key: "globalSearch", label: "全局搜索", desc: "默认 Ctrl+Alt+F" },
 ];
+
+const TRIGGERS = [
+  { id: "edge", label: "仅鼠标悬停", detail: "从停靠边滑出" },
+  { id: "hotkey", label: "仅快捷键", detail: "在光标所在屏幕居中" },
+  { id: "both", label: "同时启用", detail: "两种方式均可呼出" },
+] as const;
+
+// 旧备份中两个入口各有一个热键。与本地设置迁移保持一致，优先保留用户改过的抽屉键。
+function importedHotkeys(source: DockSettings): HotkeyConfig {
+  const { desktopLauncher, ...saved } = (source.hotkeys ?? {}) as Partial<HotkeyConfig> & {
+    desktopLauncher?: string;
+  };
+  const keys = { ...DEFAULT_DOCK_SETTINGS.hotkeys, ...saved };
+  if (!source.drawerTrigger && (!saved.toggleDrawer || saved.toggleDrawer === "Alt+\\")) {
+    const candidate = desktopLauncher?.trim() || DEFAULT_DOCK_SETTINGS.hotkeys.toggleDrawer;
+    const taken = [keys.quickNote, keys.newCard, keys.globalSearch].some(
+      (key) => key.toLowerCase() === candidate.toLowerCase(),
+    );
+    keys.toggleDrawer = taken ? "Alt+\\" : candidate;
+  }
+  return keys;
+}
 
 const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta"]);
 
@@ -252,6 +274,23 @@ export function SettingsApp({
     null,
   );
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [registrationErrors, setRegistrationErrors] = useState<string[]>([]);
+  useEffect(() => {
+    if (activeTab !== "hotkeys" && activeTab !== "edge") return;
+    let active = true;
+    void loadHotkeyFailures().then(
+      (errors) => { if (active) setRegistrationErrors(errors); },
+      () => { if (active) setRegistrationErrors(["无法读取快捷键注册状态"]); },
+    );
+    return () => { active = false; };
+  }, [activeTab, settings.hotkeys, settings.drawerTrigger]);
+  useEffect(() => {
+    setHotkeyError(null);
+    setRecordingField(null);
+  }, [activeTab]);
+  const trigger = settings.drawerTrigger ?? "both";
+  const keyBinding = (field: HotkeyField) =>
+    settings.hotkeys[field] ?? DEFAULT_DOCK_SETTINGS.hotkeys[field] ?? "";
   const [dataDirDraft, setDataDirDraft] = useState(
     initialSettings?.customDataDir ?? "",
   );
@@ -536,7 +575,7 @@ export function SettingsApp({
     const conflictEntry = HOTKEY_FIELDS.find(
       (item) =>
         item.key !== field &&
-        settings.hotkeys[item.key].trim().toLowerCase() === normalizedCandidate,
+        keyBinding(item.key).trim().toLowerCase() === normalizedCandidate,
     );
 
     if (conflictEntry) {
@@ -557,6 +596,40 @@ export function SettingsApp({
     };
     void updateAndSaveSettings(next, `快捷键已更新为 ${formatted}`);
   };
+
+  const hotkeyRecorder = (key: HotkeyField) => {
+    const recording = recordingField === key;
+    return (
+      <button
+        type="button"
+        data-testid={`hotkey-recorder-${key}`}
+        onClick={() => {
+          setHotkeyError(null);
+          setRecordingField(recording ? null : key);
+        }}
+        onKeyDown={(e) => handleHotkeyKeyDown(key, e)}
+        className={`min-w-40 px-3 py-1.5 rounded-xl font-mono text-center border transition ${
+          recording
+            ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)] ring-2 ring-[var(--td-accent)]"
+            : "bg-[var(--td-card-bg)] text-[var(--td-text-primary)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+        }`}
+      >
+        {recording ? "请按下组合键（Esc 取消）" : keyBinding(key)}
+      </button>
+    );
+  };
+
+  const hotkeyNotices = (
+    <>
+      {registrationErrors.map((error) => (
+        <div key={error} role="alert" className="text-xs text-[var(--td-danger)]">
+          {HOTKEY_FIELDS.reduce((msg, field) => msg.replace(field.key + "(", field.label + "("), error)}
+          。请尝试其他组合键。
+        </div>
+      ))}
+      {hotkeyError && <div role="alert" className="text-[var(--td-danger)]">{hotkeyError}</div>}
+    </>
+  );
 
   const handleTogglePlugin = (pluginId: string) => {
     const exists = settings.enabledPlugins.includes(pluginId);
@@ -704,10 +777,7 @@ export function SettingsApp({
         const merged: DockSettings = {
           ...DEFAULT_DOCK_SETTINGS,
           ...parsed.settings,
-          hotkeys: {
-            ...DEFAULT_DOCK_SETTINGS.hotkeys,
-            ...(parsed.settings.hotkeys ?? {}),
-          },
+          hotkeys: importedHotkeys(parsed.settings),
           orbPosition: {
             ...DEFAULT_DOCK_SETTINGS.orbPosition,
             ...(parsed.settings.orbPosition ?? {}),
@@ -893,7 +963,7 @@ export function SettingsApp({
                   侧边滑出抽屉显示卡片
                 </h3>
                 <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  桌面整理菜单卡默认仅驻留桌面，可按需开启或隐藏任意卡片在侧边抽屉中的显示
+                  桌面快捷整理默认仅驻留桌面。这里的卡片选择同时适用于边缘和快捷键呼出的抽屉。
                 </p>
               </div>
               {cards.filter((c) => !c.hidden).length === 0 ? (
@@ -1234,9 +1304,53 @@ export function SettingsApp({
         {activeTab === "edge" && (
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
             <div>
-              <h2 className="text-sm font-semibold">边缘触发条与热区灵敏度</h2>
-              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                仅在停靠边中段 30%~70% 挂载 4px 原生感应条，避开屏幕四角与相邻显示器跨屏边
+              <h2 className="text-sm font-semibold">抽屉触发方式</h2>
+              <p className="mt-1 text-[0.6875rem] text-[var(--td-text-secondary)]">
+                两种方式打开同一个抽屉，共享卡片、排序和分页。可在「通用与双态」中选择显示的卡片。
+              </p>
+            </div>
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="抽屉触发方式">
+              {TRIGGERS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-label={option.label}
+                  aria-pressed={trigger === option.id}
+                  className={`rounded-xl p-3 text-left border transition ${
+                    trigger === option.id
+                      ? "border-[var(--td-accent)] bg-[var(--td-accent)] text-[var(--td-on-accent)]"
+                      : "border-[var(--td-card-border)] bg-[var(--td-item-bg)] hover:bg-[var(--td-card-bg)]"
+                  }`}
+                  onClick={() => {
+                    if (trigger === option.id) return;
+                    setHotkeyError(null);
+                    setRecordingField(null);
+                    void updateAndSaveSettings({ ...settings, drawerTrigger: option.id });
+                  }}
+                >
+                  <span className="block font-semibold">{option.label}</span>
+                  <span className="block text-[0.6875rem] mt-1 opacity-80">{option.detail}</span>
+                </button>
+              ))}
+            </div>
+            {trigger !== "edge" && (
+              <div className="flex gap-2 items-center justify-between">
+                <div>
+                  <div className="font-medium">呼出 / 收起抽屉</div>
+                  <div className="mt-1 text-[0.6875rem] text-[var(--td-text-secondary)]">
+                    点击按键框重新录制。居中置顶，按同一快捷键收起。
+                  </div>
+                </div>
+                {hotkeyRecorder("toggleDrawer")}
+              </div>
+            )}
+            {hotkeyNotices}
+            <div>
+              <h3 className="font-semibold">抽屉方向与热区</h3>
+              <p className="mt-1 text-[0.6875rem] text-[var(--td-text-secondary)]">
+                {trigger === "hotkey"
+                  ? "鼠标热区已关闭。停靠边仍决定抽屉的横向或纵向布局。"
+                  : "仅在停靠边中段 30%~70% 挂载 4px 原生感应条，避开屏幕四角与相邻显示器跨屏边"}
               </p>
             </div>
 
@@ -1339,7 +1453,7 @@ export function SettingsApp({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <fieldset disabled={trigger === "hotkey"} className="grid grid-cols-2 gap-4 disabled:opacity-50">
               <label className="block space-y-1.5">
                 <span className="font-medium text-[var(--td-text-secondary)]">
                   边缘悬停防抖延迟（ms）
@@ -1382,7 +1496,7 @@ export function SettingsApp({
                   className="w-full rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
                 />
               </label>
-            </div>
+            </fieldset>
           </section>
         )}
 
@@ -1414,48 +1528,24 @@ export function SettingsApp({
               </button>
             </div>
 
-            {hotkeyError && (
-              <div className="rounded-xl px-3 py-2 bg-[var(--td-item-bg)] border border-[var(--td-danger)] text-[var(--td-danger)]">
-                {hotkeyError}
-              </div>
-            )}
-
+            {hotkeyNotices}
             <div className="space-y-2.5">
-              {HOTKEY_FIELDS.map((field) => {
-                const isRecording = recordingField === field.key;
-                return (
-                  <div
-                    key={field.key}
-                    className="flex items-center justify-between p-3 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70"
-                  >
-                    <div>
-                      <div className="font-medium">{field.label}</div>
-                      <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                        {field.desc}
-                      </div>
+              {HOTKEY_FIELDS.map((field) => (
+                <div
+                  key={field.key}
+                  className="flex items-center justify-between p-3 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70"
+                >
+                  <div>
+                    <div className="font-medium">{field.label}</div>
+                    <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
+                      {field.key === "toggleDrawer" && trigger === "edge"
+                        ? "当前仅鼠标悬停，快捷键已停用。可在「边缘与热区」开启。"
+                        : field.desc}
                     </div>
-
-                    <button
-                      type="button"
-                      data-testid={`hotkey-recorder-${field.key}`}
-                      onClick={() => {
-                        setHotkeyError(null);
-                        setRecordingField(isRecording ? null : field.key);
-                      }}
-                      onKeyDown={(e) => handleHotkeyKeyDown(field.key, e)}
-                      className={`min-w-40 px-3 py-1.5 rounded-xl font-mono text-center border transition ${
-                        isRecording
-                          ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)] ring-2 ring-[var(--td-accent)]"
-                          : "bg-[var(--td-card-bg)] text-[var(--td-text-primary)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
-                      }`}
-                    >
-                      {isRecording
-                        ? "请按下组合键（Esc 取消）"
-                        : settings.hotkeys[field.key]}
-                    </button>
                   </div>
-                );
-              })}
+                  {hotkeyRecorder(field.key)}
+                </div>
+              ))}
             </div>
           </section>
         )}

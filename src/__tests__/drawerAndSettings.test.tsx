@@ -21,6 +21,7 @@ const ipcMocks = vi.hoisted(() => ({
   loadLayoutHistory: vi.fn(),
   saveLayoutHistory: vi.fn(),
   loadSettings: vi.fn(),
+  loadHotkeyFailures: vi.fn(async (): Promise<string[]> => []),
   saveSettings: vi.fn(),
   listPlugins: vi.fn(),
   migrateLegacyPlugins: vi.fn(),
@@ -90,6 +91,7 @@ vi.mock("../shared/ipc", () => ({
   loadLayoutHistory: ipcMocks.loadLayoutHistory,
   saveLayoutHistory: ipcMocks.saveLayoutHistory,
   loadSettings: ipcMocks.loadSettings,
+  loadHotkeyFailures: ipcMocks.loadHotkeyFailures,
   saveSettings: ipcMocks.saveSettings,
   listPlugins: ipcMocks.listPlugins,
   migrateLegacyPlugins: ipcMocks.migrateLegacyPlugins,
@@ -147,7 +149,7 @@ const baseSettings: DockSettings = {
     yPct: 0.85,
   },
   hotkeys: {
-    toggleDrawer: "Alt+\\",
+    toggleDrawer: "Shift+Space",
     newCard: "Ctrl+Alt+N",
     quickNote: "Ctrl+Alt+Q",
     globalSearch: "Ctrl+Alt+F",
@@ -376,6 +378,37 @@ describe("DrawerApp 与 EdgeDrawerBar 行为验证", () => {
     const containerHorizontal = await screen.findByTestId("drawer-cards-container");
     expect(containerHorizontal.className).toContain("flex-row");
     expect(containerHorizontal.className).toContain("overflow-x-auto");
+  });
+
+  it("两种触发复用抽屉，居中时取消离开计时，启动成功或 Esc 收起", async () => {
+    render(<DrawerApp />);
+    await screen.findByText("开发工具箱");
+    const root = screen.getByTestId("drawer-root");
+    const shown = ipcMocks.listenDrawerShown.mock.calls.at(-1)![0] as (centered: boolean) => void;
+    const before = screen.getByTestId("drawer-cards-container").textContent;
+    vi.useFakeTimers();
+    fireEvent.mouseLeave(root);
+    act(() => shown(true));
+    expect(screen.getByRole("searchbox")).toHaveFocus();
+    expect(screen.getByTestId("drawer-cards-container").textContent).toBe(before);
+    fireEvent.mouseLeave(root);
+    act(() => vi.advanceTimersByTime(500));
+    expect(ipcMocks.hideDrawer).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("deck:launch-succeeded")); });
+    expect(ipcMocks.hideDrawer).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); });
+    expect(ipcMocks.hideDrawer).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByTitle("钉住抽屉"));
+    act(() => { window.dispatchEvent(new Event("deck:launch-succeeded")); });
+    expect(ipcMocks.hideDrawer).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByTitle("钉住抽屉"));
+    act(() => shown(false));
+    expect(screen.getByRole("searchbox")).not.toHaveFocus();
+    act(() => { window.dispatchEvent(new Event("deck:launch-succeeded")); });
+    expect(ipcMocks.hideDrawer).toHaveBeenCalledTimes(2);
+    fireEvent.mouseLeave(root);
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(ipcMocks.hideDrawer).toHaveBeenCalledTimes(3);
   });
 
   it("在未钉住且无输入聚焦和弹窗时允许自动隐藏，钉住/输入聚焦/弹窗打开时阻止自动隐藏", async () => {
@@ -609,6 +642,26 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       );
     });
   });
+  it("边缘页选择触发方式，并与全局快捷键共享同一组录制值", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "边缘与热区" }));
+    expect(screen.getByRole("button", { name: "同时启用" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "仅鼠标悬停" }));
+    expect(screen.queryByTestId("hotkey-recorder-toggleDrawer")).toBeNull();
+    expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({drawerTrigger: "edge"}));
+    fireEvent.click(screen.getByRole("button", { name: "仅快捷键" }));
+    const recorder = screen.getByTestId("hotkey-recorder-toggleDrawer");
+    expect(recorder).toHaveTextContent("Shift+Space");
+    fireEvent.click(recorder);
+    fireEvent.keyDown(recorder, { key: " ", code: "Space", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ drawerTrigger: "hotkey", hotkeys: expect.objectContaining({ toggleDrawer: "Ctrl+Shift+Space" }) }),
+    ));
+    fireEvent.click(screen.getByRole("button", { name: "全局快捷键" }));
+    expect(screen.getByTestId("hotkey-recorder-toggleDrawer")).toHaveTextContent("Ctrl+Shift+Space");
+    expect(screen.queryByText("桌面快捷启动")).not.toBeInTheDocument();
+  });
+
   it("全局快捷键录制器拒绝跨动作重复热键并接受唯一有效热键", async () => {
     render(<SettingsApp />);
     await screen.findByRole("button", { name: "全局快捷键" });

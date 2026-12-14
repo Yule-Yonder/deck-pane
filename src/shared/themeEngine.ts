@@ -92,6 +92,7 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
 export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   themeId: "light-frosted",
   dockEdge: "right",
+  drawerTrigger: "both",
   hoverDebounceMs: 120,
   hideDelayMs: 300,
   fullscreenQuiet: true,
@@ -106,7 +107,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   },
   orbStyle: "builtin.orb-stack",
   hotkeys: {
-    toggleDrawer: "Alt+\\",
+    toggleDrawer: "Shift+Space",
     newCard: "Ctrl+Alt+N",
     quickNote: "Ctrl+Alt+Q",
     globalSearch: "Ctrl+Alt+F",

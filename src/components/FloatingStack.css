@@ -44,7 +44,7 @@
   cursor: grabbing;
 }
 .fs-orb__glyph {
-  font-size: 21px;
+  font-size: 1.3125rem;
   line-height: 1;
 }
 .fs-orb__count {
@@ -57,7 +57,7 @@
   background: var(--td-accent);
   color: var(--td-on-accent);
   border: 2px solid var(--td-card-bg);
-  font-size: 10px;
+  font-size: 0.625rem;
   font-weight: 700;
   text-align: center;
   line-height: 1;
@@ -139,11 +139,11 @@
   display: grid;
   place-items: center;
   background: var(--td-item-bg);
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 700;
 }
 .fs-action__label {
-  font-size: 9px;
+  font-size: 0.5625rem;
   color: var(--td-text-muted);
   white-space: nowrap;
 }
@@ -162,16 +162,16 @@
 }
 .fs-eyebrow {
   color: var(--td-text-muted);
-  font-size: 8px;
+  font-size: 0.5rem;
   letter-spacing: 0.14em;
   margin-bottom: 2px;
 }
 .fs-pages__header strong {
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .fs-counter {
   color: var(--td-accent);
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
@@ -179,7 +179,7 @@
   color: var(--td-text-muted);
   font-style: normal;
   margin: 0 3px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .fs-stack {
   position: relative;
@@ -225,7 +225,7 @@
   justify-content: space-between;
 }
 .fs-page-card__top b {
-  font-size: 19px;
+  font-size: 1.1875rem;
   letter-spacing: -0.04em;
 }
 .fs-current-mark,
@@ -234,7 +234,7 @@
   padding: 3px 7px;
   background: var(--td-accent);
   color: var(--td-on-accent);
-  font-size: 9px;
+  font-size: 0.5625rem;
   font-weight: 700;
 }
 .fs-auto-mark {
@@ -284,14 +284,14 @@
   grid-column: span 2;
 }
 .fs-page-card__name {
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .fs-page-card__meta {
-  font-size: 9px;
+  font-size: 0.5625rem;
   color: var(--td-text-muted);
 }
 .fs-pages__footer {
@@ -302,7 +302,7 @@
   border: 0;
   background: transparent;
   color: var(--td-accent);
-  font-size: 10px;
+  font-size: 0.625rem;
   font-weight: 700;
   cursor: pointer;
   padding: 5px 2px;
@@ -354,7 +354,7 @@
 }
 .fs-list-row__number {
   color: var(--td-accent);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 800;
 }
 .fs-list-row__text {
@@ -364,14 +364,14 @@
   gap: 2px;
 }
 .fs-list-row__text strong {
-  font-size: 11px;
+  font-size: 0.6875rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .fs-list-row__text small {
   color: var(--td-text-muted);
-  font-size: 9px;
+  font-size: 0.5625rem;
 }
 .fs-rename {
   width: 100%;
@@ -382,7 +382,7 @@
   color: var(--td-text-primary);
   padding: 4px 6px;
   outline: none;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .fs-rename--list {
   position: absolute;

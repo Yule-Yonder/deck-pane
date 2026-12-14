@@ -1,0 +1,131 @@
+.orbit-background::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    rgb(var(--td-card-rgb) / 0.94),
+    rgb(var(--td-card-rgb) / 0.65) 56px,
+    transparent 38%,
+    transparent 86%,
+    rgb(var(--td-card-rgb) / 0.35)
+  );
+}
+
+.orbit-scene {
+  height: clamp(48px, 9vh, 88px);
+}
+.orbit-scene span {
+  background: linear-gradient(transparent, rgb(7 20 43 / 0.85));
+  text-shadow: 0 1px 3px #000;
+}
+.orbit-scene[aria-pressed="true"] {
+  outline: 2px solid var(--td-accent);
+  outline-offset: 1px;
+}
+.organizer-wall-editor .td-surface-item > button {
+  background-color: rgb(var(--td-card-rgb) / 0.92);
+}
+.organizer-3d {
+  container-type: inline-size;
+  min-height: 235px;
+}
+.orbit-footer {
+  align-self: center;
+  max-width: 100%;
+  padding-inline: 4px;
+  border-radius: 12px;
+}
+.orbit-footer > div:focus-within {
+  outline: 2px solid var(--td-accent);
+  border-radius: 4px;
+}
+.orbit-background ~ div .orbit-footer,
+.orbit-background ~ div .organizer-tools {
+  background-color: rgb(var(--td-card-rgb) / 0.85);
+  border-radius: 10px;
+}
+.orbit-background ~ div .orbit-stage {
+  background: transparent;
+}
+.orbit-background ~ div .orbit-card {
+  background-color: rgb(var(--td-card-rgb) / 0.95);
+}
+.orbit-card[data-front="false"] .orbit-items {
+  opacity: 0.56;
+}
+.organizer-orbit[data-style="gallery"] .orbit-card {
+  inset: 6% 18%;
+}
+.organizer-orbit[data-style="fan"] .orbit-card {
+  inset: 17% 14% 4%;
+  transform-origin: 50% 100%;
+}
+.organizer-orbit {
+  container: orbit / size;
+  overscroll-behavior: contain;
+  user-select: none;
+}
+.orbit-stage {
+  isolation: isolate;
+  perspective: 850px;
+  perspective-origin: 50% 48%;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    rgb(var(--td-accent-rgb) / 0.25),
+    rgb(var(--td-accent-rgb) / 0.04) 80%
+  );
+  cursor: grab;
+  touch-action: pan-y;
+}
+.orbit-stage:active {
+  cursor: grabbing;
+}
+.orbit-card[data-color="1"] {
+  --orbit-tone: var(--td-avatar-3);
+}
+.orbit-card[data-color="2"] {
+  --orbit-tone: var(--td-avatar-2);
+}
+.orbit-card[data-color="3"] {
+  --orbit-tone: var(--td-avatar-4);
+}
+.orbit-card {
+  --orbit-tone: var(--td-accent);
+  position: absolute;
+  inset: 14% 18% 11%;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  background:
+    linear-gradient(
+      150deg,
+      color-mix(in srgb, var(--orbit-tone) 20%, transparent),
+      transparent 76%
+    ),
+    rgb(var(--td-card-rgb));
+  border: 1px solid color-mix(in srgb, var(--orbit-tone) 34%, transparent);
+  box-shadow: 0 8px 22px rgb(var(--td-scrim-rgb) / 0.16);
+}
+.orbit-card[data-front="false"] {
+  cursor: pointer;
+  background:
+    linear-gradient(
+      160deg,
+      color-mix(in srgb, var(--orbit-tone) 36%, transparent),
+      transparent 90%
+    ),
+    rgb(var(--td-card-rgb));
+}
+.orbit-card[data-front="false"] .orbit-items {
+  pointer-events: none;
+}
+.orbit-items {
+  overscroll-behavior: contain;
+}
+@container orbit (height < 260px) {
+  .organizer-orbit[data-style] .orbit-card {
+    inset: 5% 12%;
+    padding: 7px;
+  }
+}

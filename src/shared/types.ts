@@ -112,6 +112,7 @@ export type OrbStyle = string;
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
+  drawerTrigger?: "edge" | "hotkey" | "both";
   hoverDebounceMs: number;
   hideDelayMs: number;
   fullscreenQuiet: boolean;
@@ -249,12 +250,20 @@ export type LayoutHistoryReason =
   | "before_restore"
   | "manual_save";
 
-/** 单张卡片在布局历史中的纯几何快照（不包含条目/邮件/随笔等业务数据） */
+/** 单张卡片的几何信息与快捷整理布局，不包含邮件、随笔等业务数据。 */
 export interface LayoutHistoryCardSnapshot {
   cardId: string;
   title: string;
   kind: CardKind;
   pluginTypeId?: string;
+  organizer?: {
+    organizerMode: "custom" | "auto" | "orbit";
+    organizerLayout?: import("./organizerLayout").OrganizerLayout;
+    orbitStyle?: import("./organizerLayout").OrbitStyle;
+    orbitBackground?: import("./organizerLayout").AreaWallpaper;
+    tileView: "flow" | "grid";
+    tileSize: OrganizerTileSize;
+  };
   hidden: boolean;
   collapsed?: boolean;
   drawerOrder: number;

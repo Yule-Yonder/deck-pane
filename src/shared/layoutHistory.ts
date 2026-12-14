@@ -1,4 +1,6 @@
-// 桌面布局历史记录引擎：快照构建、连续调整防刷屏合并、去重裁剪与纯几何恢复（不回滚业务数据）
+// 桌面布局历史记录引擎，恢复几何位置和快捷整理布局，不回滚业务数据。
+import { readOrganizerLayout, readOrbitStyle, readWallpaper } from "./organizerLayout";
+import { clampOrganizerTileSize } from "./metroTileStyle";
 import { desktopRectsOverlap, findEmptyDesktopSlot } from "./layoutEngine";
 import { migrateLegacyRect } from "./viewportMigration";
 import { placeWithVerticalExpansion } from "./smartSlot";
@@ -42,12 +44,35 @@ export interface RecordSnapshotOutput {
   nextManualSessionAtMs: number | null;
 }
 
-/** 生成卡片布局纯几何指纹，用于快速判重 */
+type OrganizerDetails = NonNullable<LayoutHistoryCardSnapshot["organizer"]>;
+
+// 只提取影响显示的字段。不要把系统图标显隐、打开方式等其他插件配置带入历史。
+export function readOrganizerDetails(
+  cfg: Record<string, unknown> | OrganizerDetails | undefined,
+  tileSize?: CardInstance["tileSize"],
+): OrganizerDetails {
+  return {
+    organizerMode: cfg?.organizerMode === "custom" || cfg?.organizerMode === "orbit" ? cfg.organizerMode : "auto",
+    orbitStyle: readOrbitStyle(cfg?.orbitStyle),
+    orbitBackground: readWallpaper(cfg?.orbitBackground, true),
+    organizerLayout: cfg?.organizerLayout == null ? undefined : readOrganizerLayout(cfg.organizerLayout),
+    tileView: cfg?.tileView === "grid" ? "grid" : "flow",
+    tileSize: clampOrganizerTileSize(tileSize),
+  };
+}
+
+function organizerDetails(card: Pick<CardInstance, "pluginTypeId" | "pluginConfig" | "tileSize">) {
+  return card.pluginTypeId === "desktop-organizer"
+    ? readOrganizerDetails(card.pluginConfig, card.tileSize)
+    : undefined;
+}
+
+/** 生成布局指纹，用于快速判重 */
 export function buildLayoutSignature(
   cards: ReadonlyArray<
     Pick<
       CardInstance,
-      "id" | "hidden" | "collapsed" | "desktopLayout"
+      "id" | "hidden" | "collapsed" | "desktopLayout" | "pluginTypeId" | "pluginConfig" | "tileSize"
     >
   >,
 ): string {
@@ -55,7 +80,8 @@ export function buildLayoutSignature(
     .sort((a, b) => a.id.localeCompare(b.id))
     .map(
       (c) =>
-        `${c.id}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${c.desktopLayout.page ?? 0}:${c.desktopLayout.canvasY ?? "legacy"}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}`,
+        `${c.id}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${c.desktopLayout.page ?? 0}:${c.desktopLayout.canvasY ?? "legacy"}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}` +
+        (JSON.stringify(organizerDetails(c)) ?? ""),
     )
     .join("|");
 }
@@ -65,7 +91,8 @@ function buildSnapshotSignature(cards: LayoutHistoryCardSnapshot[]): string {
     .sort((a, b) => a.cardId.localeCompare(b.cardId))
     .map(
       (c) =>
-        `${c.cardId}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${c.desktopLayout.page ?? 0}:${c.desktopLayout.canvasY ?? "legacy"}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}`,
+        `${c.cardId}:${c.hidden ? 1 : 0}:${c.collapsed ? 1 : 0}:${c.desktopLayout.page ?? 0}:${c.desktopLayout.canvasY ?? "legacy"}:${Math.round(c.desktopLayout.xPct * 1000)}:${Math.round(c.desktopLayout.yPct * 1000)}:${Math.round(c.desktopLayout.width)}:${Math.round(c.desktopLayout.height)}` +
+        (c.organizer ? JSON.stringify(readOrganizerDetails(c.organizer, c.organizer.tileSize)) : ""),
     )
     .join("|");
 }
@@ -88,6 +115,7 @@ export function isLayoutMeaningfullyDifferent(
     if (!next) {
       return true;
     }
+    if (JSON.stringify(organizerDetails(prev)) !== JSON.stringify(organizerDetails(next))) return true;
     if (Boolean(prev.hidden) !== Boolean(next.hidden)) {
       return true;
     }
@@ -140,7 +168,7 @@ function readLayoutMeta(viewportWidth: number) {
   };
 }
 
-/** 从卡片集合抽取纯布局快照（不含条目内容/凭据/配置数据） */
+/** 只提取布局字段，不包含条目内容和凭据。 */
 export function createLayoutSnapshotEntry(
   cards: CardInstance[],
   reason: LayoutHistoryReason,
@@ -178,6 +206,7 @@ export function createLayoutSnapshotEntry(
       title: card.title,
       kind: card.kind,
       pluginTypeId: card.pluginTypeId,
+      organizer: organizerDetails(card),
       hidden: Boolean(card.hidden),
       collapsed: Boolean(card.collapsed),
       drawerOrder: card.drawerOrder,
@@ -292,7 +321,7 @@ export function appendLayoutHistorySnapshot({
 
 /**
  * 将布局快照还原到当前卡片列表中：
- * - 仅还原几何坐标、尺寸、隐藏/折叠状态，绝不回滚卡片内部业务数据（随笔/待办/邮箱/保险箱等）；
+ * - 还原几何坐标、尺寸、隐藏/折叠状态和快捷整理布局，保留卡片业务数据。
  * - 快照之后新建的卡片保留在原位；若与已还原卡片冲突，则自动避让到不重叠空位。
  */
 export function restoreCardsFromLayoutSnapshot(
@@ -329,6 +358,11 @@ export function restoreCardsFromLayoutSnapshot(
       drawerOrder: snap.drawerOrder,
       desktopLayout: { ...(migrated ?? snap.desktopLayout) },
     };
+    if (card.pluginTypeId === "desktop-organizer" && snap.pluginTypeId === card.pluginTypeId && snap.organizer) {
+      const { tileSize, ...config } = readOrganizerDetails(snap.organizer, snap.organizer.tileSize);
+      nextCard.pluginConfig = { ...card.pluginConfig, ...config };
+      nextCard.tileSize = tileSize;
+    }
     if (!nextCard.hidden) {
       restoredVisible.push(nextCard);
     }

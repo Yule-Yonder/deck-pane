@@ -1,6 +1,7 @@
 // 存储、插件、邮箱、提醒调度与 Win32 桌面双态引擎模块声明
 pub mod commands;
 pub mod mail;
+mod organizer_wallpaper;
 pub mod plugins;
 pub mod reminders;
 pub mod storage;
@@ -8,6 +9,7 @@ pub mod win32;
 
 use crate::commands::AppState;
 use crate::commands::DockSettingsData;
+use crate::commands::DrawerTrigger;
 use crate::commands::VaultSession;
 use crate::plugins::loader::scan_plugin_dirs;
 use crate::storage::clipboard_db::ClipboardDb;
@@ -64,7 +66,9 @@ pub struct RuntimeHandles {
     pub hit_test_hook: Option<HitTestHookHandle>,
     pub foreground_watcher: Option<ForegroundWatcherHandle>,
     pub hotkey_listener: Option<HotkeyListenerHandle>,
+    pub hotkey_failures: Vec<String>,
     pub edge_handle: Option<EdgeHandleWindow>,
+    desktop_active: Arc<AtomicBool>,
     pub autostart_menu_item: Option<CheckMenuItem<tauri::Wry>>,
 }
 
@@ -251,33 +255,92 @@ fn start_display_change_worker(app: AppHandle, rx: std::sync::mpsc::Receiver<()>
     });
 }
 
+/// 保留系统实际拒绝的热键，便于在设置中提示其他程序占用的组合键。
+#[tauri::command]
+fn hotkey_failures(state: tauri::State<'_, Mutex<RuntimeHandles>>) -> Result<Vec<String>, String> {
+    state
+        .lock()
+        .map(|handles| handles.hotkey_failures.clone())
+        .map_err(|_| "运行时句柄锁已损坏".to_string())
+}
+
+/// 关闭悬停时销毁原生热区，避免透明窗口继续占用屏幕边缘。
+fn sync_edge_handle(app: &AppHandle, handles: &mut RuntimeHandles, settings: &DockSettingsData) {
+    if settings.drawer_trigger == DrawerTrigger::Hotkey {
+        handles.edge_handle.take();
+        return;
+    }
+    if let Some(edge) = handles.edge_handle.as_ref() {
+        edge.update_runtime_options(settings.hover_debounce_ms, settings.fullscreen_quiet);
+        return;
+    }
+    let edge_app = app.clone();
+    let active = Arc::clone(&handles.desktop_active);
+    let edge = EdgeHandleWindow::spawn(
+        resolve_primary_screen_rect(app),
+        settings.dock_edge,
+        Arc::clone(&active),
+        settings.hover_debounce_ms,
+        settings.fullscreen_quiet,
+        move || {
+            if active.load(Ordering::Acquire) {
+                return;
+            }
+            // 创建 WebView 需等待主线程，不能阻塞原生热区消息循环。
+            let app = edge_app.clone();
+            std::thread::spawn(move || {
+                if app
+                    .get_webview_window("drawer")
+                    .is_some_and(|w| w.is_visible().unwrap_or(false))
+                {
+                    return;
+                }
+                if commands::show_drawer_window(&app).is_ok() {
+                    let _ = app.emit("dual-mode:edge-triggered", ());
+                }
+            });
+        },
+    );
+    match edge {
+        Ok(handle) => handles.edge_handle = Some(handle),
+        Err(err) => eprintln!("创建边缘热区失败：{err}"),
+    }
+}
+
 /// 启动全局快捷键监听线程并绑定应用事件派发
 fn spawn_app_hotkey_listener(
     app: &AppHandle,
     config: HotkeyConfig,
+    trigger: DrawerTrigger,
 ) -> Result<(HotkeyListenerHandle, Vec<String>), String> {
     let hk_app = app.clone();
-    start_hotkey_listener(config, move |action| match action {
-        HotkeyAction::ToggleDrawer => {
-            let app = hk_app.clone();
-            std::thread::spawn(move || {
-                let _ = commands::toggle_drawer_window(&app);
-            });
-        }
-        HotkeyAction::NewCard => {
-            let _ = hk_app.emit("hotkey:new-card", ());
-        }
-        HotkeyAction::QuickNote => {
-            let _ = hk_app.emit("hotkey:quick-note", ());
-        }
-        HotkeyAction::GlobalSearch => {
-            let app = hk_app.clone();
-            std::thread::spawn(move || {
-                let _ = commands::show_drawer_window(&app);
-                let _ = app.emit("hotkey:global-search", ());
-            });
-        }
-    })
+    start_hotkey_listener(
+        config,
+        trigger != DrawerTrigger::Edge,
+        move |action| match action {
+            HotkeyAction::ToggleDrawer => {
+                let app = hk_app.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = commands::toggle_centered_drawer(&app) {
+                        eprintln!("居中呼出抽屉失败：{err}");
+                    }
+                });
+            }
+            HotkeyAction::NewCard => {
+                let _ = hk_app.emit("hotkey:new-card", ());
+            }
+            HotkeyAction::QuickNote => {
+                let _ = hk_app.emit("hotkey:quick-note", ());
+            }
+            HotkeyAction::GlobalSearch => {
+                let app = hk_app.clone();
+                std::thread::spawn(move || {
+                    let _ = commands::show_drawer_window(&app);
+                    let _ = app.emit("hotkey:global-search", ());
+                });
+            }
+        },
+    )
 }
 
 /// 在设置保存后热重载边缘触发位置、全局热键监听并同步托盘自启勾选状态
@@ -298,10 +361,7 @@ pub fn apply_runtime_settings_reload(
         let _ = autostart_item.set_checked(settings.autostart);
     }
 
-    // 无条件热更新边缘防抖延迟与全屏免打扰开关，确保不更改停靠边时也能立即生效
-    if let Some(edge_win) = handles.edge_handle.as_ref() {
-        edge_win.update_runtime_options(settings.hover_debounce_ms, settings.fullscreen_quiet);
-    }
+    sync_edge_handle(app, &mut handles, settings);
 
     if edge_changed {
         if let Some(edge_win) = handles.edge_handle.as_mut() {
@@ -319,8 +379,13 @@ pub fn apply_runtime_settings_reload(
         if let Some(mut old_hotkeys) = handles.hotkey_listener.take() {
             old_hotkeys.stop();
         }
-        let (new_hotkeys, _failed) = spawn_app_hotkey_listener(app, settings.hotkeys.clone())?;
-        handles.hotkey_listener = Some(new_hotkeys);
+        match spawn_app_hotkey_listener(app, settings.hotkeys.clone(), settings.drawer_trigger) {
+            Ok((new_hotkeys, failed)) => {
+                handles.hotkey_failures = failed;
+                handles.hotkey_listener = Some(new_hotkeys);
+            }
+            Err(err) => handles.hotkey_failures = vec![err],
+        }
     }
 
     Ok(())
@@ -585,7 +650,7 @@ pub fn run() {
                 autostart_menu_item: Some(autostart_menu_item),
                 ..Default::default()
             };
-            let desktop_active = Arc::new(AtomicBool::new(false));
+            let desktop_active = Arc::clone(&handles.desktop_active);
             let fg_hit_tracker = hit_tracker.clone();
             #[allow(unused_mut)]
             let mut desktop_hwnd_raw: isize = 0;
@@ -649,36 +714,14 @@ pub fn run() {
                 handles.foreground_watcher = Some(watcher);
             }
 
-            let edge_app = app.handle().clone();
-            let edge_desktop_active = Arc::clone(&desktop_active);
-            let primary_rect = resolve_primary_screen_rect(app.handle());
-            if let Ok(edge_win) = EdgeHandleWindow::spawn(
-                primary_rect,
-                settings.dock_edge,
-                Arc::clone(&desktop_active),
-                settings.hover_debounce_ms,
-                settings.fullscreen_quiet,
-                move || {
-                    // 桌面壁纸态激活期间边缘触发条休眠，避免触发抽屉
-                    if edge_desktop_active.load(Ordering::Acquire) {
-                        return;
-                    }
-                    // 抽屉的创建/唤醒要在主线程完成，且 with_webview 会阻塞等待；
-                    // 绝不能在边缘窗口的 WndProc 线程里同步做，否则消息队列被堵死、整窗「未响应」
-                    let edge_app = edge_app.clone();
-                    std::thread::spawn(move || {
-                        let _ = commands::show_drawer_window(&edge_app);
-                        let _ = edge_app.emit("dual-mode:edge-triggered", ());
-                    });
-                },
-            ) {
-                handles.edge_handle = Some(edge_win);
-            }
-
-            if let Ok((hk_handle, _failed)) =
-                spawn_app_hotkey_listener(app.handle(), settings.hotkeys)
+            sync_edge_handle(app.handle(), &mut handles, &settings);
+            match spawn_app_hotkey_listener(app.handle(), settings.hotkeys, settings.drawer_trigger)
             {
-                handles.hotkey_listener = Some(hk_handle);
+                Ok((hk_handle, failed)) => {
+                    handles.hotkey_listener = Some(hk_handle);
+                    handles.hotkey_failures = failed;
+                }
+                Err(err) => handles.hotkey_failures = vec![err],
             }
 
             #[cfg(windows)]
@@ -706,6 +749,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            hotkey_failures,
             commands::load_cards,
             commands::save_cards,
             commands::reminder_preview,
@@ -762,10 +806,13 @@ pub fn run() {
             commands::restore_desktop_icons_if_dirty,
             commands::update_desktop_hit_rects,
             commands::toggle_drawer,
+            commands::drawer_centered,
             commands::hide_drawer,
             commands::get_adjacent_edges,
             commands::open_settings_window,
             commands::read_wallpaper_info,
+            organizer_wallpaper::save_organizer_wallpaper,
+            organizer_wallpaper::load_organizer_wallpaper,
             commands::query_clipboard_history,
             commands::toggle_clipboard_pin,
             commands::insert_clipboard_entry,

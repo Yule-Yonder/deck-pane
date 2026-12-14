@@ -346,7 +346,7 @@ export interface IpcEventMap {
   "hotkey:global-search": void;
   "dual-mode:foreground-changed": boolean;
   "dual-mode:edge-triggered": void;
-  "drawer:shown": void;
+  "drawer:shown": boolean;
   "settings:navigate-tab": string;
   "ui:open-backup": void;
 }
@@ -444,6 +444,11 @@ export function loadSettings(): Promise<DockSettings> {
     hotkeys: { ...DEFAULT_DOCK_SETTINGS.hotkeys },
     enabledPlugins: [...DEFAULT_DOCK_SETTINGS.enabledPlugins],
   }));
+}
+
+/** 读取实际注册结果，区分已保存的设置与系统可用的热键。 */
+export function loadHotkeyFailures(): Promise<string[]> {
+  return safeInvoke("hotkey_failures", undefined, () => []);
 }
 
 /** 保存应用全局设置并同步运行时状态 */
@@ -557,8 +562,8 @@ export function copyVaultSecretAndScheduleClear(id: string): Promise<void> {
 }
 
 /** 启动本地工具或脚本 */
-export function launchTool(params: LaunchToolParams): Promise<void> {
-  return safeInvoke(
+export async function launchTool(params: LaunchToolParams): Promise<void> {
+  await safeInvoke(
     "launch_tool",
     {
       path: params.path,
@@ -568,6 +573,8 @@ export function launchTool(params: LaunchToolParams): Promise<void> {
     },
     () => undefined,
   );
+  // 只通知本窗口，避免从桌面启动时误收起抽屉。
+  window.dispatchEvent(new Event("deck:launch-succeeded"));
 }
 
 /** 把配置备份 JSON 写入数据目录下的 backups/，返回完整路径 */
@@ -585,15 +592,16 @@ export function openDataDir(): Promise<string> {
 }
 
 /** 打开目标文件夹或终端 */
-export function openFolderOrTerminal(
+export async function openFolderOrTerminal(
   path: string,
   openTerminal: boolean,
 ): Promise<void> {
-  return safeInvoke(
+  await safeInvoke(
     "open_folder_or_terminal",
     { path, openTerminal },
     () => undefined,
   );
+  window.dispatchEvent(new Event("deck:launch-succeeded"));
 }
 
 /** 抓取网页标题与图标元数据 */
@@ -643,6 +651,15 @@ export function openSettingsWindow(tab?: string): Promise<void> {
 /** 读取当前系统壁纸路径 */
 export function readWallpaperInfo(): Promise<WallpaperInfo> {
   return safeInvoke("read_wallpaper_info", undefined, () => ({ path: null }));
+}
+
+/** 壁纸只接受前端压缩好的静态图片，布局里只存内容摘要。 */
+export function saveOrganizerWallpaper(data: string): Promise<string> {
+  return invoke<string>("save_organizer_wallpaper", { data });
+}
+
+export function loadOrganizerWallpaper(id: string): Promise<string> {
+  return invoke<string>("load_organizer_wallpaper", { id });
 }
 
 /** 查询剪贴板历史记录 */
@@ -1201,8 +1218,13 @@ export function listenHotkeyGlobalSearch(
 }
 
 /** 监听抽屉唤醒显示事件（用于 TrySuspend 恢复后强制拉取最新工作区状态） */
-export function listenDrawerShown(handler: () => void): Promise<UnlistenFn> {
-  return listenEvent("drawer:shown", () => handler());
+export function listenDrawerShown(handler: (centered: boolean) => void): Promise<UnlistenFn> {
+  return listenEvent("drawer:shown", handler);
+}
+
+/** 首次创建 WebView 时，显示事件可能早于前端监听。 */
+export function isDrawerCentered(): Promise<boolean> {
+  return safeInvoke("drawer_centered", undefined, () => false);
 }
 
 /** 监听桌面布局历史记录更新事件 */

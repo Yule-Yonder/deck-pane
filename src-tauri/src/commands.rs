@@ -193,9 +193,20 @@ pub fn sanitize_font_family(raw: &str) -> String {
         .to_string()
 }
 
+/// 边缘抽屉的呼出方式：热区边缘 / 全局快捷键 / 两者都启用
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DrawerTrigger {
+    Edge,
+    Hotkey,
+    #[default]
+    Both,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DockSettingsData {
+    pub drawer_trigger: DrawerTrigger,
     pub theme_id: String,
     pub dock_edge: DockEdge,
     pub hover_debounce_ms: u64,
@@ -233,6 +244,7 @@ impl Default for DockSettingsData {
     fn default() -> Self {
         Self {
             theme_id: "light-frosted".to_string(),
+            drawer_trigger: DrawerTrigger::Both,
             dock_edge: DockEdge::Right,
             hover_debounce_ms: 120,
             hide_delay_ms: 300,
@@ -345,6 +357,8 @@ impl VaultSession {
 
 /// Tauri 全局托管应用状态
 pub struct AppState {
+    /// 仅记录这一次抽屉的显示位置，不修改用户的停靠边。
+    drawer_centered: std::sync::atomic::AtomicBool,
     pub paths: DataPaths,
     pub bootstrap_file: PathBuf,
     pub notes: Mutex<NotesStore>,
@@ -381,6 +395,7 @@ impl AppState {
         let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
         let sys_monitor = shell_ops::SystemMonitor::new();
         Self {
+            drawer_centered: std::sync::atomic::AtomicBool::new(false),
             paths,
             bootstrap_file,
             notes: Mutex::new(notes),
@@ -2956,8 +2971,35 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
         return Ok(DockSettingsData::default());
     }
     let raw = fs::read_to_string(&settings_path).map_err(|e| format!("读取设置失败: {e}"))?;
-    let mut settings: DockSettingsData =
+    let mut data: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| format!("解析设置失败: {e}"))?;
+    // 新版允许用户显式改回原快捷键，仅迁移没有触发方式的旧配置。
+    if data.get("drawerTrigger").is_none() {
+        if let Some(keys) = data.get_mut("hotkeys").and_then(|v| v.as_object_mut()) {
+            let old = keys
+                .get("toggleDrawer")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Alt+\\");
+            if old == "Alt+\\" || old.is_empty() {
+                let candidate = keys
+                    .get("desktopLauncher")
+                    .and_then(|v| v.as_str())
+                    .filter(|key| !key.trim().is_empty())
+                    .unwrap_or("Shift+Space");
+                let taken = ["newCard", "quickNote", "globalSearch"]
+                    .iter()
+                    .any(|field| {
+                        keys.get(*field)
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|key| key.eq_ignore_ascii_case(candidate))
+                    });
+                let chosen = if taken { "Alt+\\" } else { candidate };
+                keys.insert("toggleDrawer".into(), chosen.into());
+            }
+        }
+    }
+    let mut settings: DockSettingsData =
+        serde_json::from_value(data).map_err(|e| format!("解析设置失败: {e}"))?;
     // 透明度与磁贴尺寸做边界归一，防止手改配置文件后写入非法系数
     settings.card_opacity = settings.card_opacity.clamp(0.30, 1.0);
     settings.normalize_font_settings();
@@ -3036,12 +3078,46 @@ fn monitor_to_screen_rect(monitor: &tauri::Monitor) -> ScreenRect {
     }
 }
 
-/// 根据当前停靠边缘将抽屉窗口对齐到主显示器工作区，并应用 DWM 亚克力材质
+fn drawer_bounds(work: ScreenRect, edge: DockEdge, centered: bool) -> ScreenRect {
+    let bounds = compute_drawer_bounds(work, edge);
+    if !centered {
+        return bounds;
+    }
+    // 沿用同一抽屉尺寸和方向，只平移到目标屏幕的工作区中心。
+    let width = bounds.right - bounds.left;
+    let height = bounds.bottom - bounds.top;
+    let left = work.left + (work.right - work.left - width) / 2;
+    let top = work.top + (work.bottom - work.top - height) / 2;
+    ScreenRect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+#[tauri::command]
+pub fn drawer_centered(state: State<'_, AppState>) -> bool {
+    state
+        .drawer_centered
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// 居中呼出优先使用光标所在显示器，边缘呼出沿用主屏停靠。
 pub fn position_drawer_window(app: &AppHandle, edge: DockEdge) -> Result<(), String> {
     let drawer = app
         .get_webview_window("drawer")
         .ok_or_else(|| "未找到抽屉窗口实例".to_string())?;
-    let work_area_rect = if let Ok(Some(monitor)) = app.primary_monitor() {
+    let centered = drawer_centered(app.state::<AppState>());
+    let target = if centered {
+        app.cursor_position()
+            .ok()
+            .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+    } else {
+        None
+    }
+    .or_else(|| app.primary_monitor().ok().flatten());
+    let work_area_rect = if let Some(monitor) = target {
         let work_area = monitor.work_area();
         ScreenRect {
             left: work_area.position.x,
@@ -3064,7 +3140,7 @@ pub fn position_drawer_window(app: &AppHandle, edge: DockEdge) -> Result<(), Str
         }
     };
 
-    let bounds = compute_drawer_bounds(work_area_rect, edge);
+    let bounds = drawer_bounds(work_area_rect, edge, centered);
     let width = (bounds.right - bounds.left).max(1) as u32;
     let height = (bounds.bottom - bounds.top).max(1) as u32;
     drawer
@@ -3083,7 +3159,7 @@ pub fn position_drawer_window(app: &AppHandle, edge: DockEdge) -> Result<(), Str
     Ok(())
 }
 
-/// 串行保护懒创建抽屉/设置窗体的并发互斥锁（仅由后台/异步线程获取，严禁在主 UI 线程同步等待）
+/// 串行保护按需创建的窗口，仅由后台或异步线程获取，严禁在主 UI 线程同步等待。
 fn window_create_lock() -> &'static Mutex<()> {
     static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -3162,6 +3238,25 @@ fn ensure_settings_window_with_tab(
 
 /// 恢复并显示聚焦边缘抽屉窗口
 pub fn show_drawer_window(app: &AppHandle) -> Result<(), String> {
+    show_drawer_at(app, false)
+}
+
+pub fn toggle_centered_drawer(app: &AppHandle) -> Result<(), String> {
+    if drawer_centered(app.state::<AppState>())
+        && app
+            .get_webview_window("drawer")
+            .is_some_and(|window| window.is_visible().unwrap_or(false))
+    {
+        return hide_drawer_window(app);
+    }
+    show_drawer_at(app, true)
+}
+
+fn show_drawer_at(app: &AppHandle, centered: bool) -> Result<(), String> {
+    // 先记录位置，首次加载时前端即使错过 shown 事件也能读取。
+    app.state::<AppState>()
+        .drawer_centered
+        .store(centered, std::sync::atomic::Ordering::Release);
     let drawer = ensure_drawer_window(app)?;
     let edge = app
         .try_state::<AppState>()
@@ -3172,7 +3267,7 @@ pub fn show_drawer_window(app: &AppHandle) -> Result<(), String> {
     set_drawer_suspended(&drawer, false);
     drawer.show().map_err(|e| e.to_string())?;
     let _ = drawer.set_focus();
-    let _ = app.emit("drawer:shown", ());
+    let _ = app.emit("drawer:shown", centered);
     Ok(())
 }
 
@@ -3638,7 +3733,9 @@ pub fn save_settings(
     shell_ops::set_autostart_enabled(settings.autostart)?;
 
     let edge_changed = prev_settings.dock_edge != settings.dock_edge;
-    let hotkeys_changed = prev_settings.hotkeys != settings.hotkeys;
+    let hotkeys_changed = prev_settings.hotkeys != settings.hotkeys
+        || (prev_settings.drawer_trigger == DrawerTrigger::Edge)
+            != (settings.drawer_trigger == DrawerTrigger::Edge);
     crate::apply_runtime_settings_reload(&app, &settings, edge_changed, hotkeys_changed)?;
 
     // 胶囊常驻开关即时生效：开→挂出来，关→收起。
@@ -4614,6 +4711,65 @@ mod tests {
     }
 
     #[test]
+    fn drawer_centering_preserves_all_four_layouts() {
+        let work = ScreenRect {
+            left: -1920,
+            top: 40,
+            right: 0,
+            bottom: 1080,
+        };
+        for edge in [
+            DockEdge::Left,
+            DockEdge::Right,
+            DockEdge::Top,
+            DockEdge::Bottom,
+        ] {
+            let side = drawer_bounds(work, edge, false);
+            let center = drawer_bounds(work, edge, true);
+            assert_eq!(side, compute_drawer_bounds(work, edge));
+            assert_eq!(side.right - side.left, center.right - center.left);
+            assert_eq!(side.bottom - side.top, center.bottom - center.top);
+            assert!((center.left + center.right - work.left - work.right).abs() <= 1);
+            assert!((center.top + center.bottom - work.top - work.bottom).abs() <= 1);
+        }
+    }
+
+    #[test]
+    fn drawer_trigger_migrates_only_legacy_keys() {
+        let (root, paths) = temp_paths("drawer-trigger");
+        let path = paths.config_dir.join("settings.json");
+        for (input, expected) in [
+            (r#"{"hotkeys":{"toggleDrawer":"Alt+\\"}}"#, "Shift+Space"),
+            (
+                r#"{"hotkeys":{"desktopLauncher":"Ctrl+Space"}}"#,
+                "Ctrl+Space",
+            ),
+            (
+                r#"{"hotkeys":{"toggleDrawer":"Ctrl+D","desktopLauncher":"Ctrl+Space"}}"#,
+                "Ctrl+D",
+            ),
+            (r#"{"hotkeys":{"globalSearch":"Shift+Space"}}"#, "Alt+\\"),
+        ] {
+            fs::write(&path, input).unwrap();
+            let migrated = load_settings_from_paths(&paths).unwrap();
+            assert_eq!(migrated.hotkeys.toggle_drawer, expected);
+            assert_eq!(migrated.drawer_trigger, DrawerTrigger::Both);
+            assert!(!serde_json::to_string(&migrated)
+                .unwrap()
+                .contains("desktopLauncher"));
+        }
+        fs::write(
+            &path,
+            r#"{"drawerTrigger":"hotkey","hotkeys":{"toggleDrawer":"Alt+\\"}}"#,
+        )
+        .unwrap();
+        let current = load_settings_from_paths(&paths).unwrap();
+        assert_eq!(current.drawer_trigger, DrawerTrigger::Hotkey);
+        assert_eq!(current.hotkeys.toggle_drawer, "Alt+\\");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn loads_defaults_and_roundtrips_cards_and_settings_atomically() {
         let (root, paths) = temp_paths("json");
 
@@ -4643,7 +4799,8 @@ mod tests {
 
         let default_settings = load_settings_from_paths(&paths).unwrap();
         assert_eq!(default_settings.dock_edge, DockEdge::Right);
-        assert_eq!(default_settings.hotkeys.toggle_drawer, "Alt+\\");
+        assert_eq!(default_settings.hotkeys.toggle_drawer, "Shift+Space");
+        assert_eq!(default_settings.drawer_trigger, DrawerTrigger::Both);
         assert!(!default_settings.single_click_open);
 
         let mut updated = default_settings;

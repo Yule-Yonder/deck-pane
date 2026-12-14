@@ -1,5 +1,7 @@
 // 设置中心「主题与外观」桌面布局记录面板：左侧历史记录列表（支持收藏/恢复/删除）+ 右侧按屏幕比例渲染的布局微缩图预览
 import { useEffect, useMemo, useState } from "react";
+import { isOrbitScene, ORBIT_SCENES, ORBIT_STYLES } from "../shared/organizerLayout";
+import { readOrganizerDetails } from "../shared/layoutHistory";
 import type { CardInstance, LayoutHistoryEntry } from "../shared/types";
 
 interface Props {
@@ -102,7 +104,7 @@ export function LayoutHistoryPanel({
             </span>
           </div>
           <p className="text-[0.6875rem] text-slate-500 mt-0.5">
-            拖动卡片、缩放或「重排紧凑布局」前自动备份原布局（连续微调自动合并，不刷屏）；恢复仅还原位置与尺寸，不影响卡片内容数据
+            拖动、缩放或重排卡片前自动备份。恢复时同时还原桌面快捷整理的分区和图标顺序，保留文件和卡片内容。
           </p>
         </div>
 
@@ -332,6 +334,36 @@ export function LayoutHistoryPanel({
                   </div>
                 )}
 
+                {selectedEntry.cards.map((card) => {
+                  if (!card.organizer || card.pluginTypeId !== "desktop-organizer") return null;
+                  const { organizerMode, organizerLayout: layout, tileView, tileSize, orbitStyle, orbitBackground } =
+                    readOrganizerDetails(card.organizer, card.organizer.tileSize);
+                  const names = (paths: string[]) => paths.map((p) => p.split(/[\\/]/).pop()).join("、");
+                  return (
+                    <details key={selectedEntry.id + card.cardId} className="text-xs rounded-lg bg-slate-50 px-3 py-2">
+                      <summary className="cursor-pointer font-medium">
+                        {card.title} · 布局明细 · {{ custom: "自定义卡片展示 · 卡片平铺", orbit: "自定义卡片展示 · " + ORBIT_STYLES[orbitStyle ?? "ring"], auto: "分类展示" }[organizerMode]}
+                      </summary>
+                      <div className="mt-2 max-h-44 overflow-auto space-y-2 break-all">
+                        <div>{tileView === "grid" ? "方格墙" : "磁贴流"} · 磁贴宽度 {tileSize[tileView]} px
+                          {layout && ` · ${layout.areas.length} 个分区 · 未分区已${layout.looseCollapsed ? "收起" : "展开"}`}
+                          {layout?.sizes && ` · ${Object.keys(layout.sizes).length} 项自定义尺寸`}
+                        </div>
+                        {orbitBackground && (
+                          <div>3D 整卡背景 · {isOrbitScene(orbitBackground.id) ? ORBIT_SCENES[orbitBackground.id] : "自选图片"} · 不透明度 {orbitBackground.opacity}%</div>
+                        )}
+                        {layout?.areas.map((area) => (
+                          <div key={area.id}>
+                            <strong>{area.name}</strong> · {area.paths.length} 项 · 坐标 ({area.x}, {area.y}) · {area.width} × {area.height}
+                            {area.wallpaper && ` · 壁纸不透明度 ${area.wallpaper.opacity}%`}
+                            <div className="text-slate-500">{names(area.paths)}</div>
+                          </div>
+                        ))}
+                        {!!layout?.loose.length && <div>未分区排序 · {names(layout.loose)}</div>}
+                      </div>
+                    </details>
+                  );
+                })}
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="text-[0.625rem] text-slate-500 truncate">
                     共 {selectedEntry.cards.filter((c) => !c.hidden).length} 张显示卡 ·{" "}

@@ -1,0 +1,122 @@
+.organizer-options {
+  z-index: 12;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  background: rgb(var(--td-scrim-rgb, 12 23 44) / 0.26);
+  backdrop-filter: blur(4px);
+  container: options / size;
+}
+.organizer-options > section {
+  width: min(100%, 354px);
+  color: var(--td-text-primary);
+  background: rgb(var(--td-card-rgb));
+  border: 1px solid var(--td-card-border);
+  box-shadow: 0 8px 26px rgb(15 23 42 / 0.18);
+}
+.organizer-options header,
+.organizer-options footer {
+  padding: 10px 12px;
+}
+.organizer-options footer {
+  border-top: 1px solid var(--td-card-border);
+}
+.organizer-options legend {
+  margin-bottom: 6px;
+  font-weight: 500;
+  color: var(--td-text-muted);
+}
+.organizer-options fieldset button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 2px;
+  border: 1px solid var(--td-card-border);
+  border-radius: 10px;
+  background: var(--td-item-bg, rgb(var(--td-accent-rgb) / 0.04));
+}
+.organizer-options fieldset button:hover {
+  border-color: rgb(var(--td-accent-rgb) / 0.5);
+}
+.organizer-options fieldset [aria-pressed="true"] {
+  color: var(--td-accent);
+  font-weight: 600;
+  border-color: var(--td-accent);
+  background: rgb(var(--td-accent-rgb) / 0.1);
+}
+.organizer-options [data-preview] {
+  flex-direction: column;
+  font-size: 0.6875rem;
+}
+.organizer-options [data-preview] span {
+  position: relative;
+  width: 50px;
+  height: 26px;
+}
+.organizer-options [data-preview] i,
+.organizer-options [data-preview] span::before,
+.organizer-options [data-preview] span::after {
+  position: absolute;
+  inset: 4px 14px 0;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: rgb(var(--td-card-rgb));
+}
+.organizer-options [data-preview] i {
+  z-index: 1;
+}
+.organizer-options [data-preview] span::before,
+.organizer-options [data-preview] span::after {
+  content: "";
+  opacity: 0.55;
+  transform: translate(-12px, -4px) rotate(-14deg) scale(0.8);
+}
+.organizer-options [data-preview] span::after {
+  transform: translate(12px, -4px) rotate(14deg) scale(0.8);
+}
+.organizer-options [data-preview="gallery"] span::before {
+  transform: translateX(-17px) perspective(42px) rotateY(54deg) scale(0.85);
+}
+.organizer-options [data-preview="gallery"] span::after {
+  transform: translateX(17px) perspective(42px) rotateY(-54deg) scale(0.85);
+}
+.organizer-options [data-preview="fan"] span::before {
+  transform-origin: bottom center;
+  transform: rotate(-38deg);
+}
+.organizer-options [data-preview="fan"] span::after {
+  transform-origin: bottom center;
+  transform: rotate(38deg);
+}
+@container options (height < 338px) {
+  .organizer-options header,
+  .organizer-options footer {
+    padding: 4px 10px;
+  }
+  .organizer-choices {
+    gap: 6px;
+    padding-bottom: 6px;
+  }
+  .organizer-options legend {
+    margin-bottom: 2px;
+    font-size: 0.6875rem;
+  }
+  .organizer-options fieldset button {
+    min-height: 30px;
+    padding-block: 3px;
+  }
+}
+@container options (height < 258px) {
+  .organizer-options [data-preview] span {
+    display: none;
+  }
+}
+@container options (width < 280px) {
+  .organizer-options fieldset button {
+    font-size: 0.6875rem;
+  }
+  .organizer-options fieldset svg {
+    display: none;
+  }
+}

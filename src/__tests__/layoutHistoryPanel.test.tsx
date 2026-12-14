@@ -69,6 +69,32 @@ const SAMPLE_HISTORY: LayoutHistoryEntry[] = [
 ];
 
 describe("LayoutHistoryPanel", () => {
+  it("展示所选快照中的分区顺序和壁纸明细，不展示磁盘目录", () => {
+    const entry = structuredClone(SAMPLE_HISTORY[0]);
+    const card = entry.cards[0];
+    card.pluginTypeId = "desktop-organizer";
+    card.organizer = {
+      organizerMode: "custom", tileView: "grid", tileSize: { flow: 176, grid: 108 },
+      organizerLayout: {
+        loose: [], looseCollapsed: true,
+        areas: [{
+          id: "dev", name: "工作", x: 8, y: 4, width: 200, height: 150,
+          paths: ["D:/demo/b.txt", "D:/demo/a.txt"], wallpaper: { id: "a".repeat(64), opacity: 65 },
+        }],
+      },
+    };
+    render(
+      <LayoutHistoryPanel history={[entry]} cards={SAMPLE_CARDS} onRestoreSnapshot={vi.fn()}
+        onSaveManualSnapshot={vi.fn()} onDeleteSnapshot={vi.fn()}
+        onTogglePinSnapshot={vi.fn()} onClearUnpinned={vi.fn()} />
+    );
+    fireEvent.click(screen.getByText(/布局明细/));
+    expect(screen.getByText(/未分区已收起/)).toBeVisible();
+    expect(screen.getByText(/壁纸不透明度 65%/)).toBeVisible();
+    expect(screen.getByText("b.txt、a.txt")).toBeVisible();
+    expect(screen.queryByText(/demo/)).not.toBeInTheDocument();
+  });
+
   afterEach(() => {
     cleanup();
   });

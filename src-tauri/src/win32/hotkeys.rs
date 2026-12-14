@@ -21,7 +21,7 @@ pub struct HotkeyConfig {
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
-            toggle_drawer: "Alt+\\".to_string(),
+            toggle_drawer: "Shift+Space".to_string(),
             new_card: "Ctrl+Alt+N".to_string(),
             quick_note: "Ctrl+Alt+Q".to_string(),
             global_search: "Ctrl+Alt+F".to_string(),
@@ -191,10 +191,25 @@ pub fn parse_hotkey(spec: &str) -> Result<(u32, u32), String> {
     Ok((modifiers, vk))
 }
 
+impl HotkeyConfig {
+    fn bindings(self, drawer_enabled: bool) -> Vec<(HotkeyAction, String)> {
+        let mut bindings = vec![
+            (HotkeyAction::NewCard, self.new_card),
+            (HotkeyAction::QuickNote, self.quick_note),
+            (HotkeyAction::GlobalSearch, self.global_search),
+        ];
+        if drawer_enabled {
+            bindings.push((HotkeyAction::ToggleDrawer, self.toggle_drawer));
+        }
+        bindings
+    }
+}
+
 /// 在独立消息循环线程注册全局热键并派发触发动作，返回句柄与失败/冲突热键列表
 #[cfg(windows)]
 pub fn start_hotkey_listener<F: Fn(HotkeyAction) + Send + 'static>(
     config: HotkeyConfig,
+    drawer_enabled: bool,
     on_hotkey: F,
 ) -> Result<(HotkeyListenerHandle, Vec<String>), String> {
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -205,12 +220,7 @@ pub fn start_hotkey_listener<F: Fn(HotkeyAction) + Send + 'static>(
         DispatchMessageW, GetMessageW, TranslateMessage, MSG, WM_HOTKEY,
     };
 
-    let bindings = [
-        (HotkeyAction::ToggleDrawer, config.toggle_drawer),
-        (HotkeyAction::NewCard, config.new_card),
-        (HotkeyAction::QuickNote, config.quick_note),
-        (HotkeyAction::GlobalSearch, config.global_search),
-    ];
+    let bindings = config.bindings(drawer_enabled);
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(u32, Vec<String>), String>>(1);
 
@@ -295,15 +305,11 @@ pub fn start_hotkey_listener<F: Fn(HotkeyAction) + Send + 'static>(
 #[cfg(not(windows))]
 pub fn start_hotkey_listener<F: Fn(HotkeyAction) + Send + 'static>(
     config: HotkeyConfig,
+    drawer_enabled: bool,
     on_hotkey: F,
 ) -> Result<(HotkeyListenerHandle, Vec<String>), String> {
     let _ = on_hotkey;
-    let bindings = [
-        (HotkeyAction::ToggleDrawer, config.toggle_drawer),
-        (HotkeyAction::NewCard, config.new_card),
-        (HotkeyAction::QuickNote, config.quick_note),
-        (HotkeyAction::GlobalSearch, config.global_search),
-    ];
+    let bindings = config.bindings(drawer_enabled);
     let mut failed = Vec::new();
     let mut valid_count = 0usize;
     for (action, spec) in bindings {
@@ -327,9 +333,14 @@ mod tests {
     fn parses_all_default_hotkeys_and_rejects_invalid_specs() {
         let defaults = HotkeyConfig::default();
 
-        let (mods, vk) = parse_hotkey(&defaults.toggle_drawer).expect("Alt+\\ 应解析成功");
-        assert_eq!(mods, MOD_ALT_BIT | MOD_NOREPEAT_BIT);
-        assert_eq!(vk, 0xDC);
+        assert_eq!(
+            parse_hotkey(&defaults.toggle_drawer).unwrap(),
+            (MOD_SHIFT_BIT | MOD_NOREPEAT_BIT, 0x20)
+        );
+        assert_eq!(
+            parse_hotkey("Alt+\\").unwrap(),
+            (MOD_ALT_BIT | MOD_NOREPEAT_BIT, 0xDC)
+        );
 
         let (mods, vk) = parse_hotkey(&defaults.new_card).expect("Ctrl+Alt+N 应解析成功");
         assert_eq!(mods, MOD_CONTROL_BIT | MOD_ALT_BIT | MOD_NOREPEAT_BIT);
@@ -342,6 +353,17 @@ mod tests {
         let (mods, vk) = parse_hotkey(&defaults.global_search).expect("Ctrl+Alt+F 应解析成功");
         assert_eq!(mods, MOD_CONTROL_BIT | MOD_ALT_BIT | MOD_NOREPEAT_BIT);
         assert_eq!(vk, u32::from(b'F'));
+
+        assert!(defaults
+            .clone()
+            .bindings(true)
+            .iter()
+            .any(|(action, _)| *action == HotkeyAction::ToggleDrawer));
+        let off = defaults.bindings(false);
+        assert_eq!(off.len(), 3);
+        assert!(off
+            .iter()
+            .all(|(action, _)| *action != HotkeyAction::ToggleDrawer));
 
         assert!(parse_hotkey("").is_err());
         assert!(parse_hotkey("Ctrl+Alt").is_err());

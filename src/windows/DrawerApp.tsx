@@ -6,7 +6,7 @@ import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 import { EdgeDrawerBar } from "../components/EdgeDrawerBar";
 import { PageDots } from "../components/PageDots";
-import { hideDrawer } from "../shared/ipc";
+import { hideDrawer, isDrawerCentered, listenDrawerShown } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { listenHotkeyGlobalSearch } from "../shared/ipc";
 import { openSettingsWindow } from "../shared/ipc";
@@ -103,6 +103,8 @@ export function DrawerApp({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const internalDragActiveRef = useRef(false);
+  const centered = useRef(false);
+  const hiding = useRef(false);
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -126,6 +128,36 @@ export function DrawerApp({
     };
   }, [clearHideTimer]);
 
+  useEffect(() => {
+    let active = true;
+    let shown = false;
+    const applyPlacement = (value: boolean) => {
+      if (!active) return;
+      clearHideTimer();
+      if (!value && centered.current && document.activeElement === searchInputRef.current) {
+        searchInputRef.current?.blur();
+      }
+      centered.current = value;
+      if (value) {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    const registration = listenDrawerShown((value) => {
+      shown = true;
+      applyPlacement(value);
+    });
+    if (isTauriRuntime()) {
+      void registration.then(() => isDrawerCentered()).then((value) => {
+        if (!shown) applyPlacement(value);
+      }).catch(() => {});
+    }
+    return () => {
+      active = false;
+      void registration.then((off) => off());
+    };
+  }, [clearHideTimer]);
+
   useEffect(() => installNativeContextMenuGuard(), []);
   useEffect(() => installTileSelectionGuard(), []);
 
@@ -142,6 +174,8 @@ export function DrawerApp({
     if (document.querySelector('[data-hit-region="modal"]') !== null) {
       return false;
     }
+    // 居中时搜索框自动聚焦，不应妨碍启动成功或切换到其他窗口时收起。
+    if (centered.current && document.activeElement === searchInputRef.current) return true;
     const activeTag = document.activeElement?.tagName?.toUpperCase() ?? "";
     if (
       activeTag === "INPUT" ||
@@ -155,18 +189,14 @@ export function DrawerApp({
   }, [addEntryCardId, galleryOpen, pinned]);
 
   const requestHideDrawer = useCallback(async () => {
-    if (!canAutoHide()) {
-      return;
+    if (!canAutoHide() || hiding.current) return;
+    hiding.current = true;
+    try {
+      if (isTauriRuntime() && !(await getCurrentWindow().isVisible().catch(() => true))) return;
+      await hideDrawer();
+    } finally {
+      hiding.current = false;
     }
-    if (isTauriRuntime()) {
-      const visible = await getCurrentWindow()
-        .isVisible()
-        .catch(() => true);
-      if (!visible) {
-        return;
-      }
-    }
-    await hideDrawer();
   }, [canAutoHide]);
 
   useEffect(() => {
@@ -174,18 +204,32 @@ export function DrawerApp({
       clearHideTimer();
       void requestHideDrawer();
     };
+    const afterLaunch = () => {
+      if (centered.current) handleWindowBlur();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (centered.current && event.key === "Escape" && !event.defaultPrevented &&
+          !event.isComposing && canAutoHide()) {
+        event.preventDefault();
+        handleWindowBlur();
+      }
+    };
     window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("deck:launch-succeeded", afterLaunch);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("deck:launch-succeeded", afterLaunch);
       window.removeEventListener("blur", handleWindowBlur);
     };
-  }, [clearHideTimer, requestHideDrawer]);
+  }, [clearHideTimer, requestHideDrawer, canAutoHide]);
 
   const handleMouseEnter = () => {
     clearHideTimer();
   };
 
   const handleMouseLeave = () => {
-    if (internalDragActiveRef.current) {
+    if (centered.current || internalDragActiveRef.current) {
       return;
     }
     clearHideTimer();
