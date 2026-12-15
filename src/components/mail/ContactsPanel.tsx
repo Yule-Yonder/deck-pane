@@ -358,25 +358,40 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
               </label>
               <label className={LABEL_CLASS}>
                 认证
-                <select
-                  className={FIELD_CLASS}
-                  value={settings.smtpAuth}
-                  onChange={(event) =>
-                    patch({ smtpAuth: event.target.value as MailChannelSettings["smtpAuth"] })
-                  }
-                >
-                  <option value="plain">PLAIN（授权码）</option>
-                  <option value="ntlm">NTLM（域账号）</option>
-                </select>
+                {selectedAccount?.authType === "oauth2" ? (
+                  <select className={FIELD_CLASS} value="xoauth2" disabled>
+                    <option value="xoauth2">XOAUTH2（OAuth2 令牌）</option>
+                  </select>
+                ) : (
+                  <select
+                    className={FIELD_CLASS}
+                    value={settings.smtpAuth}
+                    onChange={(event) =>
+                      patch({ smtpAuth: event.target.value as MailChannelSettings["smtpAuth"] })
+                    }
+                  >
+                    <option value="plain">PLAIN（授权码）</option>
+                    <option value="ntlm">NTLM（域账号）</option>
+                  </select>
+                )}
               </label>
               <label className={LABEL_CLASS}>
                 登录名
-                <input
-                  className={FIELD_CLASS}
-                  value={settings.smtpLogin}
-                  onChange={(event) => patch({ smtpLogin: event.target.value })}
-                  placeholder="域\账号 或 UPN"
-                />
+                {selectedAccount?.authType === "oauth2" ? (
+                  <input
+                    className={`${FIELD_CLASS} opacity-70`}
+                    value={selectedAccount.email}
+                    disabled
+                    title="OAuth2 发件自动使用已授权的 Gmail 邮箱作为 XOAUTH2 身份"
+                  />
+                ) : (
+                  <input
+                    className={FIELD_CLASS}
+                    value={settings.smtpLogin}
+                    onChange={(event) => patch({ smtpLogin: event.target.value })}
+                    placeholder="域\账号 或 UPN"
+                  />
+                )}
               </label>
             </div>
             <div className="flex items-center gap-1.5">
@@ -395,7 +410,9 @@ export function ContactsPanel({ accounts, defaultAccountId }: Props) {
                 测试发件通道
               </button>
               <span className="text-[0.625rem] text-[var(--td-text-muted)]">
-                只做连接与认证，不真正发信
+                {selectedAccount?.authType === "oauth2"
+                  ? "Gmail OAuth2 发件自动刷新令牌走 XOAUTH2，测试仅做认证不发信"
+                  : "只做连接与认证，不真正发信"}
               </span>
             </div>
           </section>

@@ -14,7 +14,6 @@ use serde::Serialize;
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpStream;
-use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 /// 建立 TCP 连接的超时（秒）
@@ -46,6 +45,13 @@ pub enum SmtpCredential {
     },
     /// NTLM（企业 Exchange 仅广告此机制）
     Ntlm(NtlmIdentity),
+    /// SASL XOAUTH2（Gmail OAuth2 Bearer Access Token）
+    OAuth2Bearer {
+        /// 邮箱地址
+        email: String,
+        /// OAuth2 短期访问令牌
+        access_token: String,
+    },
 }
 
 impl SmtpCredential {
@@ -54,6 +60,7 @@ impl SmtpCredential {
         match self {
             Self::Plain { .. } => "PLAIN",
             Self::Ntlm(_) => "NTLM",
+            Self::OAuth2Bearer { .. } => "XOAUTH2",
         }
     }
 }
@@ -69,6 +76,11 @@ impl std::fmt::Debug for SmtpCredential {
             Self::Ntlm(identity) => formatter
                 .debug_tuple("SmtpCredential::Ntlm")
                 .field(identity)
+                .finish(),
+            Self::OAuth2Bearer { email, .. } => formatter
+                .debug_struct("SmtpCredential::OAuth2Bearer")
+                .field("email", email)
+                .field("access_token", &"<REDACTED>")
                 .finish(),
         }
     }
@@ -404,6 +416,25 @@ impl<S: Read + Write> Dialogue<S> {
         }
     }
 
+    /// AUTH XOAUTH2（Gmail OAuth2：单步 initial response；若返回 334 错误质询则回空行取最终 535）
+    fn auth_xoauth2(&mut self, email: &str, access_token: &str) -> Result<(), SmtpFailure> {
+        let raw = format!("user={email}\x01auth=Bearer {access_token}\x01\x01");
+        let payload = BASE64_STANDARD.encode(raw.as_bytes());
+        let reply = self.command(&format!("AUTH XOAUTH2 {payload}"))?;
+        if reply.code == 235 {
+            return Ok(());
+        }
+        if reply.code == 334 {
+            // Google 在 XOAUTH2 失败时会返回 334 + base64(JSON 错误)，客户端需发空行结束握手
+            let final_reply = self.command("")?;
+            if final_reply.code == 235 {
+                return Ok(());
+            }
+            return Err(SmtpFailure::from_reply(Stage::Auth, &final_reply));
+        }
+        Err(SmtpFailure::from_reply(Stage::Auth, &reply))
+    }
+
     /// AUTH NTLM（三步：Type1 → 334 Type2 → Type3 → 235），同时返回服务器通告的 AD 域以便域/UPN 回退
     fn auth_ntlm_with_domains(
         &mut self,
@@ -562,22 +593,15 @@ fn dot_stuff(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 建立 TCP 连接并设置超时
+/// 建立 TCP 连接并设置超时（自动适配系统/环境代理，代理不可达时回退直连）
 fn open_tcp(target: &SmtpTarget) -> Result<TcpStream, SmtpFailure> {
-    let address = (target.host.as_str(), target.port)
-        .to_socket_addrs()
-        .map_err(|err| SmtpFailure::network(format!("解析 SMTP 主机失败：{err}")))?
-        .next()
-        .ok_or_else(|| SmtpFailure::network("无法解析 SMTP 主机"))?;
-    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .map_err(|err| SmtpFailure::network(format!("连接 SMTP 服务器失败：{err}")))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| SmtpFailure::network(format!("设置读取超时失败：{err}")))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| SmtpFailure::network(format!("设置写入超时失败：{err}")))?;
-    Ok(stream)
+    crate::mail::proxy::connect_tcp(
+        target.host.as_str(),
+        target.port,
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        Duration::from_secs(IO_TIMEOUT_SECS),
+    )
+    .map_err(SmtpFailure::network)
 }
 
 /// 建连后的会话：已 TLS、已 EHLO
@@ -672,6 +696,25 @@ fn authenticate_with_domains(
                 return (dialogue.auth_login(&login, identity.password()), None, None);
             }
             dialogue.auth_ntlm_with_domains(identity)
+        }
+        SmtpCredential::OAuth2Bearer {
+            email,
+            access_token,
+        } => {
+            if !mechanisms.is_empty() && !supports("XOAUTH2") {
+                return (
+                    Err(SmtpFailure {
+                        kind: SmtpFailureKind::Auth,
+                        message: "该 SMTP 服务器未支持 XOAUTH2 认证机制".to_string(),
+                        code: None,
+                        retryable: false,
+                        server_reply: None,
+                    }),
+                    None,
+                    None,
+                );
+            }
+            (dialogue.auth_xoauth2(email, access_token), None, None)
         }
     }
 }
@@ -1036,5 +1079,46 @@ mod tests {
             b"alice@example.com"
         );
         assert_eq!(BASE64_STANDARD.decode(lines[2]).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn auth_xoauth2_sends_bearer_payload_and_handles_error_challenge() {
+        // 成功路径
+        let (io, output) = TestIo::new("235 2.7.0 Accepted\r\n");
+        let mut dialogue = Dialogue::new(io);
+        dialogue
+            .auth_xoauth2("me@gmail.com", "ya29.test-token")
+            .unwrap();
+        let sent = written(&output);
+        assert!(sent.starts_with("AUTH XOAUTH2 "));
+        let encoded = sent.lines().next().unwrap()[13..].trim();
+        let decoded = String::from_utf8(BASE64_STANDARD.decode(encoded).unwrap()).unwrap();
+        assert_eq!(
+            decoded,
+            "user=me@gmail.com\x01auth=Bearer ya29.test-token\x01\x01"
+        );
+
+        // 334 错误质询路径：应回发空行并拿到最终 535 认证失败
+        let (io, output) = TestIo::new(
+            "334 eyJzdGF0dXMiOiI0MDAifQ==\r\n535-5.7.8 Username and Password not accepted\r\n535 5.7.8 Learn more\r\n",
+        );
+        let mut dialogue = Dialogue::new(io);
+        let err = dialogue
+            .auth_xoauth2("me@gmail.com", "ya29.expired")
+            .unwrap_err();
+        assert_eq!(err.kind, SmtpFailureKind::Auth);
+        assert_eq!(err.code, Some(535));
+        let sent = written(&output);
+        assert!(sent.ends_with("\r\n\r\n"));
+
+        // Debug 输出不得泄露 access_token
+        let cred = SmtpCredential::OAuth2Bearer {
+            email: "me@gmail.com".to_string(),
+            access_token: "ya29.super-secret".to_string(),
+        };
+        assert_eq!(cred.mechanism(), "XOAUTH2");
+        let debug = format!("{cred:?}");
+        assert!(!debug.contains("ya29.super-secret"));
+        assert!(debug.contains("<REDACTED>"));
     }
 }
