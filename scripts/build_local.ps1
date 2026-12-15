@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Deck Pane 本地 Windows 构建脚本（兼容 PowerShell 5.1 与 PowerShell 7+）
 
@@ -21,7 +21,7 @@ Tauri 生产构建（NSIS 安装包 + 绿色便携 ZIP + 独立 EXE）及 SHA256
 
 .EXAMPLE
 .\scripts\build_local.ps1 -CleanRelease -StopRunningApp
-先清理 release 缓存并关闭正在运行的旧版 deck-pane 进程，再完整重编构建。
+先清理 release 缓存、dist-dev 历史产物并关闭正在运行的旧版 deck-pane 进程，再完整重编构建。
 #>
 
 [CmdletBinding()]
@@ -166,6 +166,14 @@ try {
     if ($CleanRelease) {
         Invoke-Checked "清理 Release 构建缓存 (cargo clean --release)" {
             cargo clean --manifest-path "src-tauri\Cargo.toml" --release
+        }
+        $devOutDir = Join-Path $RootDir "dist-dev"
+        if (Test-Path -LiteralPath $devOutDir) {
+            Invoke-Checked "清理本地构建产物目录 (dist-dev)" {
+                Remove-Item -LiteralPath $devOutDir -Recurse -Force
+            }
+        } else {
+            Write-Ok "本地构建产物目录 dist-dev 不存在，无需清理"
         }
     }
     if ($Mode -eq "release") {
