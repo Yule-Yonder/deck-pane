@@ -91,19 +91,25 @@ pub fn read_plugin_entry_from_plugins(
         .find(|p| p.manifest.id == plugin_id)
         .ok_or_else(|| format!("未找到插件: {plugin_id}"))?;
 
-    let is_declared_entry = plugin
+    let matched_card = plugin
         .manifest
         .contributes
         .card_types
         .iter()
-        .any(|ct| ct.entry == entry);
-    if !is_declared_entry {
-        return Err(format!("插件 {plugin_id} 未声明入口文件: {entry}"));
-    }
+        .find(|ct| ct.entry == entry)
+        .ok_or_else(|| format!("插件 {plugin_id} 未声明入口文件: {entry}"))?;
 
     let asset_path = resolve_plugin_asset(Path::new(&plugin.plugin_dir), entry)
         .ok_or_else(|| "非法插件入口路径".to_string())?;
-    fs::read_to_string(&asset_path).map_err(|e| format!("读取插件入口文件失败: {e}"))
+    let content =
+        fs::read_to_string(&asset_path).map_err(|e| format!("读取插件入口文件失败: {e}"))?;
+    if matched_card.rendering.as_deref() == Some("declarative") {
+        // 声明式卡片直接在宿主 DOM 挂载：剥离脚本/iframe/on* 以及 backdrop-filter
+        let html_clean = sanitize_orb_html(&content);
+        let no_std = strip_css_property(&html_clean, "backdrop-filter");
+        return Ok(strip_css_property(&no_std, "-webkit-backdrop-filter"));
+    }
+    Ok(content)
 }
 
 /// 从指定起始字节查找平衡括号结束位置的下一索引

@@ -107,12 +107,27 @@ pub struct CardTypeContribution {
     pub type_id: String,
     pub title: String,
     pub description: Option<String>,
-    /// 卡片入口（沙箱卡片必填；原生渲染卡片可留空）
+    /// 卡片入口（沙箱与声明式卡片必填；原生渲染卡片可留空）
     #[serde(default)]
     pub entry: String,
-    /// 渲染形态：`sandbox`（默认，iframe + Bridge）/ `native`（宿主原生组件，如邮箱聚合）
+    /// 渲染形态：`sandbox`（默认，iframe + Bridge）/ `native`（宿主原生组件）/ `declarative`（纯 HTML+CSS 宿主直渲）
     #[serde(default)]
     pub rendering: Option<String>,
+    /// 卡片壳体形态：`standard`（默认）/ `frameless` / `shaped`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    /// 异形命中轮廓：`rect`（默认）/ `circle` / `ellipse` / `custom`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_shape: Option<String>,
+    /// 拖拽触发方式：`header`（默认）/ `body` / `handle`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_mode: Option<String>,
+    /// 边缘抽屉表现：`card`（默认，强制转标准矩形卡）/ `compact` / `desktopOnly`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_behavior: Option<String>,
+    /// 是否允许右下角自由缩放（缺省 true；定比异形微件可设为 false）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
     pub default_size: SizeSpec,
     #[serde(default)]
     pub config_schema: HashMap<String, serde_json::Value>,
@@ -233,14 +248,45 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
     }
     for card_type in &manifest.contributes.card_types {
         let rendering = card_type.rendering.as_deref().unwrap_or("sandbox");
-        if rendering != "sandbox" && rendering != "native" {
+        if rendering != "sandbox" && rendering != "native" && rendering != "declarative" {
             return Err(format!(
-                "卡片 {} 的渲染形态非法: {rendering}（仅支持 sandbox / native）",
+                "卡片 {} 的渲染形态非法: {rendering}（仅支持 sandbox / native / declarative）",
                 card_type.type_id
             ));
         }
-        if rendering == "sandbox" && card_type.entry.trim().is_empty() {
-            return Err(format!("沙箱卡片 {} 未声明入口文件", card_type.type_id));
+        if (rendering == "sandbox" || rendering == "declarative")
+            && card_type.entry.trim().is_empty()
+        {
+            return Err(format!("卡片 {} 未声明入口文件", card_type.type_id));
+        }
+        if let Some(shell) = card_type.shell.as_deref() {
+            if !matches!(shell, "standard" | "frameless" | "shaped") {
+                return Err(format!("卡片 {} 的 shell 非法: {shell}", card_type.type_id));
+            }
+        }
+        if let Some(hit_shape) = card_type.hit_shape.as_deref() {
+            if !matches!(hit_shape, "rect" | "circle" | "ellipse" | "custom") {
+                return Err(format!(
+                    "卡片 {} 的 hitShape 非法: {hit_shape}",
+                    card_type.type_id
+                ));
+            }
+        }
+        if let Some(drag_mode) = card_type.drag_mode.as_deref() {
+            if !matches!(drag_mode, "header" | "body" | "handle") {
+                return Err(format!(
+                    "卡片 {} 的 dragMode 非法: {drag_mode}",
+                    card_type.type_id
+                ));
+            }
+        }
+        if let Some(drawer_behavior) = card_type.drawer_behavior.as_deref() {
+            if !matches!(drawer_behavior, "card" | "compact" | "desktopOnly") {
+                return Err(format!(
+                    "卡片 {} 的 drawerBehavior 非法: {drawer_behavior}",
+                    card_type.type_id
+                ));
+            }
         }
     }
     if let Some(orb) = &manifest.contributes.orb {
@@ -543,5 +589,72 @@ mod tests {
         let v1 = &parsed.contributes.themes[1];
         assert!(v1.surface.is_none());
         assert!(v1.chrome.is_none());
+    }
+
+    #[test]
+    fn parses_shaped_and_declarative_card_contributions() {
+        let raw = r##"{
+            "apiVersion": "1.0",
+            "id": "demo.shaped",
+            "name": "异形卡片示例",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [
+                    {
+                        "typeId": "desk-pet",
+                        "title": "桌宠",
+                        "entry": "pet.html",
+                        "rendering": "sandbox",
+                        "shell": "shaped",
+                        "hitShape": "custom",
+                        "dragMode": "handle",
+                        "drawerBehavior": "desktopOnly",
+                        "resizable": false,
+                        "defaultSize": { "width": 224, "height": 224 }
+                    },
+                    {
+                        "typeId": "round-clock",
+                        "title": "圆钟贴纸",
+                        "entry": "clock.html",
+                        "rendering": "declarative",
+                        "shell": "shaped",
+                        "hitShape": "circle",
+                        "dragMode": "body",
+                        "drawerBehavior": "compact",
+                        "defaultSize": { "width": 224, "height": 224 }
+                    }
+                ]
+            }
+        }"##;
+        let parsed = parse_and_validate_manifest(raw).expect("异形卡片与声明式卡片应通过校验");
+        assert_eq!(parsed.contributes.card_types.len(), 2);
+        assert_eq!(
+            parsed.contributes.card_types[0].shell.as_deref(),
+            Some("shaped")
+        );
+        assert_eq!(parsed.contributes.card_types[0].resizable, Some(false));
+        assert_eq!(
+            parsed.contributes.card_types[1].rendering.as_deref(),
+            Some("declarative")
+        );
+
+        let bad_shell = r##"{
+            "apiVersion": "1.0",
+            "id": "demo.bad",
+            "name": "bad",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "bad",
+                    "title": "bad",
+                    "entry": "a.html",
+                    "shell": "floating-magic",
+                    "defaultSize": { "width": 240, "height": 240 }
+                }]
+            }
+        }"##;
+        assert!(parse_and_validate_manifest(bad_shell).is_err());
     }
 }

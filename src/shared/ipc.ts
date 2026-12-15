@@ -117,6 +117,20 @@ export interface HitRect {
   height: number;
 }
 
+/** 结构化几何命中区域（用于异形卡片透明边角穿透） */
+export type HitShape =
+  | { kind: "rect"; x: number; y: number; width: number; height: number }
+  | {
+      kind: "roundedRect";
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      radius: number;
+    }
+  | { kind: "ellipse"; cx: number; cy: number; rx: number; ry: number }
+  | { kind: "polygon"; points: Array<[number, number]> };
+
 /** 系统壁纸路径信息 */
 export interface WallpaperInfo {
   path: string | null;
@@ -683,6 +697,11 @@ export function restoreDesktopIconsIfDirty(): Promise<boolean> {
 /** 上报桌面态画布的可点击命中矩形集合 */
 export function updateDesktopHitRects(rects: HitRect[]): Promise<void> {
   return safeInvoke("update_desktop_hit_rects", { rects }, () => undefined);
+}
+
+/** 上报桌面态画布的结构化几何命中区集合（兼容降级到包围矩形列表） */
+export function updateDesktopHitShapes(shapes: HitShape[]): Promise<void> {
+  return safeInvoke("update_desktop_hit_shapes", { shapes }, () => undefined);
 }
 
 /** 切换边缘抽屉窗口显隐状态 */

@@ -49,6 +49,7 @@ use crate::win32::acrylic::apply_dwm_acrylic;
 use crate::win32::acrylic::read_wallpaper_path;
 use crate::win32::desktop_layer::HitRect;
 use crate::win32::desktop_layer::HitRegionTracker;
+use crate::win32::desktop_layer::HitShape;
 use crate::win32::edge_handle::compute_adjacent_edges;
 use crate::win32::edge_handle::compute_drawer_bounds;
 use crate::win32::edge_handle::DockEdge;
@@ -4000,6 +4001,12 @@ pub async fn restore_desktop_icons_if_dirty(app: AppHandle) -> Result<bool, Stri
 #[tauri::command]
 pub fn update_desktop_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>) {
     state.hit_tracker.set_rects(rects);
+}
+
+/// 更新桌面态画布的结构化几何命中区集合（支持圆角、椭圆与多边形异形穿透）
+#[tauri::command]
+pub fn update_desktop_hit_shapes(shapes: Vec<HitShape>, state: State<'_, AppState>) {
+    state.hit_tracker.set_shapes(shapes);
 }
 
 /// 切换边缘抽屉显隐状态（异步脱离主线程 IPC 回调，避免创建 WebView2 窗口时产生 COM/消息循环死锁）

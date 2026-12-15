@@ -871,6 +871,7 @@ pub fn run() {
             commands::set_desktop_icons_hidden,
             commands::restore_desktop_icons_if_dirty,
             commands::update_desktop_hit_rects,
+            commands::update_desktop_hit_shapes,
             commands::toggle_drawer,
             commands::drawer_centered,
             commands::hide_drawer,

@@ -178,11 +178,26 @@ export interface DefaultCardSize {
   height: number;
 }
 
+export type CardShellMode = "standard" | "frameless" | "shaped";
+export type CardHitShape = "rect" | "circle" | "ellipse" | "custom";
+export type CardDragMode = "header" | "body" | "handle";
+export type CardDrawerBehavior = "card" | "compact" | "desktopOnly";
+
 export interface CardTypeContribution {
   /** 唯一卡片：同一 typeId 只允许存在一张，已添加时画廊置灰 */
   unique?: boolean;
-  /** 渲染形态：sandbox（默认，iframe + Bridge）或 native（宿主原生组件） */
-  rendering?: "sandbox" | "native";
+  /** 渲染形态：sandbox（默认，iframe + Bridge）/ native（宿主原生）/ declarative（无 JS 声明式微件） */
+  rendering?: "sandbox" | "native" | "declarative";
+  /** 卡片壳体形态：standard（默认）/ frameless / shaped */
+  shell?: CardShellMode;
+  /** 异形命中轮廓：rect（默认）/ circle / ellipse / custom */
+  hitShape?: CardHitShape;
+  /** 拖拽触发方式：header（默认）/ body / handle */
+  dragMode?: CardDragMode;
+  /** 边缘抽屉表现：card（默认，转标准矩形）/ compact / desktopOnly */
+  drawerBehavior?: CardDrawerBehavior;
+  /** 是否允许右下角自由缩放（缺省 true） */
+  resizable?: boolean;
   typeId: string;
   title: string;
   description?: string;
