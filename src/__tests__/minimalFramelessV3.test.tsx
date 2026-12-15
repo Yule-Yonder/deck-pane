@@ -161,6 +161,17 @@ describe("Minimal Frameless v3（方向 3）卡片多态与分区布局", () => 
       "modal",
     );
     expect(await screen.findByText("评审方向 3 异形卡片")).toBeInTheDocument();
+    // 主题 D 的邮箱浮层必须复用完整邮箱能力：业务导航、账号筛选与设置入口不得缺失
+    expect(screen.getByTestId("mail-business-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-nav-inbox")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-nav-sent")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-nav-drafts")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-nav-contacts")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-account-tab-all")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-account-tab-acc-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("mail-nav-drafts"));
+    expect(await screen.findByTestId("mail-drafts-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-compact-config")).toBeInTheDocument();
 
     unmount();
 

@@ -611,6 +611,7 @@ export function MailCard({
   const presentation = resolveCardPresentation(card, themeAppearance, variant);
   const isCompactPill = presentation.variant === "compact";
   const [compactUnlockOpen, setCompactUnlockOpen] = useState(false);
+  const [compactMailboxOpen, setCompactMailboxOpen] = useState(false);
   // 阅读预览 iframe 是独立文档：字体族与基础阅读字号按当前全局设置算好再注入
   const fontSettings = useThemeFontSettings();
   const privacyLockedRef = useRef(privacy.locked);
@@ -670,6 +671,31 @@ export function MailCard({
   useEffect(() => {
     setLocalConfig(readMailCardConfig(card));
   }, [card.pluginConfig]);
+
+  // 主题 D 邮箱浮层按 Esc 关闭；详情/设置/写信弹窗打开时交给内层处理
+  useEffect(() => {
+    if (!isCompactPill || !compactMailboxOpen) {
+      return undefined;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      if (detailState || settingsOpen || composeOpen || compactUnlockOpen) {
+        return;
+      }
+      setCompactMailboxOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    isCompactPill,
+    compactMailboxOpen,
+    detailState,
+    settingsOpen,
+    composeOpen,
+    compactUnlockOpen,
+  ]);
 
   const mailConfig = localConfig;
   const fetchLimit = mailConfig.fetchLimit;
@@ -2484,18 +2510,19 @@ export function MailCard({
         {isCompactPill ? (
           <CompactMailPill
             totalUnread={overview.totalUnread}
-            messages={mixedMessages}
-            accountsById={accountsById}
             privacyLocked={privacy.locked}
-            syncing={syncBusy}
-            onUnlock={() => {
-              if (privacy.needPassword) {
-                setCompactUnlockOpen(true);
-              } else {
-                void privacy.unlock().then((ok) => {
-                  if (!ok) setCompactUnlockOpen(true);
-                });
+            onToggle={() => {
+              if (privacy.locked) {
+                if (privacy.needPassword) {
+                  setCompactUnlockOpen(true);
+                } else {
+                  void privacy.unlock().then((ok) => {
+                    if (!ok) setCompactUnlockOpen(true);
+                  });
+                }
+                return;
               }
+              setCompactMailboxOpen((previous) => !previous);
             }}
             onCompose={() =>
               openComposeWindow({
@@ -2503,13 +2530,6 @@ export function MailCard({
                 mode: "new",
               })
             }
-            onRefresh={() => void handleSync(null)}
-            onSelectMessage={(msg) => void handleOpenDetail(msg)}
-            onOpenSettings={() => {
-              setFormError(null);
-              setFormTip(null);
-              setSettingsOpen(true);
-            }}
           />
         ) : (
           <div className="space-y-2">
@@ -2555,6 +2575,82 @@ export function MailCard({
                 onUnlock={() => void privacy.unlock()}
                 onUnlockWithPassword={(pw) => privacy.unlock(pw)}
               />
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+
+      {/* 主题 D 紧凑胶囊点击后展开的完整邮箱浮层：复用 renderContent，保证与标准卡功能一致 */}
+      {isCompactPill && compactMailboxOpen && !privacy.locked && (
+        <ModalPortal>
+          <div
+            data-testid="mail-compact-popover"
+            data-hit-region="modal"
+            onClick={() => setCompactMailboxOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
+          >
+            <div
+              data-testid="mail-compact-mailbox"
+              onClick={(event) => event.stopPropagation()}
+              className="w-full max-w-lg max-h-[78vh] rounded-2xl border td-border-soft td-modal-surface shadow-2xl flex flex-col text-xs text-[var(--td-text-primary)]"
+            >
+              <div className="flex items-center justify-between gap-2 px-4 py-3 border-b td-border-soft shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-6 h-6 rounded-lg text-[var(--td-accent)] flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: "rgba(56, 189, 248, 0.16)" }}
+                  >
+                    <Mail size={14} />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold truncate">邮箱聚合</h3>
+                    <p className="text-[0.625rem] text-[var(--td-text-muted)] truncate">
+                      收件箱 · 已发送 · 草稿 · 通讯录
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="mail-compact-config"
+                    title="账户与签名设置"
+                    aria-label="账户与签名设置"
+                    onClick={() => {
+                      setFormError(null);
+                      setFormTip(null);
+                      setSettingsOpen(true);
+                    }}
+                    className="w-7 h-7 rounded-lg hover:td-surface-hover flex items-center justify-center"
+                  >
+                    <Settings size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="关闭"
+                    title="关闭"
+                    onClick={() => setCompactMailboxOpen(false)}
+                    className="w-7 h-7 rounded-lg hover:td-surface-hover flex items-center justify-center text-sm"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+              <div className="p-4 space-y-2 overflow-y-auto min-h-0">
+                {errorTip && (
+                  <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
+                    {errorTip}
+                  </div>
+                )}
+                {sendTip && (
+                  <div
+                    className="px-2 py-1 rounded-lg td-success-surface text-[0.625rem] break-words"
+                    data-testid="mail-send-tip"
+                  >
+                    {sendTip}
+                  </div>
+                )}
+                {renderContent()}
+              </div>
             </div>
           </div>
         </ModalPortal>
