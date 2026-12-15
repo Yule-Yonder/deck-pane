@@ -9,9 +9,12 @@ import { unlockVault } from "../shared/ipc";
 import { upsertVaultEntry } from "../shared/ipc";
 import type { VaultMaskedEntry } from "../shared/ipc";
 import { METRO_TONE_RGB } from "../shared/metroTileStyle";
+import { resolveCardPresentation } from "../shared/themeEngine";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
+import { useThemeAppearance } from "../shared/useThemeFontScale";
 import { CardShell } from "./CardShell";
+import { ModalPortal } from "./ModalPortal";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { usePrivacyLock } from "../shared/usePrivacyLock";
 
@@ -94,6 +97,10 @@ export function VaultCard({
   onDeleteCard,
   onModalOpenChange,
 }: Props) {
+  const themeAppearance = useThemeAppearance();
+  const isCompactSquare =
+    variant !== "drawer" &&
+    resolveCardPresentation(card, themeAppearance).variant === "compact";
   const privacy = usePrivacyLock("vault");
   const [entries, setEntries] = useState<VaultMaskedEntry[]>([]);
   const [locked, setLocked] = useState(false);
@@ -294,6 +301,68 @@ export function VaultCard({
     }
   };
 
+  const formBlock = (
+    <form
+      onSubmit={handleAddSubmit}
+      className="rounded-xl p-2.5 td-surface-item border td-border-soft space-y-1.5 text-xs"
+    >
+      <div className="text-[0.625rem] font-medium text-[var(--td-text-muted)]">
+        {editingId ? "编辑凭据（密钥留空表示保持不变）" : "新增凭据"}
+      </div>
+      <input
+        type="text"
+        required
+        value={draftLabel}
+        onChange={(e) => setDraftLabel(e.target.value)}
+        placeholder="名称（例如：Prod-HK-01）"
+        className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
+      />
+      <input
+        type="text"
+        value={draftHost}
+        onChange={(e) => setDraftHost(e.target.value)}
+        placeholder="主机 / 地址（可选）"
+        className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
+      />
+      <input
+        type="text"
+        value={draftUser}
+        onChange={(e) => setDraftUser(e.target.value)}
+        placeholder="用户名（可选）"
+        className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
+      />
+      <input
+        type="password"
+        required={!editingId}
+        value={draftSecret}
+        onChange={(e) => setDraftSecret(e.target.value)}
+        placeholder={
+          editingId
+            ? "留空保留原密钥，填写则覆盖"
+            : "密钥 / 密码（加密落盘）"
+        }
+        className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
+      />
+      <div className="flex justify-end gap-1.5 pt-0.5">
+        <button
+          type="button"
+          data-testid="vault-form-cancel"
+          onClick={resetForm}
+          className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem]"
+        >
+          取消
+        </button>
+        <button
+          type="submit"
+          data-testid="vault-form-submit"
+          className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
+        >
+          {editingId ? "保存修改" : "加密保存"}
+        </button>
+      </div>
+    </form>
+  );
+
   return (
     <CardShell
       card={card}
@@ -322,7 +391,7 @@ export function VaultCard({
         ) : null
       }
     >
-      <div className="space-y-2">
+      <div className={isCompactSquare ? "space-y-1.5 h-full" : "space-y-2"}>
         {errorTip && (
           <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[0.625rem]">
             {errorTip}
@@ -332,22 +401,25 @@ export function VaultCard({
         {privacy.locked ? (
           <PrivacyLockOverlay
             title="密钥保险箱"
+            hint={isCompactSquare ? "点击解锁查看凭据" : undefined}
             busy={privacy.busy}
             error={privacy.error}
             needPassword={privacy.needPassword}
-        onUnlock={() => void privacy.unlock()}
-        onUnlockWithPassword={(pw) => privacy.unlock(pw)}
+            onUnlock={() => void privacy.unlock()}
+            onUnlockWithPassword={(pw) => privacy.unlock(pw)}
           />
         ) : locked ? (
           <form
             onSubmit={handleUnlock}
-            className="rounded-xl p-3 td-surface-item border td-border-soft space-y-2"
+            className={`rounded-xl td-surface-item border td-border-soft ${
+              isCompactSquare ? "p-2 space-y-1.5" : "p-3 space-y-2"
+            }`}
           >
             <div className="flex items-center gap-1.5 text-xs font-semibold">
               <span>🔒</span>
               <span>保险箱已锁定</span>
             </div>
-            {lockMessage && (
+            {lockMessage && !isCompactSquare && (
               <p className="text-[0.625rem] text-[var(--td-text-muted)]">
                 {lockMessage}
               </p>
@@ -356,8 +428,12 @@ export function VaultCard({
               type="password"
               value={masterInput}
               onChange={(e) => setMasterInput(e.target.value)}
-              placeholder="输入主密码（未设置可留空直接解锁）"
-              className="w-full rounded-lg px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-slate-900"
+              placeholder={
+                isCompactSquare
+                  ? "主密码（空则直解）"
+                  : "输入主密码（未设置可留空直接解锁）"
+              }
+              className="w-full rounded-lg px-2 py-1 text-xs border td-border-soft td-input-surface text-slate-900"
             />
             <button
               type="submit"
@@ -368,71 +444,34 @@ export function VaultCard({
           </form>
         ) : (
           <>
-            {(addingOpen || editingId !== null) && (
-              <form
-                onSubmit={handleAddSubmit}
-                className="rounded-xl p-2.5 td-surface-item border td-border-soft space-y-1.5 text-xs"
-              >
-                <div className="text-[0.625rem] font-medium text-[var(--td-text-muted)]">
-                  {editingId ? "编辑凭据（密钥留空表示保持不变）" : "新增凭据"}
-                </div>
-                <input
-                  type="text"
-                  required
-                  value={draftLabel}
-                  onChange={(e) => setDraftLabel(e.target.value)}
-                  placeholder="名称（例如：Prod-HK-01）"
-                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
-                />
-                <input
-                  type="text"
-                  value={draftHost}
-                  onChange={(e) => setDraftHost(e.target.value)}
-                  placeholder="主机 / 地址（可选）"
-                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
-                />
-                <input
-                  type="text"
-                  value={draftUser}
-                  onChange={(e) => setDraftUser(e.target.value)}
-                  placeholder="用户名（可选）"
-                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
-                />
-                <input
-                  type="password"
-                  required={!editingId}
-                  value={draftSecret}
-                  onChange={(e) => setDraftSecret(e.target.value)}
-                  placeholder={
-                    editingId
-                      ? "留空保留原密钥，填写则覆盖"
-                      : "密钥 / 密码（加密落盘）"
-                  }
-                  className="w-full rounded-lg px-2 py-1 border td-border-soft td-input-surface text-slate-900"
-                />
-                <div className="flex justify-end gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    data-testid="vault-form-cancel"
+            {(addingOpen || editingId !== null) &&
+              (isCompactSquare ? (
+                <ModalPortal>
+                  <div
+                    data-testid="vault-compact-modal"
+                    data-hit-region="modal"
                     onClick={resetForm}
-                    className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem]"
+                    className="fixed inset-0 z-[80] flex items-center justify-center td-backdrop p-4"
                   >
-                    取消
-                  </button>
-                  <button
-                    type="submit"
-                    data-testid="vault-form-submit"
-                    className="px-2.5 py-1 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
-                  >
-                    {editingId ? "保存修改" : "加密保存"}
-                  </button>
-                </div>
-              </form>
-            )}
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-[320px] max-w-[92vw] rounded-2xl border td-border-soft td-modal-surface p-3 shadow-2xl"
+                    >
+                      {formBlock}
+                    </div>
+                  </div>
+                </ModalPortal>
+              ) : (
+                formBlock
+              ))}
 
             {entries.length === 0 ? (
-              <div className="py-8 text-center text-[0.6875rem] text-[var(--td-text-muted)]">
-                暂无保险箱凭据，悬停标题栏点击 + 新增
+              <div
+                className={`${
+                  isCompactSquare ? "py-4 text-[0.625rem]" : "py-8 text-[0.6875rem]"
+                } text-center text-[var(--td-text-muted)]`}
+              >
+                {isCompactSquare ? "暂无凭据，点 + 新增" : "暂无保险箱凭据，悬停标题栏点击 + 新增"}
               </div>
             ) : (
               entries.map((entry) => {
@@ -449,7 +488,7 @@ export function VaultCard({
                           : METRO_TONE_RGB.vault,
                       } as CSSProperties
                     }
-                    className="group relative rounded-xl td-surface-row overflow-hidden"
+                    className="group relative rounded-xl td-surface-row td-card-item overflow-hidden"
                   >
                     <div className="flex items-center">
                       <button

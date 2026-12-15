@@ -83,6 +83,8 @@ export interface CardInstance {
   desktopLayoutsByViewport?: Record<string, DesktopRect>;
   /** 卡片级磁贴尺寸（仅磁贴类卡片使用，缺省回退默认值） */
   tileSize?: OrganizerTileSize;
+  /** 单卡级外观形态覆写：undefined/'auto' 跟随主题；'standard' 强制完整卡；'compact' 强制紧凑贴纸 */
+  appearanceVariant?: CardAppearanceVariant;
   drawerOrder: number;
 }
 
@@ -109,6 +111,9 @@ export interface OrganizerTileSize {
 /** 桌面悬浮控制球样式：内置兜底 builtin.orb-stack，其余为已装插件提供的皮肤 id */
 export type OrbStyle = string;
 
+export type DesktopChromeMode = "auto" | "orb" | "bottom-dock";
+export type AmbientClockMode = "auto" | "on" | "off";
+
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
@@ -128,6 +133,10 @@ export interface DockSettings {
   orbPosition: OrbPosition;
   /** 桌面悬浮球交互与视觉样式（默认 stack） */
   orbStyle?: OrbStyle;
+  /** 桌面控制岛呈现方式：跟随主题 / 悬浮球 / 底部胶囊 Dock */
+  desktopChromeMode?: DesktopChromeMode;
+  /** 桌面环境时钟开关：跟随主题 / 开启 / 关闭 */
+  ambientClock?: AmbientClockMode;
   hotkeys: HotkeyConfig;
   enabledPlugins: string[];
   /** 已忽略的插件更新：插件 id → 被忽略的版本号 */
@@ -171,11 +180,27 @@ export interface DefaultCardSize {
   height: number;
 }
 
+export type CardShellMode = "standard" | "frameless" | "shaped";
+export type CardHitShape = "rect" | "circle" | "ellipse" | "custom";
+export type CardDragMode = "header" | "body" | "handle";
+export type CardDrawerBehavior = "card" | "compact" | "desktopOnly";
+export type CardAppearanceVariant = "auto" | "standard" | "compact";
+
 export interface CardTypeContribution {
   /** 唯一卡片：同一 typeId 只允许存在一张，已添加时画廊置灰 */
   unique?: boolean;
-  /** 渲染形态：sandbox（默认，iframe + Bridge）或 native（宿主原生组件） */
-  rendering?: "sandbox" | "native";
+  /** 渲染形态：sandbox（默认，iframe + Bridge）/ native（宿主原生）/ declarative（无 JS 声明式微件） */
+  rendering?: "sandbox" | "native" | "declarative";
+  /** 卡片壳体形态：standard（默认）/ frameless / shaped */
+  shell?: CardShellMode;
+  /** 异形命中轮廓：rect（默认）/ circle / ellipse / custom */
+  hitShape?: CardHitShape;
+  /** 拖拽触发方式：header（默认）/ body / handle */
+  dragMode?: CardDragMode;
+  /** 边缘抽屉表现：card（默认，转标准矩形）/ compact / desktopOnly */
+  drawerBehavior?: CardDrawerBehavior;
+  /** 是否允许右下角自由缩放（缺省 true） */
+  resizable?: boolean;
   typeId: string;
   title: string;
   description?: string;
@@ -245,6 +270,7 @@ export type LayoutHistoryReason =
   | "manual_drag"
   | "manual_resize"
   | "compact_bento"
+  | "theme_switch"
   | "add_starter"
   | "card_change"
   | "before_restore"
@@ -278,6 +304,9 @@ export interface LayoutHistoryEntry {
   reason: LayoutHistoryReason;
   label: string;
   pinned?: boolean;
+  /** 记录该布局快照所属的主题 ID 与名称，供切回该主题时按同分辨率优先恢复 */
+  themeId?: string;
+  themeName?: string;
   viewport: {
     width: number;
     height: number;

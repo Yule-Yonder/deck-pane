@@ -23,6 +23,7 @@ import {
   clampCapsuleFontScale,
   resolveActiveTheme,
   resolveAvailableThemes,
+  resolveThemeAppearance,
 } from "../shared/themeEngine";
 import {
   CAPSULE_COLLAPSED_HEIGHT,
@@ -33,6 +34,7 @@ import {
   capsuleReducer,
   initialCapsuleState,
 } from "../components/CapsuleCard";
+import { DeckTooltipHost } from "../components/DeckTooltipHost";
 
 /** 展开后多久自动收起（毫秒） */
 const AUTO_COLLAPSE_MS = 15_000;
@@ -95,6 +97,7 @@ export function CapsuleApp() {
       alpha: settings.cardOpacity,
       fontFamily: settings.fontFamily,
       fontScale: settings.fontScale,
+      appearance: resolveThemeAppearance(activeTheme),
     });
     // 胶囊是固定尺寸窗口（折叠态 220×44 / 展开态 380px 宽），
     // 字号缩放必须单独封顶 0.95 ~ 1.08，否则大字号会把动作按钮挤出边界。
@@ -345,6 +348,7 @@ export function CapsuleApp() {
         onOpenSource={(item) => void openSource(item)}
         onOpenSettings={() => void openSettingsWindow("reminders")}
       />
+      <DeckTooltipHost />
     </div>
   );
 }

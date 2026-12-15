@@ -49,6 +49,8 @@ const ICON_PATHS: Record<string, string> = {
   grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Zm10 2.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
   gear: "M12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm8 3.5-2-.6.6-2-1.9-1.1-1.4 1.5-2-.8L12 4h-2l-.7 2.3-2 .8-1.4-1.5L4 6.7l.6 2L2.6 9.3v2l2 .6-.6 2 1.9 1.1 1.4-1.5 2 .8L10 17h2l.7-2.3 2-.8 1.4 1.5 1.9-1.1-.6-2 2-.6v-2Z",
+  collapse: "M7 10l5-5 5 5M7 14l5 5 5-5",
+  clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
 };
 
 /** 移除可能截断 <style> 的闭合序列（HTML 已由 Rust 侧清洗，这里只兜底） */
@@ -72,6 +74,9 @@ export function OrbPluginSkin({
 }: Props) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const pinnedOpenRef = useRef(false);
+  pinnedOpenRef.current = pinnedOpen;
   const closeTimerRef = useRef<number | null>(null);
   const latestPosRef = useRef({ xPct, yPct });
   const dataRef = useRef(data);
@@ -133,7 +138,7 @@ export function OrbPluginSkin({
   /** 拖拽：与内置球同样以百分比写回，释放时低于阈值不写 */
   const handleDragStart = useCallback((event: PointerEvent) => {
     const el = event.currentTarget as HTMLElement;
-    if (event.button !== 0) return;
+    if (event.button !== undefined && event.button !== 0) return;
     const startX = event.clientX;
     const startY = event.clientY;
     const base = { ...latestPosRef.current };
@@ -158,6 +163,11 @@ export function OrbPluginSkin({
       window.removeEventListener("pointerup", onUp);
       if (dragged) {
         handlersRef.current.onMoveEnd(latestPosRef.current.xPct, latestPosRef.current.yPct);
+      } else {
+        const nextPinned = !pinnedOpenRef.current;
+        pinnedOpenRef.current = nextPinned;
+        setPinnedOpen(nextPinned);
+        setOpen(nextPinned);
       }
     };
 
@@ -178,13 +188,35 @@ export function OrbPluginSkin({
         node.addEventListener("pointerdown", handleDragStart as EventListener);
       }
 
+      if (binding === "collapse") {
+        if (node.dataset.orbWired !== "1") {
+          node.dataset.orbWired = "1";
+          node.addEventListener("click", (event) => {
+            event.stopPropagation();
+            const rootEl = rootRef.current;
+            if (!rootEl) return;
+            const next = rootEl.getAttribute("data-orb-collapsed") !== "true";
+            rootEl.setAttribute("data-orb-collapsed", next ? "true" : "false");
+            pinnedOpenRef.current = false;
+            setPinnedOpen(false);
+            setOpen(false);
+            onRequestHitRects?.();
+          });
+        }
+      }
+
       if (binding === "actions") {
         node.querySelectorAll<HTMLElement>("[data-action]").forEach((button) => {
+          const action = button.getAttribute("data-action") ?? "";
+          // 兼容旧版悬浮球插件模板中残留的「重排紧凑布局」提示文案，统一纠偏为当前标准动作名
+          const rawTitle = button.getAttribute("title") ?? "";
+          if (action === "align-desktop" && (!rawTitle || rawTitle.includes("紧凑"))) {
+            button.setAttribute("title", ACTION_LABELS["align-desktop"]);
+          }
           if (button.dataset.orbWired === "1") return;
           button.dataset.orbWired = "1";
           button.addEventListener("click", (event) => {
             event.stopPropagation();
-            const action = button.getAttribute("data-action") ?? "";
             if (isOrbActionId(action)) handlersRef.current.onAction(action);
           });
         });
@@ -358,9 +390,37 @@ export function OrbPluginSkin({
   }, [onRequestHitRects, open]);
 
   const scheduleClose = () => {
+    if (pinnedOpenRef.current) return;
     if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = window.setTimeout(() => setOpen(false), CLOSE_DELAY_MS);
+    closeTimerRef.current = window.setTimeout(() => {
+      if (!pinnedOpenRef.current) setOpen(false);
+    }, CLOSE_DELAY_MS);
   };
+
+  useEffect(() => {
+    if (!pinnedOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      const root = rootRef.current;
+      if (root && !root.contains(event.target as Node)) {
+        pinnedOpenRef.current = false;
+        setPinnedOpen(false);
+        setOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        pinnedOpenRef.current = false;
+        setPinnedOpen(false);
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [pinnedOpen]);
 
   const cancelClose = () => {
     if (closeTimerRef.current !== null) {
@@ -376,23 +436,25 @@ export function OrbPluginSkin({
     [],
   );
 
+  const quadrantX = xPct > 0.5 ? "right" : "left";
+  const quadrantY = yPct > 0.5 ? "bottom" : "top";
+
   return (
     <div
       data-testid="orb-plugin-skin"
       data-orb-skin-id={skin.id}
-      style={{ left: `${xPct * 100}%`, top: `${yPct * 100}%` }}
+      data-orb-quadrant-x={quadrantX}
+      data-orb-quadrant-y={quadrantY}
+      style={{
+        left: `clamp(24px, ${xPct * 100}%, calc(100vw - 24px))`,
+        top: `clamp(24px, ${yPct * 100}%, calc(100vh - 24px))`,
+      }}
       className="fixed z-[70]"
       onMouseEnter={() => {
         cancelClose();
         setOpen(true);
       }}
       onMouseLeave={scheduleClose}
-      onPointerDown={(event) => {
-        // 点在球的绑定节点上由 drag 处理；这里只做"点一下展开"的兜底
-        if ((event.target as HTMLElement | null)?.closest('[data-orb="drag"]')) {
-          setOpen((prev) => (prev ? prev : true));
-        }
-      }}
     >
       {skin.css.trim().length > 0 && (
         <style data-orb-skin-style={skin.id}>{sanitizeStyleText(skin.css)}</style>
@@ -402,6 +464,8 @@ export function OrbPluginSkin({
         data-testid="orb-plugin-skin-root"
         className={rootClass}
         data-orb-open="false"
+        data-orb-quadrant-x={quadrantX}
+        data-orb-quadrant-y={quadrantY}
         data-hit-region="orb"
       />
     </div>
@@ -411,8 +475,10 @@ export function OrbPluginSkin({
 const ACTION_LABELS: Record<string, string> = {
   "new-card": "新建卡片",
   "cycle-theme": "切换主题外观",
-  "align-desktop": "重排紧凑布局",
+  "align-desktop": "重置布局",
   "toggle-hide-all": "隐藏卡片显示桌面",
+  "toggle-collapse-all": "一键折叠/展开全卡",
+  "toggle-ambient": "切换桌面时钟",
   "open-settings": "设置与插件中心",
 };
 

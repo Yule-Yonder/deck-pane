@@ -48,12 +48,29 @@ export function desktopRectsOverlap(
   return intersects(toPixelRect(a, vp), toPixelRect(b, vp), gap);
 }
 
+export interface SafeInsets {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+}
+
+export function resolveSafeInsets(safeInsets?: SafeInsets): Required<SafeInsets> {
+  return {
+    top: Math.max(8, Math.round(safeInsets?.top ?? 24)),
+    bottom: Math.max(8, Math.round(safeInsets?.bottom ?? 24)),
+    left: Math.max(8, Math.round(safeInsets?.left ?? 24)),
+    right: Math.max(8, Math.round(safeInsets?.right ?? 24)),
+  };
+}
+
 export interface SlotBounds {
   minX?: number;
   maxRight?: number;
   page?: number;
   legacyPageWidth?: number;
   paneLeft?: number;
+  safeInsets?: SafeInsets;
 }
 
 /** 从指定区间右侧向左侧扫描不重叠的桌面空位（按 16px 栅格步进，避免跳过窄栏空隙） */
@@ -67,19 +84,19 @@ export function findEmptyDesktopSlot(
     .filter((c) => !c.hidden)
     .map((c) => toPixelRect(c.desktopLayout, vp));
 
-  const margin = 24;
+  const insets = resolveSafeInsets(bounds?.safeInsets);
   const minX =
     bounds?.minX !== undefined
-      ? Math.max(margin, Math.ceil(bounds.minX / GRID_STEP) * GRID_STEP)
-      : margin;
+      ? Math.max(insets.left, Math.ceil(bounds.minX / GRID_STEP) * GRID_STEP)
+      : insets.left;
   const maxRight =
     bounds?.maxRight !== undefined ? bounds.maxRight : vp.width;
-  const maxX = Math.max(minX, maxRight - desiredSize.width - margin);
-  const maxY = Math.max(margin, vp.height - desiredSize.height - margin);
+  const maxX = Math.max(minX, maxRight - desiredSize.width - insets.right);
+  const maxY = Math.max(insets.top, vp.height - desiredSize.height - insets.bottom);
   const alignedMaxX = Math.max(minX, Math.floor(maxX / GRID_STEP) * GRID_STEP);
 
   for (let x = alignedMaxX; x >= minX; x -= GRID_STEP) {
-    for (let y = margin; y <= maxY; y += GRID_STEP * 2) {
+    for (let y = insets.top; y <= maxY; y += GRID_STEP * 2) {
       const candidate: PixelRect = {
         x,
         y,
@@ -100,7 +117,7 @@ export function findEmptyDesktopSlot(
   // 兜底返回扫描区左上角（如当前页右栏起点），不落入左栏固定区
   return {
     xPct: Number((minX / vp.width).toFixed(4)),
-    yPct: Number((margin / vp.height).toFixed(4)),
+    yPct: Number((insets.top / vp.height).toFixed(4)),
     width: desiredSize.width,
     height: desiredSize.height,
   };

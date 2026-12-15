@@ -39,13 +39,107 @@ pub struct PluginContributes {
     pub orb: Option<OrbContribution>,
 }
 
-/// 主题插件贡献项
+/// 主题表面渲染规格（默认磨砂盒 card / 极简描边 minimal / 无框浮空 frameless）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeSurfaceSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome_visibility: Option<String>,
+}
+
+/// 主题配套桌面控制岛规格（悬浮球 orb / 底部居中胶囊 Dock）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeChromeSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orb_id: Option<String>,
+}
+
+/// 主题配套桌面环境微件开关（居中数字时钟与边缘对比衬底）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeAmbientSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrim: Option<bool>,
+}
+
+/// 主题推荐的桌面布局预设（用户切换主题时可选一键应用，旧布局自动留快照）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeLayoutPresetSpec {
+    pub kind: String,
+}
+
+/// 主题空间结构规格（由主题包自行声明：默认主题保留 organizer-left 左右分界，新主题可声明 none 取消分界）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeWorkspaceSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_mode: Option<String>,
+}
+
+/// 主题包开放的新增卡片落位策略规格
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemePlacementSpec {
+    /// "flow-top-left"（经典右栏左上向下） | "perimeter-spine"（贴边视觉脊线优先，留白中央视野）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
+    /// 贴边视觉脊线参考宽度（逻辑 px，仅 perimeter-spine 参考）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spine_width: Option<u32>,
+}
+
+/// 主题预设给各卡片类型的桌面形态规格（未设定时保持标准卡片，抽屉态自动回退 standard）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeCardAppearanceSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_shape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
+}
+
+/// 主题插件贡献项（兼容 v1 tokens + css，并支持 v2/v3 Theme Pack 形态扩展）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ThemeContribution {
     pub id: String,
     pub name: String,
     pub tokens: String,
     pub css: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<ThemeSurfaceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<ThemeChromeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient: Option<ThemeAmbientSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_preset: Option<ThemeLayoutPresetSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<ThemeWorkspaceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<ThemePlacementSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_presets: Option<HashMap<String, ThemeCardAppearanceSpec>>,
 }
 
 /// 卡片类型插件贡献项
@@ -55,12 +149,27 @@ pub struct CardTypeContribution {
     pub type_id: String,
     pub title: String,
     pub description: Option<String>,
-    /// 卡片入口（沙箱卡片必填；原生渲染卡片可留空）
+    /// 卡片入口（沙箱与声明式卡片必填；原生渲染卡片可留空）
     #[serde(default)]
     pub entry: String,
-    /// 渲染形态：`sandbox`（默认，iframe + Bridge）/ `native`（宿主原生组件，如邮箱聚合）
+    /// 渲染形态：`sandbox`（默认，iframe + Bridge）/ `native`（宿主原生组件）/ `declarative`（纯 HTML+CSS 宿主直渲）
     #[serde(default)]
     pub rendering: Option<String>,
+    /// 卡片壳体形态：`standard`（默认）/ `frameless` / `shaped`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    /// 异形命中轮廓：`rect`（默认）/ `circle` / `ellipse` / `custom`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_shape: Option<String>,
+    /// 拖拽触发方式：`header`（默认）/ `body` / `handle`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_mode: Option<String>,
+    /// 边缘抽屉表现：`card`（默认，强制转标准矩形卡）/ `compact` / `desktopOnly`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_behavior: Option<String>,
+    /// 是否允许右下角自由缩放（缺省 true；定比异形微件可设为 false）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
     pub default_size: SizeSpec,
     #[serde(default)]
     pub config_schema: HashMap<String, serde_json::Value>,
@@ -181,14 +290,103 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
     }
     for card_type in &manifest.contributes.card_types {
         let rendering = card_type.rendering.as_deref().unwrap_or("sandbox");
-        if rendering != "sandbox" && rendering != "native" {
+        if rendering != "sandbox" && rendering != "native" && rendering != "declarative" {
             return Err(format!(
-                "卡片 {} 的渲染形态非法: {rendering}（仅支持 sandbox / native）",
+                "卡片 {} 的渲染形态非法: {rendering}（仅支持 sandbox / native / declarative）",
                 card_type.type_id
             ));
         }
-        if rendering == "sandbox" && card_type.entry.trim().is_empty() {
-            return Err(format!("沙箱卡片 {} 未声明入口文件", card_type.type_id));
+        if (rendering == "sandbox" || rendering == "declarative")
+            && card_type.entry.trim().is_empty()
+        {
+            return Err(format!("卡片 {} 未声明入口文件", card_type.type_id));
+        }
+        if let Some(shell) = card_type.shell.as_deref() {
+            if !matches!(shell, "standard" | "frameless" | "shaped") {
+                return Err(format!("卡片 {} 的 shell 非法: {shell}", card_type.type_id));
+            }
+        }
+        if let Some(hit_shape) = card_type.hit_shape.as_deref() {
+            if !matches!(hit_shape, "rect" | "circle" | "ellipse" | "custom") {
+                return Err(format!(
+                    "卡片 {} 的 hitShape 非法: {hit_shape}",
+                    card_type.type_id
+                ));
+            }
+        }
+        if let Some(drag_mode) = card_type.drag_mode.as_deref() {
+            if !matches!(drag_mode, "header" | "body" | "handle") {
+                return Err(format!(
+                    "卡片 {} 的 dragMode 非法: {drag_mode}",
+                    card_type.type_id
+                ));
+            }
+        }
+        if let Some(drawer_behavior) = card_type.drawer_behavior.as_deref() {
+            if !matches!(drawer_behavior, "card" | "compact" | "desktopOnly") {
+                return Err(format!(
+                    "卡片 {} 的 drawerBehavior 非法: {drawer_behavior}",
+                    card_type.type_id
+                ));
+            }
+        }
+    }
+    for theme in &manifest.contributes.themes {
+        if let Some(workspace) = &theme.workspace {
+            if let Some(split_mode) = workspace.split_mode.as_deref() {
+                if !matches!(split_mode, "organizer-left" | "none") {
+                    return Err(format!(
+                        "主题 {} 的 workspace.splitMode 非法: {split_mode}",
+                        theme.id
+                    ));
+                }
+            }
+        }
+        if let Some(placement) = &theme.placement {
+            if let Some(strategy) = placement.strategy.as_deref() {
+                if !matches!(strategy, "flow-top-left" | "perimeter-spine") {
+                    return Err(format!(
+                        "主题 {} 的 placement.strategy 非法: {strategy}",
+                        theme.id
+                    ));
+                }
+            }
+        }
+        if let Some(presets) = &theme.card_presets {
+            for (card_key, spec) in presets {
+                if let Some(variant) = spec.variant.as_deref() {
+                    if !matches!(variant, "standard" | "compact") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 variant 非法: {variant}",
+                            theme.id
+                        ));
+                    }
+                }
+                if let Some(shell) = spec.shell.as_deref() {
+                    if !matches!(shell, "standard" | "frameless" | "shaped") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 shell 非法: {shell}",
+                            theme.id
+                        ));
+                    }
+                }
+                if let Some(hit_shape) = spec.hit_shape.as_deref() {
+                    if !matches!(hit_shape, "rect" | "circle" | "ellipse" | "custom") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 hitShape 非法: {hit_shape}",
+                            theme.id
+                        ));
+                    }
+                }
+                if let Some(drag_mode) = spec.drag_mode.as_deref() {
+                    if !matches!(drag_mode, "header" | "body" | "handle") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 dragMode 非法: {drag_mode}",
+                            theme.id
+                        ));
+                    }
+                }
+            }
         }
     }
     if let Some(orb) = &manifest.contributes.orb {
@@ -425,5 +623,209 @@ mod tests {
             parsed.contributes.orb.as_ref().map(|orb| orb.id.as_str()),
             Some("demo.deck-orb")
         );
+    }
+
+    #[test]
+    fn parses_theme_pack_v2_and_preserves_v1_compat() {
+        let manifest_v2 = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.frameless",
+            "name": "极简主题",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "themes": [
+                    {
+                        "id": "minimal-frameless",
+                        "name": "极简无框",
+                        "tokens": "themes/minimal.json",
+                        "css": "themes/minimal.css",
+                        "surface": {
+                            "mode": "frameless",
+                            "itemSurface": "bare",
+                            "tileStyle": "icon-only",
+                            "chromeVisibility": "hover"
+                        },
+                        "chrome": {
+                            "kind": "bottom-dock",
+                            "orbId": "builtin.orb-halo"
+                        },
+                        "ambient": {
+                            "clock": true,
+                            "clockStyle": "thin",
+                            "scrim": true
+                        },
+                        "layoutPreset": {
+                            "kind": "minimal-symmetric"
+                        },
+                        "placement": {
+                            "strategy": "perimeter-spine",
+                            "spineWidth": 396
+                        }
+                    },
+                    {
+                        "id": "legacy-v1",
+                        "name": "旧版主题",
+                        "tokens": "themes/legacy.json",
+                        "css": "themes/empty.css"
+                    }
+                ]
+            }
+        }"#;
+        let parsed =
+            parse_and_validate_manifest(manifest_v2).expect("Theme Pack v2 与 v1 混合清单应通过");
+        assert_eq!(parsed.contributes.themes.len(), 2);
+        let v2 = &parsed.contributes.themes[0];
+        assert_eq!(
+            v2.placement.as_ref().and_then(|p| p.strategy.as_deref()),
+            Some("perimeter-spine")
+        );
+        assert_eq!(
+            v2.placement.as_ref().and_then(|p| p.spine_width),
+            Some(396)
+        );
+
+        let bad_placement = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.bad",
+            "name": "非法落位",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "themes": [{
+                    "id": "t1",
+                    "name": "t1",
+                    "tokens": "t.json",
+                    "css": "t.css",
+                    "placement": { "strategy": "random-invalid" }
+                }]
+            }
+        }"#;
+        assert!(parse_and_validate_manifest(bad_placement).is_err());
+        assert_eq!(
+            v2.surface.as_ref().and_then(|s| s.mode.as_deref()),
+            Some("frameless")
+        );
+        assert_eq!(
+            v2.chrome.as_ref().and_then(|c| c.orb_id.as_deref()),
+            Some("builtin.orb-halo")
+        );
+        assert_eq!(v2.ambient.as_ref().and_then(|a| a.clock), Some(true));
+        assert_eq!(
+            v2.layout_preset.as_ref().map(|p| p.kind.as_str()),
+            Some("minimal-symmetric")
+        );
+
+        let v1 = &parsed.contributes.themes[1];
+        assert!(v1.surface.is_none());
+        assert!(v1.chrome.is_none());
+    }
+
+    #[test]
+    fn parses_shaped_and_declarative_card_contributions() {
+        let raw = r##"{
+            "apiVersion": "1.0",
+            "id": "demo.shaped",
+            "name": "异形卡片示例",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [
+                    {
+                        "typeId": "desk-pet",
+                        "title": "桌宠",
+                        "entry": "pet.html",
+                        "rendering": "sandbox",
+                        "shell": "shaped",
+                        "hitShape": "custom",
+                        "dragMode": "handle",
+                        "drawerBehavior": "desktopOnly",
+                        "resizable": false,
+                        "defaultSize": { "width": 224, "height": 224 }
+                    },
+                    {
+                        "typeId": "round-clock",
+                        "title": "圆钟贴纸",
+                        "entry": "clock.html",
+                        "rendering": "declarative",
+                        "shell": "shaped",
+                        "hitShape": "circle",
+                        "dragMode": "body",
+                        "drawerBehavior": "compact",
+                        "defaultSize": { "width": 224, "height": 224 }
+                    }
+                ]
+            }
+        }"##;
+        let parsed = parse_and_validate_manifest(raw).expect("异形卡片与声明式卡片应通过校验");
+        assert_eq!(parsed.contributes.card_types.len(), 2);
+        assert_eq!(
+            parsed.contributes.card_types[0].shell.as_deref(),
+            Some("shaped")
+        );
+        assert_eq!(parsed.contributes.card_types[0].resizable, Some(false));
+        assert_eq!(
+            parsed.contributes.card_types[1].rendering.as_deref(),
+            Some("declarative")
+        );
+
+        let bad_shell = r##"{
+            "apiVersion": "1.0",
+            "id": "demo.bad",
+            "name": "bad",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "bad",
+                    "title": "bad",
+                    "entry": "a.html",
+                    "shell": "floating-magic",
+                    "defaultSize": { "width": 240, "height": 240 }
+                }]
+            }
+        }"##;
+        assert!(parse_and_validate_manifest(bad_shell).is_err());
+    }
+
+    #[test]
+    fn validates_theme_card_presets_manifest() {
+        let raw = r##"{
+            "apiVersion": "1.0",
+            "id": "demo.theme",
+            "name": "theme",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "themes": [{
+                    "id": "sticker-frost",
+                    "name": "雪镜贴纸",
+                    "tokens": "tokens.json",
+                    "css": "theme.css",
+                    "workspace": { "splitMode": "none" },
+                    "cardPresets": {
+                        "mail": {
+                            "variant": "compact",
+                            "shell": "shaped",
+                            "hitShape": "rect",
+                            "dragMode": "body",
+                            "resizable": false
+                        }
+                    }
+                }]
+            }
+        }"##;
+        let parsed = parse_and_validate_manifest(raw).expect("合法的 theme cardPresets 应通过校验");
+        let presets = parsed.contributes.themes[0]
+            .card_presets
+            .as_ref()
+            .expect("应保留 cardPresets");
+        let mail = presets.get("mail").expect("应包含 mail preset");
+        assert_eq!(mail.variant.as_deref(), Some("compact"));
+        assert_eq!(mail.shell.as_deref(), Some("shaped"));
+        assert_eq!(mail.resizable, Some(false));
+
+        let bad_variant = raw.replace("\"compact\"", "\"giant\"");
+        assert!(parse_and_validate_manifest(&bad_variant).is_err());
     }
 }

@@ -1,5 +1,6 @@
 // 桌面卡片层级栈与分页上下文：置顶层级、右栏分页坐标基准与跨页移动回调
 import { createContext, useContext } from "react";
+import type { RelativeHitShape } from "./hitShapes";
 
 export interface CardLayerContextValue {
   /** 获取指定卡片当前 z-index；未提供时回退默认层级 */
@@ -22,6 +23,8 @@ export interface CardLayerContextValue {
   onDragEdgeHint?: (edge: "prev" | "next" | null) => void;
   /** 拖拽卡片靠近边缘停留达到阈值后触发的自动翻页回调，返回是否成功切页 */
   onDragEdgeFlip?: (direction: -1 | 1) => boolean;
+  /** 异形卡片通过 Bridge 上报自定义相对命中几何形状时触发 */
+  onShapedHitChange?: (cardId: string, shapes: RelativeHitShape[]) => void;
 }
 
 const DEFAULT_CONTEXT: CardLayerContextValue = {
@@ -53,5 +56,8 @@ export function useCardLayer(cardId: string) {
         : undefined,
     onDragEdgeHint: !isFixed ? ctx.onDragEdgeHint : undefined,
     onDragEdgeFlip: !isFixed ? ctx.onDragEdgeFlip : undefined,
+    onShapedHitChange: ctx.onShapedHitChange
+      ? (shapes: RelativeHitShape[]) => ctx.onShapedHitChange!(cardId, shapes)
+      : undefined,
   };
 }

@@ -20,12 +20,18 @@ const MIN_PIXEL_CHANGE = 8;
 const REASON_LABEL: Record<LayoutHistoryReason, string> = {
   manual_drag: "手动拖拽前",
   manual_resize: "调整尺寸前",
-  compact_bento: "重排紧凑布局前",
+  compact_bento: "重置布局前",
+  theme_switch: "切换主题前",
   add_starter: "补齐引导卡片前",
   card_change: "卡片增删/显隐前",
   before_restore: "恢复布局前",
   manual_save: "手动保存快照",
 };
+
+export interface LayoutHistoryThemeMeta {
+  id: string;
+  name?: string;
+}
 
 export interface RecordSnapshotInput {
   history: LayoutHistoryEntry[];
@@ -33,6 +39,7 @@ export interface RecordSnapshotInput {
   afterCards: CardInstance[];
   reason: LayoutHistoryReason;
   viewport: { width: number; height: number };
+  theme?: LayoutHistoryThemeMeta;
   nowMs?: number;
   lastManualSessionAtMs?: number | null;
 }
@@ -174,6 +181,7 @@ export function createLayoutSnapshotEntry(
   reason: LayoutHistoryReason,
   viewport: { width: number; height: number },
   nowMs = Date.now(),
+  theme?: LayoutHistoryThemeMeta,
 ): LayoutHistoryEntry {
   const iso = new Date(nowMs).toISOString();
   const vpWidth = Math.max(Math.round(viewport.width), 1);
@@ -195,6 +203,7 @@ export function createLayoutSnapshotEntry(
     updatedAt: iso,
     reason,
     label: REASON_LABEL[reason],
+    ...(theme?.id ? { themeId: theme.id, themeName: theme.name } : {}),
     viewport: {
       width: Math.max(Math.round(viewport.width), 1),
       height: Math.max(Math.round(viewport.height), 1),
@@ -245,6 +254,7 @@ export function appendLayoutHistorySnapshot({
   afterCards,
   reason,
   viewport,
+  theme,
   nowMs = Date.now(),
   lastManualSessionAtMs = null,
 }: RecordSnapshotInput): RecordSnapshotOutput {
@@ -260,6 +270,7 @@ export function appendLayoutHistorySnapshot({
   const isManual = reason === "manual_drag" || reason === "manual_resize";
   if (
     reason !== "manual_save" &&
+    reason !== "theme_switch" &&
     !isLayoutMeaningfullyDifferent(beforeCards, afterCards, viewport)
   ) {
     return {
@@ -295,10 +306,14 @@ export function appendLayoutHistorySnapshot({
     reason,
     viewport,
     nowMs,
+    theme,
   );
   const candidateSig = buildSnapshotSignature(candidate.cards);
   if (
     history.length > 0 &&
+    history[0].themeId === candidate.themeId &&
+    history[0].viewport.width === candidate.viewport.width &&
+    history[0].viewport.height === candidate.viewport.height &&
     buildSnapshotSignature(history[0].cards) === candidateSig &&
     reason !== "manual_save"
   ) {
@@ -317,6 +332,41 @@ export function appendLayoutHistorySnapshot({
     entry: candidate,
     nextManualSessionAtMs: isManual ? nowMs : null,
   };
+}
+
+/**
+ * 按「主题 + 分辨率」检索最近一条匹配的布局历史快照（优先精确匹配宽高，其次 16px 内 DPI/任务栏微差匹配）。
+ */
+export function findLatestSnapshotForThemeViewport(
+  history: readonly LayoutHistoryEntry[],
+  themeId: string,
+  viewport: { width: number; height: number },
+): LayoutHistoryEntry | null {
+  if (!themeId || history.length === 0) {
+    return null;
+  }
+  const vpW = Math.max(Math.round(viewport.width), 1);
+  const vpH = Math.max(Math.round(viewport.height), 1);
+
+  const exact = history.find(
+    (entry) =>
+      entry.themeId === themeId &&
+      entry.viewport?.width === vpW &&
+      entry.viewport?.height === vpH,
+  );
+  if (exact) {
+    return exact;
+  }
+
+  return (
+    history.find(
+      (entry) =>
+        entry.themeId === themeId &&
+        entry.viewport &&
+        Math.abs(entry.viewport.width - vpW) <= 16 &&
+        Math.abs(entry.viewport.height - vpH) <= 16,
+    ) ?? null
+  );
 }
 
 /**

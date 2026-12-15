@@ -49,6 +49,7 @@ use crate::win32::acrylic::apply_dwm_acrylic;
 use crate::win32::acrylic::read_wallpaper_path;
 use crate::win32::desktop_layer::HitRect;
 use crate::win32::desktop_layer::HitRegionTracker;
+use crate::win32::desktop_layer::HitShape;
 use crate::win32::edge_handle::compute_adjacent_edges;
 use crate::win32::edge_handle::compute_drawer_bounds;
 use crate::win32::edge_handle::DockEdge;
@@ -139,7 +140,29 @@ impl Default for PrivacySettingsData {
 }
 
 fn default_orb_style() -> String {
-    "stack".to_string()
+    "auto".to_string()
+}
+
+fn default_auto_mode() -> String {
+    "auto".to_string()
+}
+
+/// 归一桌面控制岛覆写值：仅允许 auto / orb / bottom-dock
+pub fn normalize_desktop_chrome_mode(raw: &str) -> String {
+    match raw.trim() {
+        "orb" => "orb".to_string(),
+        "bottom-dock" => "bottom-dock".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+/// 归一环境时钟开关覆写值：仅允许 auto / on / off
+pub fn normalize_ambient_clock_mode(raw: &str) -> String {
+    match raw.trim() {
+        "on" => "on".to_string(),
+        "off" => "off".to_string(),
+        _ => "auto".to_string(),
+    }
 }
 
 /// 全局字号缩放的合法区间与步进（与前端 clampFontScale 完全一致）
@@ -238,12 +261,18 @@ pub struct DockSettingsData {
     /// 全局字号缩放（0.85 ~ 1.30，步进 0.05）
     #[serde(default = "default_font_scale")]
     pub font_scale: f64,
+    /// 桌面控制岛偏好：auto（跟随主题）/ orb（悬浮球）/ bottom-dock（底部胶囊）
+    #[serde(default = "default_auto_mode")]
+    pub desktop_chrome_mode: String,
+    /// 桌面环境时钟微件开关：auto（跟随主题）/ on / off
+    #[serde(default = "default_auto_mode")]
+    pub ambient_clock: String,
 }
 
 impl Default for DockSettingsData {
     fn default() -> Self {
         Self {
-            theme_id: "light-frosted".to_string(),
+            theme_id: "adaptive-clear".to_string(),
             drawer_trigger: DrawerTrigger::Both,
             dock_edge: DockEdge::Right,
             hover_debounce_ms: 120,
@@ -252,7 +281,7 @@ impl Default for DockSettingsData {
             layout_locked: false,
             autostart: false,
             single_click_open: false,
-            card_opacity: 0.66,
+            card_opacity: 0.34,
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
             orb_style: default_orb_style(),
@@ -271,18 +300,22 @@ impl Default for DockSettingsData {
             ignored_plugin_versions: Default::default(),
             font_family: String::new(),
             font_scale: default_font_scale(),
+            desktop_chrome_mode: default_auto_mode(),
+            ambient_clock: default_auto_mode(),
         }
     }
 }
 
 impl DockSettingsData {
-    /// 归一字体相关字段：字号钳位 + 字体名清洗
+    /// 归一字体与桌面外观相关字段：字号钳位、字体名清洗与模式枚举校验
     ///
     /// 读盘与 save_settings 入参两处共用，保证手改配置文件或旧客户端传上来的
-    /// 非法值（越界缩放、带分号/花括号的注入串）不会落进 settings.json。
+    /// 非法值不会落进 settings.json。
     pub fn normalize_font_settings(&mut self) {
         self.font_scale = clamp_font_scale(self.font_scale);
         self.font_family = sanitize_font_family(&self.font_family);
+        self.desktop_chrome_mode = normalize_desktop_chrome_mode(&self.desktop_chrome_mode);
+        self.ambient_clock = normalize_ambient_clock_mode(&self.ambient_clock);
     }
 }
 
@@ -3396,6 +3429,8 @@ fn ensure_settings_window_with_tab(
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .title("Deck Pane 设置与插件中心")
         .inner_size(980.0, 680.0)
+        .decorations(false)
+        .shadow(true)
         .visible(false)
         .build()
         .map_err(|e| format!("创建设置窗口失败: {e}"))
@@ -4135,6 +4170,12 @@ pub fn update_desktop_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>)
     state.hit_tracker.set_rects(rects);
 }
 
+/// 更新桌面态画布的结构化几何命中区集合（支持圆角、椭圆与多边形异形穿透）
+#[tauri::command]
+pub fn update_desktop_hit_shapes(shapes: Vec<HitShape>, state: State<'_, AppState>) {
+    state.hit_tracker.set_shapes(shapes);
+}
+
 /// 切换边缘抽屉显隐状态（异步脱离主线程 IPC 回调，避免创建 WebView2 窗口时产生 COM/消息循环死锁）
 #[tauri::command]
 pub async fn toggle_drawer(app: AppHandle) -> Result<bool, String> {
@@ -4749,6 +4790,15 @@ mod tests {
         // 新字段走默认值
         assert!(settings.ignored_plugin_versions.is_empty());
         assert!(settings.custom_data_dir.is_none());
+        assert_eq!(settings.desktop_chrome_mode, "auto");
+        assert_eq!(settings.ambient_clock, "auto");
+
+        let mut invalid = settings.clone();
+        invalid.desktop_chrome_mode = "invalid-chrome".to_string();
+        invalid.ambient_clock = "invalid-clock".to_string();
+        invalid.normalize_font_settings();
+        assert_eq!(invalid.desktop_chrome_mode, "auto");
+        assert_eq!(invalid.ambient_clock, "auto");
     }
 
     #[test]

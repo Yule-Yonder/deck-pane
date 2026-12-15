@@ -1,7 +1,10 @@
 // 插件沙箱 iframe 通信桥接、权限校验与双模上下文注入工具
+import { sanitizeRelativeHitShapes, type RelativeHitShape } from "./hitShapes";
 import { DEFAULT_FONT_MONO_STACK, SYSTEM_DEFAULT_FONT_STACK } from "./themeEngine";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
+
+export { sanitizeRelativeHitShapes, type RelativeHitShape };
 
 /** 插件发起的 RPC 请求载荷 */
 export interface RpcRequest {
@@ -28,10 +31,17 @@ export interface BridgeHandlers {
   fsRead?: (params: Record<string, unknown>) => Promise<unknown>;
   storageGet?: (params: Record<string, unknown>) => Promise<unknown>;
   storageSet?: (params: Record<string, unknown>) => Promise<unknown>;
+  hitRegionSetShapes?: (params: Record<string, unknown>) => Promise<unknown>;
+  cardRequestDrag?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 
-/** 卡片实例本地配置存储能力（无需在 manifest 中额外声明系统权限） */
-const CARD_SCOPED_METHODS = new Set(["storage.get", "storage.set"]);
+/** 卡片实例本地配置与安全命中/拖拽能力（无需在 manifest 中额外声明系统权限） */
+const CARD_SCOPED_METHODS = new Set([
+  "storage.get",
+  "storage.set",
+  "hitRegion.setShapes",
+  "card.requestDrag",
+]);
 
 /** 插件卡片容器当前像素尺寸 */
 export interface PluginContextSize {
@@ -261,6 +271,12 @@ export class PluginBridgeHost {
     }
     if (method === "storage.set" && this.handlers.storageSet) {
       return this.handlers.storageSet(params);
+    }
+    if (method === "hitRegion.setShapes" && this.handlers.hitRegionSetShapes) {
+      return this.handlers.hitRegionSetShapes(params);
+    }
+    if (method === "card.requestDrag" && this.handlers.cardRequestDrag) {
+      return this.handlers.cardRequestDrag(params);
     }
     return UNIMPLEMENTED_METHOD;
   }

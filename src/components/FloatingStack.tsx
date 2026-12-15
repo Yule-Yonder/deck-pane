@@ -212,7 +212,7 @@ export function FloatingStack({
     () => [
       { id: "new-card", label: "新建卡片", icon: <span>＋</span>, run: onNewCard },
       { id: "cycle-theme", label: "切换主题外观", icon: <span>◐</span>, run: onCycleTheme },
-      { id: "align-desktop", label: "重排紧凑布局", icon: <span>▦</span>, run: onAlignDesktop },
+      { id: "align-desktop", label: "重置布局", icon: <span>▦</span>, run: onAlignDesktop },
       {
         id: "toggle-hide-all",
         label: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",

@@ -43,7 +43,7 @@ export function PrivacyLockOverlay({
   return (
     <div
       data-testid="privacy-lock-overlay"
-      className="h-full min-h-[120px] flex flex-col items-center justify-center gap-2 p-3 text-center"
+      className="h-full min-h-[96px] flex flex-col items-center justify-center gap-1.5 p-2 text-center"
     >
       <div className="text-lg leading-none" aria-hidden>
         🔒

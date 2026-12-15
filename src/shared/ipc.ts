@@ -12,12 +12,68 @@ import type { PluginManifest } from "./types";
 import type { OrbSkinAssets } from "./orbSkin";
 import type { Recurrence } from "./reminderTypes";
 
-/** 已加载的主题插件资产 */
+export type ThemeSurfaceMode = "card" | "minimal" | "frameless";
+export type ThemeItemSurface = "pill" | "bare";
+export type ThemeTileStyle = "badge" | "icon-only";
+export type ThemeChromeVisibility = "always" | "hover";
+export type ThemeChromeKind = "orb" | "bottom-dock";
+
+export interface ThemeSurfaceSpec {
+  mode?: ThemeSurfaceMode;
+  itemSurface?: ThemeItemSurface;
+  tileStyle?: ThemeTileStyle;
+  chromeVisibility?: ThemeChromeVisibility;
+}
+
+export interface ThemeChromeSpec {
+  kind?: ThemeChromeKind;
+  orbId?: string;
+}
+
+export interface ThemeAmbientSpec {
+  clock?: boolean;
+  clockStyle?: "thin" | "regular";
+  scrim?: boolean;
+}
+
+export interface ThemeLayoutPresetSpec {
+  kind: "compact-bento" | "minimal-symmetric" | string;
+}
+
+export type ThemeSplitMode = "organizer-left" | "none";
+
+export interface ThemeWorkspaceSpec {
+  splitMode?: ThemeSplitMode;
+}
+
+export type ThemePlacementStrategy = "flow-top-left" | "perimeter-spine";
+
+export interface ThemePlacementSpec {
+  strategy?: ThemePlacementStrategy;
+  spineWidth?: number;
+}
+
+export interface ThemeCardAppearanceSpec {
+  variant?: "standard" | "compact";
+  shell?: import("./types").CardShellMode;
+  hitShape?: import("./types").CardHitShape;
+  dragMode?: import("./types").CardDragMode;
+  resizable?: boolean;
+}
+
+/** 已加载的主题插件资产（兼容 v1 配色包与 v2/v3 Theme Pack 套件） */
 export interface LoadedTheme {
   id: string;
   name: string;
   tokens: Record<string, string>;
   css: string;
+  surface?: ThemeSurfaceSpec;
+  chrome?: ThemeChromeSpec;
+  ambient?: ThemeAmbientSpec;
+  layoutPreset?: ThemeLayoutPresetSpec;
+  workspace?: ThemeWorkspaceSpec;
+  placement?: ThemePlacementSpec;
+  cardPresets?: Record<string, ThemeCardAppearanceSpec>;
 }
 
 /** 后端扫描并校验通过的已加载插件 */
@@ -84,6 +140,20 @@ export interface HitRect {
   width: number;
   height: number;
 }
+
+/** 结构化几何命中区域（用于异形卡片透明边角穿透） */
+export type HitShape =
+  | { kind: "rect"; x: number; y: number; width: number; height: number }
+  | {
+      kind: "roundedRect";
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      radius: number;
+    }
+  | { kind: "ellipse"; cx: number; cy: number; rx: number; ry: number }
+  | { kind: "polygon"; points: Array<[number, number]> };
 
 /** 系统壁纸路径信息 */
 export interface WallpaperInfo {
@@ -653,6 +723,11 @@ export function updateDesktopHitRects(rects: HitRect[]): Promise<void> {
   return safeInvoke("update_desktop_hit_rects", { rects }, () => undefined);
 }
 
+/** 上报桌面态画布的结构化几何命中区集合（兼容降级到包围矩形列表） */
+export function updateDesktopHitShapes(shapes: HitShape[]): Promise<void> {
+  return safeInvoke("update_desktop_hit_shapes", { shapes }, () => undefined);
+}
+
 /** 切换边缘抽屉窗口显隐状态 */
 export function toggleDrawer(): Promise<boolean> {
   return safeInvoke("toggle_drawer", undefined, () => false);
@@ -752,11 +827,11 @@ export function listDesktopShortcuts(): Promise<DesktopShortcut[]> {
   return safeInvoke("list_desktop_shortcuts", undefined, () => []);
 }
 
-/** 执行快捷命令（静默模式截取末尾 20 行，否则打开终端） */
+/** 执行快捷命令（默认在交互终端运行；silent=true 时无黑框静默执行并截取末尾 20 行） */
 export function runQuickCommand(
   command: string,
   workingDir?: string | null,
-  silent = true,
+  silent = false,
   shell: QuickCommandShell = "powershell",
 ): Promise<QuickCommandResult> {
   return safeInvoke(

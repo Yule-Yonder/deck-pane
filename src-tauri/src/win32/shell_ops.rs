@@ -1693,12 +1693,18 @@ fn build_silent_command(
         }
         QuickCommandShell::Pwsh => {
             let encoded = encode_powershell_command(command);
-            cmd.args(["-NoProfile", "-EncodedCommand", encoded.as_str()]);
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                encoded.as_str(),
+            ]);
         }
         QuickCommandShell::PowerShell => {
             let encoded = encode_powershell_command(command);
             cmd.args([
                 "-NoProfile",
+                "-NonInteractive",
                 "-ExecutionPolicy",
                 "Bypass",
                 "-EncodedCommand",
@@ -1706,6 +1712,7 @@ fn build_silent_command(
             ]);
         }
     }
+    cmd.stdin(std::process::Stdio::null());
     cmd.creation_flags(CREATE_NO_WINDOW);
     if let Some(dir) = working_dir {
         cmd.current_dir(dir);

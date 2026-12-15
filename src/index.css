@@ -46,6 +46,12 @@ body {
   --td-card-bg: rgb(255 255 255 / 0.66);
   --td-item-bg: rgb(255 255 255 / 0.56);
   --td-card-border: rgb(255 255 255 / 0.78);
+  --td-card-shadow: 0 4px 12px rgb(15 23 42 / 0.09);
+  --td-hover-card-bg: rgb(255 255 255 / 0.76);
+  --td-hover-card-border: rgb(255 255 255 / 0.88);
+  --td-text-shadow: none;
+  --td-item-border: transparent;
+  --td-item-radius: 10px;
   --td-modal-alpha: 0.92;
   /* 头像与语义色兜底：主题引擎会按主题覆盖，组件内禁止写死颜色 */
   --td-avatar-1: #4f7cf0;
@@ -1110,4 +1116,101 @@ input[type="range"] {
   .td-dock-popover-exit {
     animation-duration: 0.01ms !important;
   }
+}
+
+/* ---------- Theme Pack v2 桌面语义外观分层（仅作用于桌面端，抽屉/设置/弹窗保持实底或高对比） ---------- */
+[data-window="desktop"] [data-td-card] {
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+/* 无框极简模式：常态去掉背景与边框，依赖高对比文字投影直接融入壁纸；禁止大面积 backdrop-filter */
+:root[data-td-surface="frameless"] [data-window="desktop"] [data-td-card] {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  text-shadow: var(--td-text-shadow);
+}
+
+:root[data-td-surface="frameless"] [data-window="desktop"] [data-td-card]:hover,
+:root[data-td-surface="frameless"] [data-window="desktop"] [data-td-card]:focus-within {
+  background-color: var(--td-hover-card-bg) !important;
+  border-color: var(--td-hover-card-border) !important;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.22) !important;
+}
+
+/* 极简微边框模式：保留微弱边框并收敛阴影（跳过无框与异形单卡以免出现双层外晕） */
+:root[data-td-surface="minimal"] [data-window="desktop"] [data-td-card]:not([data-td-card-shell="shaped"]):not([data-td-card-shell="frameless"]) {
+  box-shadow: var(--td-card-shadow) !important;
+}
+
+/* 工具按钮按悬停渐显：保留标题可见，静态下弱化拖拽与配置按钮降低视觉噪点 */
+:root[data-td-chrome-visibility="hover"] [data-window="desktop"] [data-td-card] [data-td-chrome="action"] {
+  opacity: 0.14;
+  transition: opacity 150ms ease;
+}
+
+:root[data-td-chrome-visibility="hover"] [data-window="desktop"] [data-td-card]:hover [data-td-chrome="action"],
+:root[data-td-chrome-visibility="hover"] [data-window="desktop"] [data-td-card]:focus-within [data-td-chrome="action"] {
+  opacity: 1;
+}
+
+/* 条目级裸表面模式（桌面无框风格下，快捷项、待办项、便签项去掉静态胶囊底框，悬停才亮起） */
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-card-item,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-surface-row {
+  background: transparent !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-card-item:hover,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-entry:hover,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile:hover,
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-metro-tile[data-selected="true"],
+:root[data-td-item-surface="bare"] [data-window="desktop"] .td-surface-row:hover {
+  background-color: var(--td-hover-card-bg) !important;
+  border-color: var(--td-hover-card-border) !important;
+}
+
+/* 桌面端纯图标风格：隐藏类型角标与冗长副标题，聚焦大图标 + 名称 */
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] [data-td-tile-badge],
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] [data-td-tile-subtitle],
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-badge,
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-entry-badge,
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-meta {
+  display: none !important;
+}
+
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-tile-folder::before,
+:root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-tile-file::after {
+  display: none !important;
+}
+
+/* ---------- 异形卡片（Card Shell Override：单卡级无框与任意几何形态） ---------- */
+[data-window="desktop"] [data-td-card-shell="frameless"],
+[data-window="desktop"] [data-td-card-shell="shaped"] {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  text-shadow: var(--td-text-shadow);
+}
+
+[data-window="desktop"] [data-td-card-shell="frameless"]:hover,
+[data-window="desktop"] [data-td-card-shell="frameless"]:focus-within {
+  background-color: var(--td-hover-card-bg) !important;
+  border-color: var(--td-hover-card-border) !important;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.22) !important;
+}
+
+[data-window="desktop"] [data-td-card-shell="shaped"] {
+  overflow: visible;
+}
+
+[data-window="desktop"] [data-td-card-shell="shaped"][data-td-hit-shape="circle"] {
+  border-radius: 9999px !important;
 }

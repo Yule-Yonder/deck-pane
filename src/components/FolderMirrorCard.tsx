@@ -196,7 +196,7 @@ export function FolderMirrorCard({
                 shiftKey: e.shiftKey,
               });
             }}
-            className="td-metro-entry td-metro-tile-folder p-2 space-y-2"
+            className="td-metro-entry td-card-item td-metro-tile-folder p-2 space-y-2"
           >
             <div className="flex items-start gap-2 min-w-0">
               <span className="w-7 h-7 td-metro-entry-icon td-metro-entry-icon-folder flex items-center justify-center shrink-0">
@@ -207,7 +207,10 @@ export function FolderMirrorCard({
                   <span className="text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--td-text-muted)]">
                     镜像目录
                   </span>
-                  <span className="px-1 py-[1px] text-[0.5625rem] font-mono font-bold leading-none shrink-0 td-metro-entry-badge">
+                  <span
+                    data-td-tile-badge="true"
+                    className="px-1 py-[1px] text-[0.5625rem] font-mono font-bold leading-none shrink-0 td-metro-entry-badge"
+                  >
                     DIR
                   </span>
                 </div>

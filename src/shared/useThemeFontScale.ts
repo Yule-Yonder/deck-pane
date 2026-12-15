@@ -5,10 +5,13 @@
 // 因此这里把主题引擎里的「当前缩放 + 当前字体族」做成可订阅来源。
 import { useEffect, useState } from "react";
 import {
+  getAppliedAppearance,
   getAppliedFontFamily,
   getAppliedFontScale,
+  subscribeAppliedAppearance,
   subscribeAppliedFontScale,
 } from "./themeEngine";
+import type { ResolvedThemeAppearance } from "./themeEngine";
 
 /** 读取并订阅当前生效的全局字号缩放（未注入过时为 1） */
 export function useThemeFontScale(): number {
@@ -45,4 +48,19 @@ export function useThemeFontSettings(): {
   }, []);
 
   return value;
+}
+
+/** 读取并订阅当前生效的 Theme Pack v2 外观规范 */
+export function useThemeAppearance(): ResolvedThemeAppearance {
+  const [appearance, setAppearance] = useState<ResolvedThemeAppearance>(() =>
+    getAppliedAppearance(),
+  );
+
+  useEffect(() => {
+    const sync = () => setAppearance(getAppliedAppearance());
+    sync();
+    return subscribeAppliedAppearance(sync);
+  }, []);
+
+  return appearance;
 }

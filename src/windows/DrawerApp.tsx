@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CardContent } from "../components/CardContent";
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
+import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { EdgeDrawerBar } from "../components/EdgeDrawerBar";
 import { PageDots } from "../components/PageDots";
 import { hideDrawer, isDrawerCentered, listenDrawerShown } from "../shared/ipc";
@@ -254,15 +255,24 @@ export function DrawerApp({
 
   const orderedCards = useMemo(() => {
     const keyword = search.trim();
+    const desktopOnlyTypeIds = new Set<string>();
+    for (const plugin of plugins) {
+      for (const ct of plugin.manifest.contributes.cardTypes ?? []) {
+        if (ct.drawerBehavior === "desktopOnly") {
+          desktopOnlyTypeIds.add(ct.typeId);
+        }
+      }
+    }
     return [...cards]
       .filter(
         (c) =>
           !c.hidden &&
-          !(c.hiddenInDrawer ?? c.pluginTypeId === "desktop-organizer"),
+          !(c.hiddenInDrawer ?? c.pluginTypeId === "desktop-organizer") &&
+          !(c.pluginTypeId && desktopOnlyTypeIds.has(c.pluginTypeId)),
       )
       .sort((a, b) => a.drawerOrder - b.drawerOrder)
       .filter((c) => matchesSearchQuery(c, keyword));
-  }, [cards, search]);
+  }, [cards, plugins, search]);
 
   // 抽屉无左栏固定：按固定容量分页并夹取越界页码
   const pagedDrawer = paginateItems(orderedCards, page, DRAWER_PAGE_SIZE);
@@ -438,7 +448,8 @@ export function DrawerApp({
             </div>
           ))
         ) : (
-          <div className="grid grid-cols-2 gap-2.5 items-start">
+          // 抽屉采用独立单列舒展流式排布，不再跟随桌面端小卡片宽度硬拆窄双列；宽屏抽屉视口（≥780px）自动切双列
+          <div className="flex flex-col gap-2.5 min-[780px]:grid min-[780px]:grid-cols-2 min-[780px]:gap-3 min-[780px]:items-start">
             {pagedDrawer.items.map((card) => (
               <div
                 key={card.id}
@@ -467,9 +478,7 @@ export function DrawerApp({
                   internalDragActiveRef.current = false;
                   setDragSourceCardId(null);
                 }}
-                className={
-                  card.desktopLayout.width >= 480 ? "col-span-2" : "min-w-0"
-                }
+                className="w-full min-w-0"
               >
                 <CardContent
                   card={card}
@@ -523,6 +532,7 @@ export function DrawerApp({
         onClose={() => setGalleryOpen(false)}
       />
       <DeckContextMenuHost />
+      <DeckTooltipHost />
       </TodoSourcesProvider>
     </main>
   );

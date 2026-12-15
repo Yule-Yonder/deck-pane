@@ -1,0 +1,53 @@
+<div class="halo-shell">
+  <div data-orb="panel" class="halo-panel">
+    <div class="halo-panel-head">
+      <span class="halo-title">桌面工作区</span>
+      <div data-orb="pager" class="halo-pager-mini">
+        <button type="button" data-pager="add" title="新建工作区页">＋</button>
+        <button type="button" data-pager="remove" title="删除当前空页">－</button>
+        <button type="button" data-orb="collapse" title="收起面板">×</button>
+      </div>
+    </div>
+
+    <div data-orb="stage" class="halo-stage">
+      <template data-orb-repeat="pages">
+        <button type="button" data-orb="page-card" class="halo-page-card">
+          <div data-orb-value="thumbnail" class="halo-thumb"></div>
+          <div class="halo-page-meta">
+            <span data-orb-value="page-name" class="halo-page-name"></span>
+            <span data-orb-value="card-count" data-suffix=" 卡" class="halo-page-count"></span>
+          </div>
+        </button>
+      </template>
+    </div>
+
+    <div data-orb="actions" class="halo-actions">
+      <button type="button" data-action="new-card" title="新建卡片">
+        <span data-orb-value="icon" data-name="plus"></span>
+      </button>
+      <button type="button" data-action="align-desktop" title="重置布局">
+        <span data-orb-value="icon" data-name="grid"></span>
+      </button>
+      <button type="button" data-action="toggle-collapse-all" title="一键折叠/展开全部卡片">
+        <span data-orb-value="icon" data-name="collapse"></span>
+      </button>
+      <button type="button" data-action="toggle-ambient" title="切换桌面居中时钟">
+        <span data-orb-value="icon" data-name="clock"></span>
+      </button>
+      <button type="button" data-action="toggle-hide-all" title="暂隐全部卡片看壁纸">
+        <span data-orb-value="icon" data-name="eye"></span>
+      </button>
+      <button type="button" data-action="cycle-theme" title="切换主题外观">
+        <span data-orb-value="icon" data-name="theme"></span>
+      </button>
+      <button type="button" data-action="open-settings" title="设置与插件中心">
+        <span data-orb-value="icon" data-name="gear"></span>
+      </button>
+    </div>
+  </div>
+
+  <button type="button" data-orb="drag" class="halo-ball" title="微光星环 · 拖拽移动 / 悬停展开">
+    <span class="halo-ball-ring"></span>
+    <span data-orb-value="page-badge" class="halo-ball-badge">1/1</span>
+  </button>
+</div>

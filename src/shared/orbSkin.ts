@@ -11,6 +11,8 @@ export const ORB_ACTION_IDS = [
   "cycle-theme",
   "align-desktop",
   "toggle-hide-all",
+  "toggle-collapse-all",
+  "toggle-ambient",
   "open-settings",
 ] as const;
 
@@ -20,6 +22,8 @@ export type OrbActionId = (typeof ORB_ACTION_IDS)[number];
 export const ORB_BINDINGS = [
   "drag",
   "panel",
+  "dock-bar",
+  "collapse",
   "actions",
   "pager",
   "dots",
@@ -44,6 +48,9 @@ export const ORB_VALUE_NAMES = [
 ] as const;
 
 export type OrbValueName = (typeof ORB_VALUE_NAMES)[number];
+
+/** 跟随主题默认悬浮球皮肤（当前主题未指定时回退内置默认皮肤） */
+export const AUTO_ORB_SKIN_ID = "auto";
 
 /** 内置兜底皮肤 id：与旧值 "stack" 等价 */
 export const BUILTIN_ORB_SKIN_ID = "builtin.orb-stack";
@@ -142,6 +149,7 @@ export function resolveOrbSkinId(
 ): string {
   const raw = (stored ?? "").trim();
   if (!raw) return BUILTIN_ORB_SKIN_ID;
+  if (raw === AUTO_ORB_SKIN_ID) return AUTO_ORB_SKIN_ID;
   const mapped = LEGACY_ORB_SKIN_IDS[raw];
   const candidate = mapped ?? raw;
   if (candidate === BUILTIN_ORB_SKIN_ID) return BUILTIN_ORB_SKIN_ID;

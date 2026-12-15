@@ -128,6 +128,17 @@ describe("快捷命令台", () => {
 
     expect(screen.getByTitle("终端：cmd")).toHaveTextContent("CMD");
 
+    // 首选按钮默认为「终端运行」（silent=false）
+    fireEvent.click(screen.getByText("终端运行"));
+    await waitFor(() => {
+      expect(vi.mocked(runQuickCommand)).toHaveBeenCalledWith(
+        "ipconfig",
+        null,
+        false,
+        "cmd",
+      );
+    });
+
     fireEvent.click(screen.getByText("静默运行"));
 
     await waitFor(() => {

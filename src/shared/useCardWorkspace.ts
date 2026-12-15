@@ -19,25 +19,36 @@ import { saveLayoutHistory } from "./ipc";
 import { saveSettings } from "./ipc";
 import type { LoadedPlugin } from "./ipc";
 import type { LoadedTheme } from "./ipc";
+import type { ThemeLayoutPresetSpec } from "./ipc";
 import { desktopRectsOverlap } from "./layoutEngine";
-import { findEmptyDesktopSlot, type SlotBounds } from "./layoutEngine";
+import { findEmptyDesktopSlot, type SafeInsets, type SlotBounds } from "./layoutEngine";
 import { switchViewportLayout } from "./responsiveLayout";
 import {
-  arrangeCompactPagedLayout,
+  arrangeClassicBentoLayout,
+  arrangeMinimalSymmetricLayout,
   findCrossPageSlot,
   MAX_DESKTOP_PAGES,
   PAGE_BAR_RESERVE_PX,
   resolveCardPage,
 } from "./pagination";
 import { removeCardWithoutReflow } from "./layoutEngine";
-import { appendLayoutHistorySnapshot } from "./layoutHistory";
-import { restoreCardsFromLayoutSnapshot } from "./layoutHistory";
-import { applyThemeTokens } from "./themeEngine";
+import {
+  appendLayoutHistorySnapshot,
+  findLatestSnapshotForThemeViewport,
+  type LayoutHistoryThemeMeta,
+  restoreCardsFromLayoutSnapshot,
+} from "./layoutHistory";
+import {
+  applyThemeTokens,
+  resolveNewCardSizeForTheme,
+  resolveThemeAppearance,
+} from "./themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
 import { resolveActiveTheme } from "./themeEngine";
 import { resolveAvailableThemes } from "./themeEngine";
 import { resolveThemeDefaultOpacity } from "./themeEngine";
 import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards } from "./cardTemplates";
+import { getAppliedAppearance } from "./themeEngine";
 import { privacyLockAll } from "./ipc";
 import { listenReminderActed, reminderDeleteBySource } from "./ipc";
 import { applyReminderActed } from "./reminderWriteBack";
@@ -303,6 +314,9 @@ export function useCardWorkspace({
     initialSettings ?? DEFAULT_DOCK_SETTINGS,
   );
   const [plugins, setPlugins] = useState<LoadedPlugin[]>(initialPlugins ?? []);
+  const [workspaceReady, setWorkspaceReady] = useState(
+    initialCards !== undefined && initialSettings !== undefined,
+  );
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [layoutHistory, setLayoutHistory] = useState<LayoutHistoryEntry[]>([]);
   const [layoutNotice, setLayoutNotice] = useState<LayoutNoticeState | null>(
@@ -401,6 +415,7 @@ export function useCardWorkspace({
           : loadedPlugins,
       );
     }
+    setWorkspaceReady(true);
   }, [enableLayoutHistory]);
 
   useEffect(() => {
@@ -529,6 +544,8 @@ export function useCardWorkspace({
   const activeTheme = useMemo<LoadedTheme>(() => {
     return resolveActiveTheme(availableThemes, settings.themeId);
   }, [availableThemes, settings.themeId]);
+  const activeThemeRef = useRef<LoadedTheme>(activeTheme);
+  activeThemeRef.current = activeTheme;
 
   // 失焦即锁：切到其他窗口时立即锁定全部私密领域（后端惰性过期是兜底）
   useEffect(() => {
@@ -556,6 +573,7 @@ export function useCardWorkspace({
       alpha: settings.cardOpacity,
       fontFamily: settings.fontFamily,
       fontScale: settings.fontScale,
+      appearance: resolveThemeAppearance(activeTheme),
     });
   }, [activeTheme, settings.cardOpacity, settings.fontFamily, settings.fontScale]);
 
@@ -564,6 +582,7 @@ export function useCardWorkspace({
       beforeCards: CardInstance[],
       afterCards: CardInstance[],
       reason: LayoutHistoryReason,
+      themeOverride?: LayoutHistoryThemeMeta,
     ) => {
       if (!enableLayoutHistory) {
         return;
@@ -576,6 +595,10 @@ export function useCardWorkspace({
         afterCards,
         reason,
         viewport: vp,
+        theme: themeOverride ?? {
+          id: activeThemeRef.current.id,
+          name: activeThemeRef.current.name,
+        },
         nowMs,
         lastManualSessionAtMs: lastManualSessionAtRef.current,
       });
@@ -591,7 +614,9 @@ export function useCardWorkspace({
         return;
       }
       const isMajor =
-        reason === "compact_bento" || reason === "add_starter";
+        reason === "compact_bento" ||
+        reason === "add_starter" ||
+        reason === "theme_switch";
       let manualMuted = false;
       try {
         manualMuted =
@@ -953,23 +978,142 @@ export function useCardWorkspace({
     }
   }, [commitHistorySnapshot]);
 
-  // 将现有桌面卡片一键重排为推荐紧凑布局（左侧桌面整理卡归位 + 右侧按页自适应多列 Bento 紧致排布）
-  const handleApplyRecommendedLayout = useCallback((): number | null => {
-    const vp = getViewportSizeRef.current();
-    const prev = cardsRef.current;
-    const arranged = arrangeCompactPagedLayout(prev, vp);
-    if (!arranged) {
-      setViewportError("当前屏幕空间不足，无法安全重排布局；已有布局未改变。");
-      return null;
-    }
-    setViewportError(null);
-    const next = arranged.cards;
-    cardsRef.current = next;
-    setCards(next);
-    void saveCards(next);
-    commitHistorySnapshot(prev, next, "compact_bento");
-    return arranged.pageCount;
-  }, [commitHistorySnapshot]);
+  // 按主题预设重置布局（经典主题恢复标准两栏与推荐卡片尺寸，雪镜恢复环绕贴纸与圆形时钟；不再保留独立紧凑布局模式）
+  const handleApplyRecommendedLayout = useCallback(
+    (options?: {
+      preset?: ThemeLayoutPresetSpec;
+      safeInsets?: SafeInsets;
+      ensureClockCard?: boolean;
+      reason?: LayoutHistoryReason;
+      snapshotTheme?: LayoutHistoryThemeMeta;
+    }): number | null => {
+      const vp = getViewportSizeRef.current();
+      const prev = cardsRef.current;
+      const isMinimalSymmetric = options?.preset?.kind === "minimal-symmetric";
+      let sourceCards = prev;
+      if (isMinimalSymmetric) {
+        const hasExistingClock = prev.some((c) => c.pluginTypeId === "desktop-clock");
+        if (hasExistingClock) {
+          sourceCards = prev.map((c) =>
+            c.pluginTypeId === "desktop-clock" && c.hidden
+              ? { ...c, hidden: false }
+              : c,
+          );
+        } else if (options.ensureClockCard) {
+          const clockCard: CardInstance = {
+            id: `desktop-clock-${Date.now().toString(36)}`,
+            kind: "plugin",
+            pluginTypeId: "desktop-clock",
+            title: "雪镜圆形时钟",
+            items: [],
+            hidden: false,
+            pinnedInDrawer: false,
+            desktopLayout: {
+              xPct: 0.65,
+              yPct: 0.04,
+              canvasY: 24,
+              width: 148,
+              height: 148,
+              page: 0,
+            },
+            drawerOrder: prev.length,
+          };
+          sourceCards = [...prev, clockCard];
+        }
+      }
+      const arranged = isMinimalSymmetric
+        ? arrangeMinimalSymmetricLayout(sourceCards, vp, options?.safeInsets)
+        : arrangeClassicBentoLayout(sourceCards, vp, options?.safeInsets);
+      if (!arranged) {
+        setViewportError("当前屏幕空间不足，无法安全重置布局；已有布局未改变。");
+        return null;
+      }
+      setViewportError(null);
+      const next = arranged.cards;
+      cardsRef.current = next;
+      setCards(next);
+      void saveCards(next);
+      commitHistorySnapshot(
+        prev,
+        next,
+        options?.reason ?? "compact_bento",
+        options?.snapshotTheme,
+      );
+      return arranged.pageCount;
+    },
+    [commitHistorySnapshot],
+  );
+
+  // 切换主题时自动切换布局：先备份离开前的「主题 + 分辨率」快照，再恢复目标主题同分辨率最近记录，无记录时套用该主题推荐默认布局
+  const handleSwitchThemeLayout = useCallback(
+    (options: {
+      prevTheme: LayoutHistoryThemeMeta;
+      nextTheme: LoadedTheme;
+      safeInsets?: SafeInsets;
+      ensureClockCard?: boolean;
+    }): number | null => {
+      const vp = getViewportSizeRef.current();
+      const prev = cardsRef.current;
+      const targetPreset = resolveThemeAppearance(options.nextTheme).layoutPreset;
+      const isTargetMinimal = targetPreset?.kind === "minimal-symmetric";
+      const hit = findLatestSnapshotForThemeViewport(
+        layoutHistoryRef.current,
+        options.nextTheme.id,
+        vp,
+      );
+
+      if (hit) {
+        const { nextCards: restored } = restoreCardsFromLayoutSnapshot(prev, hit);
+        let next = restored.map((card) =>
+          (card.pluginTypeId ?? card.kind) === "desktop-clock"
+            ? { ...card, hidden: !isTargetMinimal }
+            : card,
+        );
+        if (
+          isTargetMinimal &&
+          options.ensureClockCard &&
+          !next.some((c) => c.pluginTypeId === "desktop-clock")
+        ) {
+          const clockCard: CardInstance = {
+            id: `desktop-clock-${Date.now().toString(36)}`,
+            kind: "plugin",
+            pluginTypeId: "desktop-clock",
+            title: "雪镜圆形时钟",
+            items: [],
+            hidden: false,
+            pinnedInDrawer: false,
+            desktopLayout: {
+              xPct: 0.65,
+              yPct: 0.04,
+              canvasY: 24,
+              width: 148,
+              height: 148,
+              page: 0,
+            },
+            drawerOrder: next.length,
+          };
+          next = [...next, clockCard];
+        }
+        cardsRef.current = next;
+        setCards(next);
+        void saveCards(next);
+        commitHistorySnapshot(prev, next, "theme_switch", options.prevTheme);
+        const maxPage = next
+          .filter((c) => !c.hidden)
+          .reduce((m, c) => Math.max(m, c.desktopLayout.page ?? 0), 0);
+        return Math.max(1, maxPage + 1);
+      }
+
+      return handleApplyRecommendedLayout({
+        preset: targetPreset ?? { kind: "classic-bento" },
+        safeInsets: options.safeInsets,
+        ensureClockCard: options.ensureClockCard,
+        reason: "theme_switch",
+        snapshotTheme: options.prevTheme,
+      });
+    },
+    [commitHistorySnapshot, handleApplyRecommendedLayout],
+  );
 
   const handleCreateCard = useCallback(
     (draft: CardTemplateDraft, slotBounds?: SlotBounds) => {
@@ -984,13 +1128,18 @@ export function useCardWorkspace({
         try {
           const match = window.localStorage.getItem("td_active_viewport_v1")?.match(/^(\d+)x(\d+)$/);
           if (match && Number(match[1]) > 0 && Number(match[2]) > 0) vp = { width: Number(match[1]), height: Number(match[2]) };
-          const organizer = prev.find((card) => !card.hidden && card.pluginTypeId === "desktop-organizer");
+          const organizer =
+            getAppliedAppearance().workspace.splitMode !== "none"
+              ? prev.find((card) => !card.hidden && card.pluginTypeId === "desktop-organizer")
+              : undefined;
           const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
           const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
           const page = Math.min(MAX_DESKTOP_PAGES - 1, Math.max(0, Number(window.localStorage.getItem("td_desktop_page")) || 0));
           bounds = { minX: pane ? pane + 14 : 0, maxRight: vp.width, page, legacyPageWidth: Math.max(320, vp.width - pane), paneLeft: pane };
         } catch { bounds = { page: 0, minX: 0, maxRight: vp.width, legacyPageWidth: vp.width, paneLeft: 0 }; }
       }
+      const currentAppearance = resolveThemeAppearance(activeThemeRef.current);
+      const desiredSize = resolveNewCardSizeForTheme(draft, currentAppearance);
       let slot: DesktopRect;
       if (bounds.page !== undefined) {
         const left = bounds.minX ?? 0;
@@ -1013,7 +1162,8 @@ export function useCardWorkspace({
           pageWidth: right - left,
           pageHeight: usableHeight,
           getOccupied,
-          desired: draft.defaultSize,
+          desired: desiredSize,
+          placement: currentAppearance.placement,
           maxPages: MAX_DESKTOP_PAGES,
         });
         if (!cross) {
@@ -1030,7 +1180,7 @@ export function useCardWorkspace({
           height: cross.slot.height,
         };
       } else {
-        slot = findEmptyDesktopSlot(prev, draft.defaultSize, vp, bounds);
+        slot = findEmptyDesktopSlot(prev, desiredSize, vp, bounds);
       }
       const created: CardInstance = {
         id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1111,6 +1261,7 @@ export function useCardWorkspace({
     setSettings,
     plugins,
     setPlugins,
+    workspaceReady,
     availableThemes,
     activeTheme,
     galleryOpen,
@@ -1127,6 +1278,7 @@ export function useCardWorkspace({
     handleRestoreCard,
     handleAddStarterCards,
     handleApplyRecommendedLayout,
+    handleSwitchThemeLayout,
     handleCreateCard,
     handleCycleTheme,
     refreshWorkspace,

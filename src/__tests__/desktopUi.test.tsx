@@ -233,8 +233,10 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
   it("合并内置主题与 enabledPlugins 启用插件主题并过滤未启用插件", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     ipcMocks.loadCards.mockResolvedValue([]);
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listNotes.mockResolvedValue([]);
     ipcMocks.loadSettings.mockResolvedValue({
-      themeId: "light-frosted",
+      themeId: "adaptive-clear",
       dockEdge: "right",
       hoverDebounceMs: 120,
       hideDelayMs: 300,
@@ -301,31 +303,349 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     fireEvent.mouseEnter(orb);
     const cycleBtn = screen.getByTestId("orb-action-cycle-theme");
 
-    // 依次切换应遍历内置 3 个主题 + 1 个已启用插件主题，且绝不切换到 disabled-theme
+    // 依次切换应遍历内置 2 个主题 + 1 个已启用插件主题，且绝不切换到 disabled-theme
     fireEvent.click(cycleBtn);
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ themeId: "adaptive-clear" }),
+        expect.objectContaining({ themeId: "minimal-frameless" }),
       );
     });
-    fireEvent.click(cycleBtn);
-    await waitFor(() => {
-      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ themeId: "soft-mica" }),
-      );
-    });
-    fireEvent.click(cycleBtn);
+    // 切换到极简无框雪镜时不再弹出“是否应用预设”确认框，直接自动切换对应布局并仅展示轻量撤销条
+    expect(screen.queryByTestId("theme-layout-preset-toast")).toBeNull();
+    // minimal-frameless v3 默认回归微光星环悬浮球总控，继续通过悬浮球菜单切换到下一个主题
+    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+    fireEvent.click(screen.getByTestId("orb-action-cycle-theme"));
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ themeId: "custom-neon" }),
       );
     });
-    fireEvent.click(cycleBtn);
+    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+    fireEvent.click(screen.getByTestId("orb-action-cycle-theme"));
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ themeId: "light-frosted" }),
+        expect.objectContaining({ themeId: "adaptive-clear" }),
       );
     });
+  });
+
+  it("真实 minimal-frameless (splitMode: none) + 混合卡片 + halo 悬浮球组合下无崩溃正常渲染", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const { BUILTIN_FALLBACK_THEMES } = await import("../shared/themeEngine");
+    const minimalTheme = BUILTIN_FALLBACK_THEMES.find((t) => t.id === "minimal-frameless")!;
+    ipcMocks.loadCards.mockResolvedValue([
+      {
+        id: "starter-organizer",
+        kind: "plugin",
+        pluginTypeId: "desktop-organizer",
+        title: "桌面快捷整理",
+        items: [],
+        hidden: false,
+        pinnedInDrawer: false,
+        desktopLayout: { xPct: 0.0115, yPct: 0.03, canvasY: 24, width: 352, height: 368, page: 0 },
+        drawerOrder: 0,
+      },
+      {
+        id: "starter-todo",
+        kind: "plugin",
+        pluginTypeId: "todo-list",
+        title: "Todo 待办",
+        items: [],
+        hidden: false,
+        pinnedInDrawer: false,
+        desktopLayout: { xPct: 0.9195, yPct: 0.03, canvasY: 24, width: 168, height: 148, page: 0 },
+        drawerOrder: 1,
+      },
+      {
+        id: "desktop-clock-mxo59d2p",
+        kind: "plugin",
+        pluginTypeId: "desktop-clock",
+        title: "雪镜圆形时钟",
+        items: [],
+        hidden: false,
+        pinnedInDrawer: false,
+        desktopLayout: { xPct: 0.8537, yPct: 0.03, canvasY: 24, width: 148, height: 148, page: 0 },
+        drawerOrder: 2,
+      },
+      {
+        id: "cmd-1",
+        kind: "plugin",
+        pluginTypeId: "quick-commands",
+        title: "快捷命令台",
+        items: [],
+        hidden: false,
+        pinnedInDrawer: false,
+        desktopLayout: { xPct: 0.8537, yPct: 0.25, canvasY: 184, width: 328, height: 52, page: 0 },
+        drawerOrder: 3,
+      },
+      {
+        id: "starter-tools",
+        kind: "container",
+        title: "开发工具 & 入口",
+        items: [],
+        hidden: false,
+        pinnedInDrawer: false,
+        desktopLayout: { xPct: 0.8537, yPct: 0.35, canvasY: 248, width: 328, height: 200, page: 0 },
+        drawerOrder: 4,
+      },
+      {
+        id: "starter-notes",
+        kind: "notes",
+        title: "随笔速记",
+        items: [],
+        hidden: false,
+        pinnedInDrawer: false,
+        desktopLayout: { xPct: 0.8537, yPct: 0.55, canvasY: 460, width: 328, height: 200, page: 0 },
+        drawerOrder: 5,
+      },
+    ]);
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listNotes.mockResolvedValue([]);
+    ipcMocks.loadSettings.mockResolvedValue({
+      themeId: "minimal-frameless",
+      dockEdge: "left",
+      hoverDebounceMs: 120,
+      hideDelayMs: 300,
+      fullscreenQuiet: true,
+      layoutLocked: false,
+      autostart: false,
+      singleClickOpen: false,
+      cardOpacity: 0.88,
+      orbPosition: { xPct: 0.96, yPct: 0.91 },
+      orbStyle: "auto",
+      desktopChromeMode: "auto",
+      ambientClock: "auto",
+      hotkeys: { toggleDrawer: "Shift+Space", newCard: "Ctrl+Alt+N", quickNote: "Ctrl+Alt+Q", globalSearch: "Ctrl+Alt+F" },
+      enabledPlugins: ["builtin.themes", "builtin.desktop-organizer", "builtin.todo", "builtin.commands"],
+    });
+    ipcMocks.listPlugins.mockResolvedValue([
+      {
+        manifest: {
+          apiVersion: "1.0",
+          id: "builtin.themes",
+          name: "官方基础主题集",
+          version: "2.0.0",
+          permissions: [],
+          contributes: {
+            themes: [],
+            cardTypes: [{
+              typeId: "desktop-clock",
+              title: "雪镜圆形时钟",
+              entry: "cards/clock.html",
+              rendering: "declarative",
+              shell: "shaped",
+              hitShape: "circle",
+              dragMode: "body",
+              resizable: false,
+              defaultSize: { width: 148, height: 148 },
+            }],
+            orb: { id: "builtin.orb-halo", name: "微光星环", entry: "orb/halo.html" },
+          },
+        },
+        pluginDir: "D:\\bundled\\builtin.themes",
+        themes: [minimalTheme],
+        orb: {
+          id: "builtin.orb-halo",
+          name: "微光星环",
+          html: '<div data-orb="panel"></div><button data-orb="drag"><span data-orb-value="page-badge">1/1</span></button>',
+          css: "",
+          tokens: {},
+        },
+        source: "builtin",
+      },
+      {
+        manifest: {
+          apiVersion: "1.0",
+          id: "builtin.desktop-organizer",
+          name: "桌面快捷整理",
+          version: "1.0.0",
+          permissions: [],
+          contributes: { cardTypes: [{ typeId: "desktop-organizer", title: "桌面快捷整理", entry: "" }] },
+        },
+        pluginDir: "D:\\bundled\\builtin.desktop-organizer",
+        themes: [],
+        source: "builtin",
+      },
+      {
+        manifest: {
+          apiVersion: "1.0",
+          id: "builtin.todo",
+          name: "Todo 待办",
+          version: "1.0.0",
+          permissions: [],
+          contributes: { cardTypes: [{ typeId: "todo-list", title: "Todo 待办", entry: "" }] },
+        },
+        pluginDir: "D:\\bundled\\builtin.todo",
+        themes: [],
+        source: "builtin",
+      },
+      {
+        manifest: {
+          apiVersion: "1.0",
+          id: "builtin.commands",
+          name: "快捷命令台",
+          version: "1.0.0",
+          permissions: [],
+          contributes: { cardTypes: [{ typeId: "quick-commands", title: "快捷命令台", entry: "" }] },
+        },
+        pluginDir: "D:\\bundled\\builtin.commands",
+        themes: [],
+        source: "builtin",
+      },
+    ]);
+
+    render(<DesktopApp />);
+    expect(await screen.findByTestId("orb-plugin-skin")).toBeInTheDocument();
+    expect(await screen.findByTestId("commands-compact-strip")).toBeInTheDocument();
+    expect(await screen.findByText("Todo 待办")).toBeInTheDocument();
+    expect(screen.queryByTestId("todo-compact-sticker")).toBeNull();
+    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
+    expect(await screen.findByText("随笔速记")).toBeInTheDocument();
+    // 冷启动已在 minimal-frameless 时不得弹出切换弹窗或误覆盖当前布局
+    expect(screen.queryByTestId("theme-layout-preset-toast")).toBeNull();
+    expect(screen.queryByTestId("layout-history-toast")).toBeNull();
+  });
+
+  it("从雪镜 D 切到经典主题 A 时无确认弹窗、自动隐藏圆形时钟并恢复标准尺寸，再切回 D 自动还原最近记录", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const origWidth = window.innerWidth;
+    const origHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 1920, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 1080, configurable: true });
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listNotes.mockResolvedValue([]);
+    ipcMocks.loadSettings.mockResolvedValue({
+      themeId: "minimal-frameless",
+      dockEdge: "left",
+      hoverDebounceMs: 120,
+      hideDelayMs: 300,
+      fullscreenQuiet: true,
+      layoutLocked: false,
+      autostart: false,
+      singleClickOpen: false,
+      cardOpacity: 0.58,
+      privacy: { autoLockMinutes: 5, lockOnBlur: true, helloEnabled: true },
+      orbPosition: { xPct: 0.96, yPct: 0.91 },
+      hotkeys: {
+        toggleDrawer: "Shift+Space",
+        newCard: "Ctrl+Alt+N",
+        quickNote: "Ctrl+Alt+Q",
+        globalSearch: "Ctrl+Alt+F",
+      },
+      enabledPlugins: ["builtin.themes", "builtin.todo", "builtin.commands"],
+    });
+    ipcMocks.listPlugins.mockResolvedValue([
+      {
+        manifest: {
+          apiVersion: "1.0",
+          id: "builtin.todo",
+          name: "Todo 待办",
+          version: "1.0.0",
+          permissions: [],
+          contributes: { cardTypes: [{ typeId: "todo-list", title: "Todo 待办", entry: "" }] },
+        },
+        pluginDir: "D:\\bundled\\builtin.todo",
+        themes: [],
+        source: "builtin",
+      },
+      {
+        manifest: {
+          apiVersion: "1.0",
+          id: "builtin.commands",
+          name: "快捷命令台",
+          version: "1.0.0",
+          permissions: [],
+          contributes: { cardTypes: [{ typeId: "quick-commands", title: "快捷命令台", entry: "" }] },
+        },
+        pluginDir: "D:\\bundled\\builtin.commands",
+        themes: [],
+        source: "builtin",
+      },
+    ]);
+    ipcMocks.loadCards.mockResolvedValue([
+      {
+        ...sampleNoteCard,
+        id: "starter-organizer",
+        kind: "plugin",
+        pluginTypeId: "desktop-organizer",
+        title: "桌面快捷整理",
+        desktopLayout: { xPct: 0.015, yPct: 0.08, canvasY: 86, width: 440, height: 408, page: 0 },
+      },
+      {
+        ...sampleNoteCard,
+        id: "desktop-clock-1",
+        kind: "plugin",
+        pluginTypeId: "desktop-clock",
+        title: "雪镜圆形时钟",
+        desktopLayout: { xPct: 0.8, yPct: 0.08, canvasY: 86, width: 164, height: 164, page: 0 },
+      },
+      {
+        ...sampleNoteCard,
+        id: "starter-todo",
+        kind: "plugin",
+        pluginTypeId: "todo-list",
+        title: "Todo 待办",
+        desktopLayout: { xPct: 0.89, yPct: 0.08, canvasY: 86, width: 220, height: 164, page: 0 },
+      },
+      {
+        ...sampleNoteCard,
+        id: "starter-commands",
+        kind: "plugin",
+        pluginTypeId: "quick-commands",
+        title: "快捷命令台",
+        desktopLayout: { xPct: 0.8, yPct: 0.24, canvasY: 246, width: 396, height: 56, page: 0 },
+      },
+    ]);
+
+    try {
+      render(<DesktopApp />);
+      await screen.findByTestId("commands-compact-strip");
+
+      // 切换主题 D -> B（无需弹窗确认，直接自动切换）
+      fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+      fireEvent.click(screen.getByTestId("orb-action-cycle-theme"));
+
+      await waitFor(() => {
+        expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+          expect.objectContaining({ themeId: "adaptive-clear" }),
+        );
+      });
+      await waitFor(() => {
+        expect(ipcMocks.saveCards).toHaveBeenCalled();
+      });
+
+      const savedB = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+      const clockOnB = savedB.find((c) => c.id === "desktop-clock-1")!;
+      const todoOnB = savedB.find((c) => c.id === "starter-todo")!;
+      const cmdOnB = savedB.find((c) => c.id === "starter-commands")!;
+      const orgOnB = savedB.find((c) => c.id === "starter-organizer")!;
+      // 经典主题 B 自动隐藏时钟、恢复经典标准尺寸且无确认弹窗
+      expect(clockOnB.hidden).toBe(true);
+      expect(orgOnB.desktopLayout.width).toBeGreaterThanOrEqual(448);
+      expect(todoOnB.desktopLayout.width).toBeGreaterThanOrEqual(240);
+      expect(todoOnB.desktopLayout.height).toBeGreaterThanOrEqual(240);
+      expect(cmdOnB.desktopLayout.height).toBeGreaterThanOrEqual(240);
+      expect(screen.queryByTestId("theme-layout-preset-toast")).toBeNull();
+      expect(await screen.findByTestId("layout-history-toast")).toBeInTheDocument();
+
+      // 继续切回 D 应从布局记录中自动命中 (minimal-frameless, 1920x1080) 快照并自动恢复时钟显示
+      fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
+      fireEvent.click(screen.getByTestId("orb-action-cycle-theme"));
+      await waitFor(() => {
+        expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+          expect.objectContaining({ themeId: "minimal-frameless" }),
+        );
+      });
+      await waitFor(() => {
+        const last = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
+        const clk = last?.find((c) => c.id === "desktop-clock-1");
+        expect(clk?.hidden).toBe(false);
+        expect(last?.find((c) => c.id === "starter-commands")?.desktopLayout.height).toBe(56);
+      });
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origWidth, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origHeight, configurable: true });
+    }
   });
 
   it("按 devicePixelRatio 与窗口物理原点换算 HitRect 并在拖拽期间不重建 MutationObserver", async () => {
@@ -390,8 +710,10 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
 
     const { DesktopApp } = await import("../windows/DesktopApp");
     ipcMocks.loadCards.mockResolvedValue([]);
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listNotes.mockResolvedValue([]);
     ipcMocks.loadSettings.mockResolvedValue({
-      themeId: "light-frosted",
+      themeId: "adaptive-clear",
       dockEdge: "right",
       hoverDebounceMs: 120,
       hideDelayMs: 300,
@@ -440,14 +762,16 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     vi.unstubAllGlobals();
   });
 
-  it("FloatingOrb 点击重排紧凑布局按钮会调用推荐紧凑布局而不打乱分组", async () => {
+  it("FloatingOrb 点击重置布局按钮会调用当前主题推荐布局而不打乱分组", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const origWidth = window.innerWidth;
     const origHeight = window.innerHeight;
     Object.defineProperty(window, "innerWidth", { value: 1920, configurable: true });
     Object.defineProperty(window, "innerHeight", { value: 1080, configurable: true });
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listNotes.mockResolvedValue([]);
     ipcMocks.loadSettings.mockResolvedValue({
-      themeId: "light-frosted",
+      themeId: "adaptive-clear",
       dockEdge: "right",
       hoverDebounceMs: 120,
       hideDelayMs: 300,
@@ -498,7 +822,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
 
       fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
       const compactBtn = screen.getByTestId("orb-action-align-desktop");
-      expect(compactBtn).toHaveAttribute("aria-label", "重排紧凑布局");
+      expect(compactBtn).toHaveAttribute("aria-label", "重置布局");
       fireEvent.click(compactBtn);
 
       await waitFor(() => {
@@ -530,8 +854,10 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
 
   it("折叠与展开卡片仅持久化 collapsed，不会触发布局记录备份或提示条", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listNotes.mockResolvedValue([]);
     ipcMocks.loadSettings.mockResolvedValue({
-      themeId: "light-frosted",
+      themeId: "adaptive-clear",
       dockEdge: "right",
       hoverDebounceMs: 120,
       hideDelayMs: 300,
@@ -595,8 +921,10 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
   it("点击重叠卡片中位于下层的卡片时，该卡片会置顶浮于最上层且仍低于悬浮球", async () => {
     window.localStorage.removeItem("td_card_z_order");
     const { DesktopApp } = await import("../windows/DesktopApp");
+    ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listNotes.mockResolvedValue([]);
     ipcMocks.loadSettings.mockResolvedValue({
-      themeId: "light-frosted",
+      themeId: "adaptive-clear",
       dockEdge: "right",
       hoverDebounceMs: 120,
       hideDelayMs: 300,
@@ -971,7 +1299,7 @@ describe("CardShell 与 FloatingOrb 交互完善", () => {
 
       fireEvent.mouseEnter(screen.getByTestId("orb-action-align-desktop"));
       expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-        "重排紧凑布局",
+        "重置布局",
       );
       expect(screen.getByTestId("floating-orb-tooltip").style.top).toBe("-48px");
 

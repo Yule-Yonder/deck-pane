@@ -1,37 +1,106 @@
 // 主题引擎：CSS 安全净化、--td-* 样式变量注入、内置主题兜底与插件主题合并
-import type { LoadedPlugin } from "./ipc";
-import type { LoadedTheme } from "./ipc";
-import type { DockSettings } from "./types";
+import type {
+  LoadedPlugin,
+  LoadedTheme,
+  ThemeAmbientSpec,
+  ThemeCardAppearanceSpec,
+  ThemeChromeKind,
+  ThemeChromeVisibility,
+  ThemeItemSurface,
+  ThemeLayoutPresetSpec,
+  ThemePlacementStrategy,
+  ThemeSplitMode,
+  ThemeSurfaceMode,
+  ThemeSurfaceSpec,
+  ThemeTileStyle,
+} from "./ipc";
+import type {
+  AmbientClockMode,
+  CardDragMode,
+  CardHitShape,
+  CardInstance,
+  CardShellMode,
+  CardTypeContribution,
+  DesktopChromeMode,
+  DockSettings,
+} from "./types";
 
-/** 内置 3 套高颜主题兜底定义 */
-export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
-  {
-    id: "light-frosted",
-    name: "风格 A · 清爽浅色磨砂",
-    tokens: {
-      "--td-card-bg": "rgba(255, 255, 255, 0.66)",
-      "--td-card-border": "rgba(255, 255, 255, 0.78)",
-      "--td-card-radius": "14px",
-      "--td-text-primary": "#0f172a",
-      "--td-text-muted": "#475569",
-      "--td-text-secondary": "#1e293b",
-      "--td-warning": "#b45309",
-      "--td-on-accent": "#ffffff",
-      "--td-item-bg": "rgba(255, 255, 255, 0.56)",
-      "--td-scrim-rgb": "15 23 42",
-      "--td-scrim-base-alpha": "0.1",
-      "--td-accent": "#2563eb",
-      "--td-avatar-1": "#4f7cf0",
-      "--td-avatar-2": "#d98a3d",
-      "--td-avatar-3": "#2f8d83",
-      "--td-avatar-4": "#8b5cf6",
-      "--td-avatar-5": "#db2777",
-      "--td-avatar-6": "#64748b",
-      "--td-danger": "#e11d48",
-      "--td-success": "#0f766e",
-    },
-    css: "",
+/** 归一化后的主题包完整外观规格（所有字段均已兜底到默认值） */
+export interface ResolvedThemeAppearance {
+  surface: Required<ThemeSurfaceSpec>;
+  chrome: {
+    kind: ThemeChromeKind;
+    orbId?: string;
+  };
+  ambient: Required<ThemeAmbientSpec>;
+  layoutPreset?: ThemeLayoutPresetSpec;
+  workspace: {
+    splitMode: ThemeSplitMode;
+  };
+  placement: {
+    strategy: ThemePlacementStrategy;
+    spineWidth?: number;
+  };
+  cardPresets?: Record<string, ThemeCardAppearanceSpec>;
+}
+
+/** 单张卡片解析后的桌面/抽屉渲染形态 */
+export interface ResolvedCardPresentation {
+  variant: "standard" | "compact";
+  shell: CardShellMode;
+  hitShape: CardHitShape;
+  dragMode: CardDragMode;
+  resizable: boolean;
+}
+
+/** 方向 3「小智分区 + 异形微件贴纸」内置卡片默认形态映射 */
+export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceSpec> = {
+  "desktop-clock": {
+    variant: "compact",
+    shell: "shaped",
+    hitShape: "circle",
+    dragMode: "body",
+    resizable: false,
   },
+  mail: {
+    variant: "compact",
+    shell: "shaped",
+    hitShape: "rect",
+    dragMode: "body",
+    resizable: false,
+  },
+  "quick-commands": {
+    variant: "compact",
+    shell: "shaped",
+    hitShape: "rect",
+    dragMode: "body",
+    resizable: false,
+  },
+  "todo-list": {
+    variant: "standard",
+    shell: "standard",
+    hitShape: "rect",
+    dragMode: "header",
+    resizable: true,
+  },
+  vault: {
+    variant: "compact",
+    shell: "standard",
+    hitShape: "rect",
+    dragMode: "header",
+    resizable: true,
+  },
+  "desktop-organizer": {
+    variant: "compact",
+    shell: "standard",
+    hitShape: "rect",
+    dragMode: "header",
+    resizable: true,
+  },
+};
+
+/** 内置 2 套核心主题兜底定义（风格 B · 经典通透，风格 D · 极简无框雪镜） */
+export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
   {
     id: "adaptive-clear",
     name: "风格 B · 自适应通透玻璃",
@@ -58,39 +127,82 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
       "--td-success": "#0f766e",
     },
     css: "",
+    surface: {
+      mode: "card",
+      itemSurface: "pill",
+      tileStyle: "badge",
+      chromeVisibility: "always",
+    },
+    chrome: { kind: "orb" },
+    ambient: { clock: false, clockStyle: "regular", scrim: false },
+    layoutPreset: { kind: "classic-bento" },
+    workspace: { splitMode: "organizer-left" },
+    placement: { strategy: "flow-top-left" },
   },
   {
-    id: "soft-mica",
-    name: "风格 C · 温和深灰云母",
+    id: "minimal-frameless",
+    name: "风格 D · 极简无框雪镜",
     tokens: {
-      "--td-card-bg": "rgba(34, 40, 52, 0.72)",
-      "--td-card-border": "rgba(255, 255, 255, 0.14)",
-      "--td-card-radius": "14px",
-      "--td-text-primary": "#f1f5f9",
-      "--td-text-muted": "#94a3b8",
-      "--td-text-secondary": "#cbd5e1",
-      "--td-warning": "#fbbf24",
-      "--td-on-accent": "#0b1220",
-      "--td-item-bg": "rgba(255, 255, 255, 0.06)",
-      "--td-scrim-rgb": "255 255 255",
-      "--td-scrim-base-alpha": "0.12",
-      "--td-accent": "#38bdf8",
-      "--td-avatar-1": "#7aa2ff",
-      "--td-avatar-2": "#ffb27a",
-      "--td-avatar-3": "#6fd3c7",
-      "--td-avatar-4": "#c4b5fd",
-      "--td-avatar-5": "#f9a8d4",
-      "--td-avatar-6": "#94a3b8",
-      "--td-danger": "#fb7185",
-      "--td-success": "#2dd4bf",
+      "--td-card-bg": "rgba(246, 250, 255, 0.84)",
+      "--td-card-border": "rgba(255, 255, 255, 0.92)",
+      "--td-card-radius": "20px",
+      "--td-card-shadow": "0 14px 34px rgba(15, 32, 58, 0.14)",
+      "--td-hover-card-bg": "rgba(255, 255, 255, 0.92)",
+      "--td-hover-card-border": "rgba(2, 132, 199, 0.45)",
+      "--td-text-shadow": "none",
+      "--td-text-primary": "#0f172a",
+      "--td-text-secondary": "#334155",
+      "--td-text-muted": "#64748b",
+      "--td-item-bg": "rgba(255, 255, 255, 0.68)",
+      "--td-item-border": "rgba(15, 23, 42, 0.08)",
+      "--td-item-radius": "12px",
+      "--td-scrim-rgb": "15 23 42",
+      "--td-scrim-base-alpha": "0.08",
+      "--td-accent": "#0284c7",
+      "--td-warning": "#b45309",
+      "--td-on-accent": "#ffffff",
+      "--td-avatar-1": "#0284c7",
+      "--td-avatar-2": "#c2410c",
+      "--td-avatar-3": "#0f766e",
+      "--td-avatar-4": "#7c3aed",
+      "--td-avatar-5": "#be185d",
+      "--td-avatar-6": "#475569",
+      "--td-danger": "#e11d48",
+      "--td-success": "#0f766e",
     },
     css: "",
+    surface: {
+      mode: "minimal",
+      itemSurface: "bare",
+      tileStyle: "icon-only",
+      chromeVisibility: "hover",
+    },
+    chrome: {
+      kind: "orb",
+      orbId: "builtin.orb-halo",
+    },
+    ambient: {
+      clock: false,
+      clockStyle: "regular",
+      scrim: false,
+    },
+    layoutPreset: {
+      kind: "minimal-symmetric",
+    },
+    workspace: {
+      splitMode: "none",
+    },
+    placement: {
+      strategy: "perimeter-spine",
+      spineWidth: 396,
+    },
+    cardPresets: MINIMAL_FRAMELESS_CARD_PRESETS,
   },
 ];
 
 /** 全局设置默认对象（供桌面、抽屉与设置窗口统一复用） */
 export const DEFAULT_DOCK_SETTINGS: DockSettings = {
-  themeId: "light-frosted",
+  themeId: "adaptive-clear",
   dockEdge: "right",
   drawerTrigger: "both",
   hoverDebounceMs: 120,
@@ -99,13 +211,15 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   layoutLocked: false,
   autostart: false,
   singleClickOpen: false,
-  cardOpacity: 0.66,
+  cardOpacity: 0.34,
   privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
   orbPosition: {
     xPct: 0.94,
     yPct: 0.85,
   },
-  orbStyle: "builtin.orb-stack",
+  orbStyle: "auto",
+  desktopChromeMode: "auto",
+  ambientClock: "auto",
   hotkeys: {
     toggleDrawer: "Shift+Space",
     newCard: "Ctrl+Alt+N",
@@ -224,7 +338,9 @@ export function resolveFontFamilyStack(fontFamily?: string): string {
 /** 最近一次注入到文档的字体设置：供磁贴、邮件预览等需要按 px 计算的场景同步 */
 let appliedFontScale = 1;
 let appliedFontFamily = SYSTEM_DEFAULT_FONT_STACK;
+let appliedAppearance: ResolvedThemeAppearance = resolveThemeAppearance(undefined);
 const fontScaleListeners = new Set<(scale: number) => void>();
+const appearanceListeners = new Set<(appearance: ResolvedThemeAppearance) => void>();
 
 /** 读取当前生效的字号缩放（未注入过时为 1） */
 export function getAppliedFontScale(): number {
@@ -234,6 +350,11 @@ export function getAppliedFontScale(): number {
 /** 读取当前生效的字体族栈（未注入过时为系统默认栈） */
 export function getAppliedFontFamily(): string {
   return appliedFontFamily;
+}
+
+/** 读取当前生效的 Theme Pack v2 外观解析结果 */
+export function getAppliedAppearance(): ResolvedThemeAppearance {
+  return appliedAppearance;
 }
 
 /** 订阅字体设置变化（applyThemeTokens 每次注入后广播），返回退订函数 */
@@ -246,12 +367,30 @@ export function subscribeAppliedFontScale(
   };
 }
 
-/** 记录并广播新的字体设置（内部使用，仅 applyThemeTokens 调用） */
-function publishAppliedFont(scale: number, family: string): void {
+/** 订阅 Theme Pack v2 外观变化，返回退订函数 */
+export function subscribeAppliedAppearance(
+  listener: (appearance: ResolvedThemeAppearance) => void,
+): () => void {
+  appearanceListeners.add(listener);
+  return () => {
+    appearanceListeners.delete(listener);
+  };
+}
+
+/** 记录并广播新的字体设置与外观（内部使用，仅 applyThemeTokens 调用） */
+function publishAppliedFont(
+  scale: number,
+  family: string,
+  appearance: ResolvedThemeAppearance,
+): void {
   appliedFontScale = scale;
   appliedFontFamily = family;
+  appliedAppearance = appearance;
   for (const listener of fontScaleListeners) {
     listener(scale);
+  }
+  for (const listener of appearanceListeners) {
+    listener(appearance);
   }
 }
 
@@ -436,7 +575,8 @@ export function normalizeSurfaceTokens(
   return normalized;
 }
 /**
- * 清理主题插件自定义 CSS 中的危险指令，防止外链加载与脚本执行
+ * 清理主题插件自定义 CSS 中的危险指令与禁用高开销 GPU 模糊属性，
+ * 防止外链加载、脚本执行以及大面积 backdrop-filter 导致显存飙升。
  */
 export function sanitizeThemeCss(cssText: string): string {
   return cssText
@@ -444,7 +584,205 @@ export function sanitizeThemeCss(cssText: string): string {
     .replace(/<\/?script[^>]*>/gi, "")
     .replace(/@import[^;]*;/gi, "")
     .replace(/url\(\s*['"]?\s*https?:[^)]*\)/gi, "none")
-    .replace(/expression\s*\((?:[^()]*|\([^()]*\))*\)/gi, "none");
+    .replace(/expression\s*\((?:[^()]*|\([^()]*\))*\)/gi, "none")
+    .replace(/(?:^|[;{\s])(?:-webkit-)?backdrop-filter\s*:[^;{}]*;?/gi, (m) =>
+      m.startsWith("{") ? "{" : "",
+    );
+}
+
+/** 归一化 Theme Pack v2 外观规格，缺省自动回退默认经典磨砂卡 + 悬浮球 */
+export function resolveThemeAppearance(theme?: LoadedTheme | null): ResolvedThemeAppearance {
+  const modeRaw = theme?.surface?.mode;
+  const mode: ThemeSurfaceMode =
+    modeRaw === "minimal" || modeRaw === "frameless" ? modeRaw : "card";
+  const itemRaw = theme?.surface?.itemSurface;
+  const itemSurface: ThemeItemSurface = itemRaw === "bare" ? "bare" : "pill";
+  const tileRaw = theme?.surface?.tileStyle;
+  const tileStyle: ThemeTileStyle = tileRaw === "icon-only" ? "icon-only" : "badge";
+  const chromeVisRaw = theme?.surface?.chromeVisibility;
+  const chromeVisibility: ThemeChromeVisibility =
+    chromeVisRaw === "hover" ? "hover" : "always";
+  const chromeKind: ThemeChromeKind =
+    theme?.chrome?.kind === "bottom-dock" ? "bottom-dock" : "orb";
+
+  return {
+    surface: {
+      mode,
+      itemSurface,
+      tileStyle,
+      chromeVisibility,
+    },
+    chrome: {
+      kind: chromeKind,
+      orbId: theme?.chrome?.orbId,
+    },
+    ambient: {
+      clock: Boolean(theme?.ambient?.clock),
+      clockStyle: theme?.ambient?.clockStyle === "thin" ? "thin" : "regular",
+      scrim: Boolean(theme?.ambient?.scrim),
+    },
+    layoutPreset: theme?.layoutPreset,
+    workspace: {
+      splitMode:
+        theme?.workspace?.splitMode === "none" ? "none" : "organizer-left",
+    },
+    placement: {
+      strategy:
+        theme?.placement?.strategy === "perimeter-spine"
+          ? "perimeter-spine"
+          : "flow-top-left",
+      spineWidth: theme?.placement?.spineWidth,
+    },
+    cardPresets: theme?.cardPresets,
+  };
+}
+
+/**
+ * 结合当前主题包 `cardPresets` 与 `placement.spineWidth` 计算新建卡片在当前主题下的初始宽高。
+ */
+export function resolveNewCardSizeForTheme(
+  draft: { kind: string; pluginTypeId?: string; defaultSize: { width: number; height: number } },
+  appearance?: ResolvedThemeAppearance | null,
+): { width: number; height: number } {
+  const key = draft.pluginTypeId ?? draft.kind;
+  const preset = appearance?.cardPresets?.[key];
+  if (preset?.variant === "compact") {
+    const compactSize = recommendedSizeForCardVariant(
+      {
+        kind: draft.kind as CardInstance["kind"],
+        pluginTypeId: draft.pluginTypeId,
+        desktopLayout: { xPct: 0, yPct: 0, width: draft.defaultSize.width, height: draft.defaultSize.height },
+      },
+      "compact",
+    );
+    if (compactSize) {
+      return compactSize;
+    }
+  }
+  const spineW =
+    appearance?.placement.strategy === "perimeter-spine"
+      ? appearance.placement.spineWidth
+      : undefined;
+  if (spineW && key !== "desktop-organizer") {
+    return {
+      width: spineW,
+      height: Math.min(draft.defaultSize.height, 220),
+    };
+  }
+  return draft.defaultSize;
+}
+
+const COMPACT_CAPABLE_KEYS = new Set<string>(Object.keys(MINIMAL_FRAMELESS_CARD_PRESETS));
+
+/** 是否支持「贴纸紧凑 / 完整卡片」单卡外观切换 */
+export function supportsCompactCardVariant(card: Pick<CardInstance, "kind" | "pluginTypeId">): boolean {
+  const key = card.pluginTypeId ?? card.kind;
+  return COMPACT_CAPABLE_KEYS.has(key);
+}
+
+/** 切换单卡「贴纸紧凑 / 完整卡片」时的推荐尺寸（避免 52px 胶囊切回完整态后高度不够） */
+export function recommendedSizeForCardVariant(
+  card: Pick<CardInstance, "kind" | "pluginTypeId" | "desktopLayout">,
+  targetVariant: "standard" | "compact",
+): { width: number; height: number } | null {
+  const key = card.pluginTypeId ?? card.kind;
+  if (targetVariant === "compact") {
+    if (key === "desktop-clock") return { width: 192, height: 192 };
+    if (key === "vault") return { width: 192, height: 192 };
+    if (key === "mail") return { width: 396, height: 56 };
+    if (key === "quick-commands") return { width: 396, height: 56 };
+    if (key === "todo-list") return { width: 396, height: 220 };
+    if (key === "desktop-organizer") return { width: 440, height: 408 };
+    return null;
+  }
+  if (key === "mail") return { width: 340, height: 340 };
+  if (key === "quick-commands") return { width: 320, height: 280 };
+  if (key === "todo-list") return { width: 340, height: 360 };
+  if (key === "vault") return { width: 320, height: 260 };
+  return null;
+}
+
+/** 解析单卡当前实际生效的形态、壳体、命中轮廓与拖拽交互 */
+export function resolveCardPresentation(
+  card: Pick<CardInstance, "kind" | "pluginTypeId" | "appearanceVariant">,
+  appearance?: ResolvedThemeAppearance | null,
+  containerVariant: "desktop" | "drawer" = "desktop",
+  cardType?: Pick<CardTypeContribution, "shell" | "hitShape" | "dragMode" | "resizable">,
+): ResolvedCardPresentation {
+  if (containerVariant === "drawer") {
+    return {
+      variant: "standard",
+      shell: "standard",
+      hitShape: "rect",
+      dragMode: "header",
+      resizable: true,
+    };
+  }
+
+  const key = card.pluginTypeId ?? card.kind;
+  const themePreset = appearance?.cardPresets?.[key];
+  const compactFallback = MINIMAL_FRAMELESS_CARD_PRESETS[key];
+
+  if (card.appearanceVariant === "standard") {
+    return {
+      variant: "standard",
+      shell: cardType?.shell === "shaped" && !compactFallback ? "shaped" : "standard",
+      hitShape: cardType?.shell === "shaped" && !compactFallback ? (cardType.hitShape ?? "rect") : "rect",
+      dragMode: cardType?.shell === "shaped" && !compactFallback ? (cardType.dragMode ?? "header") : "header",
+      resizable: cardType?.resizable ?? true,
+    };
+  }
+
+  if (card.appearanceVariant === "compact") {
+    const spec = themePreset?.variant === "compact" ? themePreset : compactFallback;
+    return {
+      variant: compactFallback || themePreset ? "compact" : "standard",
+      shell: spec?.shell ?? cardType?.shell ?? "standard",
+      hitShape: spec?.hitShape ?? cardType?.hitShape ?? "rect",
+      dragMode: spec?.dragMode ?? cardType?.dragMode ?? "header",
+      resizable: spec?.resizable ?? cardType?.resizable ?? true,
+    };
+  }
+
+  // auto：跟随主题预设，缺省沿用卡片/插件自身声明
+  if (themePreset) {
+    return {
+      variant: themePreset.variant === "compact" ? "compact" : "standard",
+      shell: themePreset.shell ?? cardType?.shell ?? "standard",
+      hitShape: themePreset.hitShape ?? cardType?.hitShape ?? "rect",
+      dragMode: themePreset.dragMode ?? cardType?.dragMode ?? "header",
+      resizable: themePreset.resizable ?? cardType?.resizable ?? true,
+    };
+  }
+
+  return {
+    variant: "standard",
+    shell: cardType?.shell ?? "standard",
+    hitShape: cardType?.hitShape ?? "rect",
+    dragMode: cardType?.dragMode ?? "header",
+    resizable: cardType?.resizable ?? true,
+  };
+}
+
+/** 结合用户设置偏好与当前激活主题，解析桌面端实际使用的控制岛形态 */
+export function resolveEffectiveDesktopChrome(
+  chromeMode: DesktopChromeMode | undefined,
+  theme?: LoadedTheme | null,
+): ThemeChromeKind {
+  if (chromeMode === "orb" || chromeMode === "bottom-dock") {
+    return chromeMode;
+  }
+  return resolveThemeAppearance(theme).chrome.kind;
+}
+
+/** 结合用户设置偏好与当前激活主题，解析是否启用桌面居中数字时钟 */
+export function resolveEffectiveAmbientClock(
+  clockMode: AmbientClockMode | undefined,
+  theme?: LoadedTheme | null,
+): boolean {
+  if (clockMode === "on") return true;
+  if (clockMode === "off") return false;
+  return resolveThemeAppearance(theme).ambient.clock;
 }
 
 /**
@@ -490,6 +828,12 @@ const BASE_TOKENS_LIGHT: Record<string, string> = {
   "--td-item-bg": "rgb(255 255 255 / 0.56)",
   "--td-card-border": "rgb(255 255 255 / 0.78)",
   "--td-card-radius": "14px",
+  "--td-card-shadow": "0 4px 12px rgb(15 23 42 / 0.09)",
+  "--td-hover-card-bg": "rgb(255 255 255 / 0.76)",
+  "--td-hover-card-border": "rgb(255 255 255 / 0.88)",
+  "--td-text-shadow": "none",
+  "--td-item-border": "transparent",
+  "--td-item-radius": "10px",
   "--td-scrim-rgb": "15 23 42",
   "--td-avatar-1": "#4f7cf0",
   "--td-avatar-2": "#d98a3d",
@@ -514,6 +858,12 @@ const BASE_TOKENS_DARK: Record<string, string> = {
   "--td-item-bg": "rgb(255 255 255 / 0.06)",
   "--td-card-border": "rgb(255 255 255 / 0.14)",
   "--td-card-radius": "14px",
+  "--td-card-shadow": "0 4px 12px rgb(15 23 42 / 0.24)",
+  "--td-hover-card-bg": "rgb(15 23 42 / 0.44)",
+  "--td-hover-card-border": "rgb(255 255 255 / 0.16)",
+  "--td-text-shadow": "none",
+  "--td-item-border": "transparent",
+  "--td-item-radius": "10px",
   "--td-scrim-rgb": "255 255 255",
   "--td-avatar-1": "#7aa2ff",
   "--td-avatar-2": "#ffb27a",
@@ -532,15 +882,33 @@ export function applyThemeTokens(
   doc: Document,
   tokens: Record<string, string>,
   cssText: string,
-  options?: { alpha?: number; fontFamily?: string; fontScale?: number },
+  options?: {
+    alpha?: number;
+    fontFamily?: string;
+    fontScale?: number;
+    appearance?: ResolvedThemeAppearance;
+  },
 ): void {
   const rootStyle = doc.documentElement.style;
   const normalized = normalizeSurfaceTokens(tokens);
   const scheme = schemeFromTokens(normalized);
+  const appearance = options?.appearance ?? resolveThemeAppearance(undefined);
   // 原生控件（日期/时间选择器）跟随主题明暗，避免深色卡片里冒出白色控件
   doc.documentElement.dataset.tdScheme = scheme;
+  // Theme Pack v2 语义挂钩（作用域通过 [data-window] 分流，桌面无框不误伤抽屉/设置）
+  doc.documentElement.dataset.tdSurface = appearance.surface.mode;
+  doc.documentElement.dataset.tdItemSurface = appearance.surface.itemSurface;
+  doc.documentElement.dataset.tdTileStyle = appearance.surface.tileStyle;
+  doc.documentElement.dataset.tdChromeVisibility = appearance.surface.chromeVisibility;
   // 先铺基线再叠主题：主题缺哪个令牌都不会留下"未定义 → 继承"的坑
   const merged = { ...baseTokensFor(scheme), ...normalized };
+  if (appearance.surface.mode === "frameless") {
+    merged["--td-card-shadow"] = normalized["--td-card-shadow"] ?? "none";
+    merged["--td-text-shadow"] =
+      normalized["--td-text-shadow"] ?? "0 2px 8px rgba(15, 23, 42, 0.62)";
+  } else if (appearance.surface.mode === "minimal") {
+    merged["--td-card-shadow"] = normalized["--td-card-shadow"] ?? "none";
+  }
   for (const [key, value] of Object.entries(merged)) {
     if (key.startsWith("--td-")) {
       rootStyle.setProperty(key, value);
@@ -554,7 +922,7 @@ export function applyThemeTokens(
   rootStyle.setProperty("--td-font-scale", String(fontScale));
   rootStyle.setProperty("--td-capsule-font-scale", String(clampCapsuleFontScale(fontScale)));
   rootStyle.setProperty("--td-font-mono", DEFAULT_FONT_MONO_STACK);
-  publishAppliedFont(fontScale, fontFamily);
+  publishAppliedFont(fontScale, fontFamily, appearance);
   // 绝对不透明度（0.30 ~ 1.0）：100% 即真·完全不透明（alpha = 1），条目/边框按相对主题基准缩放保证浅深主题皆可读
   const alpha = clampCardOpacity(options?.alpha);
   const cardRgb = normalized["--td-card-rgb"] ?? "255 255 255";
@@ -605,6 +973,8 @@ export function applyThemeTokens(
  */
 export const THEME_TOKEN_NAMES: string[] = [
   ...new Set([
+    ...Object.keys(BASE_TOKENS_LIGHT),
+    ...Object.keys(BASE_TOKENS_DARK),
     ...BUILTIN_FALLBACK_THEMES.flatMap((theme) => Object.keys(theme.tokens)),
     ...SURFACE_TOKEN_MAP.flatMap(([source, rgbKey, alphaKey]) => [
       source,

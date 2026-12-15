@@ -2,29 +2,138 @@
   "apiVersion": "1.0",
   "id": "builtin.themes",
   "name": "官方基础主题集",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "Deck Pane",
   "permissions": [],
   "contributes": {
     "themes": [
       {
-        "id": "light-frosted",
-        "name": "风格 A · 清爽浅色磨砂",
-        "tokens": "themes/light-frosted.json",
-        "css": "themes/empty.css"
-      },
-      {
         "id": "adaptive-clear",
         "name": "风格 B · 自适应通透玻璃",
         "tokens": "themes/adaptive-clear.json",
-        "css": "themes/empty.css"
+        "css": "themes/empty.css",
+        "surface": {
+          "mode": "card",
+          "itemSurface": "pill",
+          "tileStyle": "badge",
+          "chromeVisibility": "always"
+        },
+        "chrome": {
+          "kind": "orb"
+        },
+        "ambient": {
+          "clock": false,
+          "clockStyle": "regular",
+          "scrim": false
+        },
+        "layoutPreset": {
+          "kind": "classic-bento"
+        },
+        "workspace": {
+          "splitMode": "organizer-left"
+        },
+        "placement": {
+          "strategy": "flow-top-left"
+        }
       },
       {
-        "id": "soft-mica",
-        "name": "风格 C · 温和深灰云母",
-        "tokens": "themes/soft-mica.json",
-        "css": "themes/empty.css"
+        "id": "minimal-frameless",
+        "name": "风格 D · 极简无框雪镜",
+        "tokens": "themes/minimal-frameless.json",
+        "css": "themes/minimal-frameless.css",
+        "surface": {
+          "mode": "minimal",
+          "itemSurface": "bare",
+          "tileStyle": "icon-only",
+          "chromeVisibility": "hover"
+        },
+        "chrome": {
+          "kind": "orb",
+          "orbId": "builtin.orb-halo"
+        },
+        "ambient": {
+          "clock": false,
+          "clockStyle": "regular",
+          "scrim": false
+        },
+        "layoutPreset": {
+          "kind": "minimal-symmetric"
+        },
+        "workspace": {
+          "splitMode": "none"
+        },
+        "placement": {
+          "strategy": "perimeter-spine",
+          "spineWidth": 396
+        },
+        "cardPresets": {
+          "desktop-clock": {
+            "variant": "compact",
+            "shell": "shaped",
+            "hitShape": "circle",
+            "dragMode": "body",
+            "resizable": false
+          },
+          "mail": {
+            "variant": "compact",
+            "shell": "shaped",
+            "hitShape": "rect",
+            "dragMode": "body",
+            "resizable": false
+          },
+          "quick-commands": {
+            "variant": "compact",
+            "shell": "shaped",
+            "hitShape": "rect",
+            "dragMode": "body",
+            "resizable": false
+          },
+          "todo-list": {
+            "variant": "standard",
+            "shell": "standard",
+            "hitShape": "rect",
+            "dragMode": "header",
+            "resizable": true
+          },
+          "vault": {
+            "variant": "compact",
+            "shell": "standard",
+            "hitShape": "rect",
+            "dragMode": "header",
+            "resizable": true
+          },
+          "desktop-organizer": {
+            "variant": "compact",
+            "shell": "standard",
+            "hitShape": "rect",
+            "dragMode": "header",
+            "resizable": true
+          }
+        }
       }
-    ]
+    ],
+    "cardTypes": [
+      {
+        "typeId": "desktop-clock",
+        "title": "雪镜圆形时钟",
+        "description": "高山雪瓷圆形极简时钟贴纸卡片，四角鼠标穿透壁纸并支持随处拖拽",
+        "entry": "cards/clock.html",
+        "rendering": "declarative",
+        "shell": "shaped",
+        "hitShape": "circle",
+        "dragMode": "body",
+        "drawerBehavior": "compact",
+        "resizable": false,
+        "defaultSize": { "width": 192, "height": 192 },
+        "permissions": []
+      }
+    ],
+    "orb": {
+      "id": "builtin.orb-halo",
+      "name": "微光星环 · 极简悬浮球",
+      "entry": "orb/halo.html",
+      "css": "orb/halo.css",
+      "tokens": "orb/halo-tokens.json"
+    }
   }
 }

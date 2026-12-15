@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { OrbPluginSkin } from "../components/orb/OrbPluginSkin";
 import {
+  AUTO_ORB_SKIN_ID,
   BUILTIN_ORB_SKIN_ID,
   formatPadded,
   resolveOrbSkinId,
@@ -99,7 +100,8 @@ describe("悬浮球皮肤契约工具", () => {
     expect(resolvePageAttr("9", 0, 3)).toBe(2);
   });
 
-  it("resolveOrbSkinId 处理旧值与未安装插件", () => {
+  it("resolveOrbSkinId 处理跟随主题、旧值与未安装插件", () => {
+    expect(resolveOrbSkinId(AUTO_ORB_SKIN_ID, [])).toBe(AUTO_ORB_SKIN_ID);
     expect(resolveOrbSkinId(undefined, [])).toBe(BUILTIN_ORB_SKIN_ID);
     expect(resolveOrbSkinId("stack", [])).toBe(BUILTIN_ORB_SKIN_ID);
     // radial-stack 映射到市场插件 id，未安装则回退内置
@@ -168,6 +170,24 @@ describe("插件悬浮球渲染", () => {
     renderSkin({ skin: { ...skin, html: "" } });
     const root = screen.getByTestId("orb-plugin-skin-root");
     expect(root.innerHTML).toBe("");
+  });
+
+  it("自动将旧悬浮球模板里的 align-desktop 紧凑文案统一纠偏为「重置布局」", () => {
+    renderSkin({
+      skin: {
+        ...skin,
+        html: `
+          <div data-orb="panel">
+            <div data-orb="actions">
+              <button data-action="align-desktop" title="重排紧凑布局"></button>
+            </div>
+          </div>
+        `,
+      },
+    });
+    const root = screen.getByTestId("orb-plugin-skin-root");
+    const alignBtn = root.querySelector('[data-action="align-desktop"]');
+    expect(alignBtn?.getAttribute("title")).toBe("重置布局");
   });
 });
 

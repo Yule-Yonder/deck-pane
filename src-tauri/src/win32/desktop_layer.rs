@@ -25,7 +25,12 @@ pub fn is_iconic_offscreen_pos(x: i32, y: i32) -> bool {
     x <= -30000 || y <= -30000
 }
 
-/// 前端上报的可交互命中矩形（卡片、悬浮球等区域）
+/// 单帧允许追踪的最大命中图形总数，防止异常插件膨胀穿透列表
+pub const MAX_HIT_SHAPES_PER_FRAME: usize = 128;
+/// 单个多边形允许的最大顶点数，保证消息线程微秒级判点
+pub const MAX_POLYGON_VERTICES: usize = 32;
+
+/// 前端上报的可交互命中矩形（卡片、悬浮球等基础区域）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HitRect {
     pub x: i32,
@@ -34,18 +39,201 @@ pub struct HitRect {
     pub height: i32,
 }
 
+/// 结构化命中几何体（用于异形卡片的精确透明穿透，不分配 Win32 HRGN）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HitShape {
+    /// 标准矩形
+    Rect {
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    },
+    /// 圆角矩形（四角半径外直接穿透）
+    RoundedRect {
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        radius: i32,
+    },
+    /// 正圆或椭圆
+    Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 },
+    /// 任意简单多边形（顶点数上限 MAX_POLYGON_VERTICES）
+    Polygon { points: Vec<[f32; 2]> },
+}
+
+impl From<HitRect> for HitShape {
+    fn from(r: HitRect) -> Self {
+        Self::Rect {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        }
+    }
+}
+
+impl HitShape {
+    /// 纯数学微秒级判点：判断是否落入当前几何图形内部或边界
+    pub fn contains_point(&self, px: i32, py: i32) -> bool {
+        match self {
+            Self::Rect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                *width > 0
+                    && *height > 0
+                    && px >= *x
+                    && px <= x.saturating_add(*width)
+                    && py >= *y
+                    && py <= y.saturating_add(*height)
+            }
+            Self::RoundedRect {
+                x,
+                y,
+                width,
+                height,
+                radius,
+            } => {
+                if *width <= 0 || *height <= 0 {
+                    return false;
+                }
+                let right = x.saturating_add(*width);
+                let bottom = y.saturating_add(*height);
+                if px < *x || px > right || py < *y || py > bottom {
+                    return false;
+                }
+                let max_r = ((*width).min(*height)) as f64 / 2.0;
+                let r = (*radius as f64).clamp(0.0, max_r);
+                if r <= 0.0 {
+                    return true;
+                }
+                let fx = px as f64;
+                let fy = py as f64;
+                let left_in = *x as f64 + r;
+                let right_in = right as f64 - r;
+                let top_in = *y as f64 + r;
+                let bottom_in = bottom as f64 - r;
+                let corner_x = if fx < left_in {
+                    Some(left_in)
+                } else if fx > right_in {
+                    Some(right_in)
+                } else {
+                    None
+                };
+                let corner_y = if fy < top_in {
+                    Some(top_in)
+                } else if fy > bottom_in {
+                    Some(bottom_in)
+                } else {
+                    None
+                };
+                if let (Some(cx), Some(cy)) = (corner_x, corner_y) {
+                    let dx = fx - cx;
+                    let dy = fy - cy;
+                    dx * dx + dy * dy <= r * r + f64::EPSILON
+                } else {
+                    true
+                }
+            }
+            Self::Ellipse { cx, cy, rx, ry } => {
+                if !rx.is_finite()
+                    || !ry.is_finite()
+                    || !cx.is_finite()
+                    || !cy.is_finite()
+                    || *rx <= 0.0
+                    || *ry <= 0.0
+                {
+                    return false;
+                }
+                let dx = (px as f64 - *cx as f64) / (*rx as f64);
+                let dy = (py as f64 - *cy as f64) / (*ry as f64);
+                dx * dx + dy * dy <= 1.0 + 1e-6
+            }
+            Self::Polygon { points } => {
+                let count = points.len().min(MAX_POLYGON_VERTICES);
+                if count < 3 {
+                    return false;
+                }
+                let fx = px as f64;
+                let fy = py as f64;
+                let mut min_x = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                for p in &points[..count] {
+                    if !p[0].is_finite() || !p[1].is_finite() {
+                        return false;
+                    }
+                    min_x = min_x.min(p[0] as f64);
+                    max_x = max_x.max(p[0] as f64);
+                    min_y = min_y.min(p[1] as f64);
+                    max_y = max_y.max(p[1] as f64);
+                }
+                if fx < min_x || fx > max_x || fy < min_y || fy > max_y {
+                    return false;
+                }
+                let mut inside = false;
+                let mut j = count - 1;
+                for i in 0..count {
+                    let xi = points[i][0] as f64;
+                    let yi = points[i][1] as f64;
+                    let xj = points[j][0] as f64;
+                    let yj = points[j][1] as f64;
+                    let intersects = (yi > fy) != (yj > fy)
+                        && fx < (xj - xi) * (fy - yi) / ((yj - yi) + 1e-12) + xi;
+                    if intersects {
+                        inside = !inside;
+                    }
+                    j = i;
+                }
+                inside
+            }
+        }
+    }
+}
+
 /// 线程安全的可点击区域追踪器，用于控制 WS_EX_TRANSPARENT 切换并通知穿透同步线程
 #[derive(Default, Clone)]
 pub struct HitRegionTracker {
-    rects: Arc<RwLock<Vec<HitRect>>>,
+    shapes: Arc<RwLock<Vec<HitShape>>>,
     sync_tx: Arc<RwLock<Option<std::sync::mpsc::SyncSender<()>>>>,
 }
 
 impl HitRegionTracker {
-    /// 更新当前可交互矩形列表，并立即唤醒穿透同步线程按当前光标位置刷新
+    /// 更新当前可交互矩形列表（兼容入口），并立即唤醒穿透同步线程
     pub fn set_rects(&self, next: Vec<HitRect>) {
-        if let Ok(mut guard) = self.rects.write() {
-            *guard = next;
+        let converted = next
+            .into_iter()
+            .take(MAX_HIT_SHAPES_PER_FRAME)
+            .map(HitShape::from)
+            .collect();
+        self.set_shapes(converted);
+    }
+
+    /// 更新当前结构化几何命中区列表，并立即唤醒穿透同步线程按当前光标位置刷新
+    pub fn set_shapes(&self, next: Vec<HitShape>) {
+        let bounded: Vec<HitShape> = next
+            .into_iter()
+            .take(MAX_HIT_SHAPES_PER_FRAME)
+            .map(|shape| match shape {
+                HitShape::Polygon { points } if points.len() > MAX_POLYGON_VERTICES => {
+                    // 按均匀步长抽稀保留完整外轮廓，避免截断尾部造成半个图形缺失
+                    let total = points.len();
+                    let sampled = (0..MAX_POLYGON_VERTICES)
+                        .map(|idx| points[(idx * total) / MAX_POLYGON_VERTICES])
+                        .collect();
+                    HitShape::Polygon { points: sampled }
+                }
+                other => other,
+            })
+            .collect();
+        if let Ok(mut guard) = self.shapes.write() {
+            *guard = bounded;
         }
         self.notify_sync();
     }
@@ -73,20 +261,11 @@ impl HitRegionTracker {
         }
     }
 
-    /// 判断屏幕或窗口坐标点是否落入任一可交互区域内
+    /// 判断屏幕或窗口坐标点是否落入任一可交互几何区域内
     pub fn contains_point(&self, px: i32, py: i32) -> bool {
-        self.rects
+        self.shapes
             .read()
-            .map(|list| {
-                list.iter().any(|r| {
-                    r.width > 0
-                        && r.height > 0
-                        && px >= r.x
-                        && px <= r.x.saturating_add(r.width)
-                        && py >= r.y
-                        && py <= r.y.saturating_add(r.height)
-                })
-            })
+            .map(|list| list.iter().any(|shape| shape.contains_point(px, py)))
             .unwrap_or(false)
     }
 }
@@ -1184,5 +1363,74 @@ mod tests {
         assert!(!resolve_click_through_with_exposure(
             &tracker, false, true, 150, 150
         ));
+    }
+
+    #[test]
+    fn hit_shape_supports_rounded_rect_ellipse_and_concave_polygon() {
+        let tracker = HitRegionTracker::default();
+        tracker.set_shapes(vec![
+            HitShape::RoundedRect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+                radius: 25,
+            },
+            HitShape::Ellipse {
+                cx: 300.0,
+                cy: 200.0,
+                rx: 50.0,
+                ry: 50.0,
+            },
+            // L 形凹多边形：(500,0)-(540,0)-(540,60)-(600,60)-(600,100)-(500,100)
+            HitShape::Polygon {
+                points: vec![
+                    [500.0, 0.0],
+                    [540.0, 0.0],
+                    [540.0, 60.0],
+                    [600.0, 60.0],
+                    [600.0, 100.0],
+                    [500.0, 100.0],
+                ],
+            },
+        ]);
+
+        // 圆角矩形：中心可点，紧贴外接角 (2, 2) 必须穿透
+        assert!(tracker.contains_point(50, 50));
+        assert!(!tracker.contains_point(2, 2));
+
+        // 圆形：圆心与边界内可点，四个包围角穿透
+        assert!(tracker.contains_point(300, 200));
+        assert!(tracker.contains_point(335, 235));
+        assert!(!tracker.contains_point(255, 155));
+
+        // 凹多边形：L 内臂与底座可点，右上缺口 (580, 20) 穿透
+        assert!(tracker.contains_point(520, 30));
+        assert!(tracker.contains_point(580, 80));
+        assert!(!tracker.contains_point(580, 20));
+    }
+
+    #[test]
+    fn hit_shape_clamps_vertices_and_rejects_degenerate_shapes() {
+        let tracker = HitRegionTracker::default();
+        let many_points: Vec<[f32; 2]> = (0..64)
+            .map(|i| {
+                let angle = (i as f32 / 64.0) * std::f32::consts::TAU;
+                [100.0 + angle.cos() * 40.0, 100.0 + angle.sin() * 40.0]
+            })
+            .collect();
+        tracker.set_shapes(vec![
+            HitShape::Polygon {
+                points: many_points,
+            },
+            HitShape::Ellipse {
+                cx: 500.0,
+                cy: 500.0,
+                rx: 0.0,
+                ry: 20.0,
+            },
+        ]);
+        assert!(tracker.contains_point(100, 100));
+        assert!(!tracker.contains_point(500, 500));
     }
 }

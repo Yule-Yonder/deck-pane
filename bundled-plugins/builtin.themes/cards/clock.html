@@ -1,0 +1,73 @@
+<div class="td-clock-wrap">
+  <style>
+    .td-clock-wrap {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .td-clock-dial {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 9999px;
+      background: var(--td-card-bg, rgba(246, 250, 255, 0.84));
+      border: 1px solid var(--td-card-border, rgba(255, 255, 255, 0.92));
+      box-shadow: var(--td-card-shadow, 0 14px 34px rgba(15, 32, 58, 0.14)), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--td-text-primary, #0f172a);
+      user-select: none;
+      cursor: grab;
+    }
+    .td-clock-dial:active {
+      cursor: grabbing;
+    }
+    .td-clock-ring {
+      position: absolute;
+      inset: 8px;
+      border-radius: 9999px;
+      border: 1px dashed rgba(2, 132, 199, 0.28);
+      pointer-events: none;
+    }
+    .td-clock-time {
+      position: relative;
+      font-size: 2.125rem;
+      font-weight: 300;
+      letter-spacing: -0.04em;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      color: var(--td-text-primary, #0f172a);
+    }
+    .td-clock-date {
+      position: relative;
+      margin-top: 7px;
+      font-size: 0.6875rem;
+      font-weight: 500;
+      color: var(--td-text-secondary, #334155);
+    }
+    .td-clock-pill {
+      position: relative;
+      margin-top: 9px;
+      padding: 2px 10px;
+      border-radius: 9999px;
+      background: rgba(2, 132, 199, 0.12);
+      color: var(--td-accent, #0284c7);
+      font-size: 0.625rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+  </style>
+  <div class="td-clock-dial">
+    <div class="td-clock-ring"></div>
+    <div data-widget-value="time" class="td-clock-time">10:02</div>
+    <div data-widget-value="date" class="td-clock-date">12月15日 星期二</div>
+    <span class="td-clock-pill">● 雪镜</span>
+  </div>
+</div>
