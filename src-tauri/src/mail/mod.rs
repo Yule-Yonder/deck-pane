@@ -7,6 +7,7 @@ pub mod mime;
 pub mod ntlm;
 pub mod oauth_gmail;
 pub mod presets;
+pub mod proxy;
 pub mod smtp_client;
 
 use serde::Deserialize;

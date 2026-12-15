@@ -83,6 +83,8 @@ pub struct ProviderPreset {
     pub smtp_tls_mode: TlsMode,
     /// SMTP 认证方式（`plain` 授权码 / `ntlm` 域账号）
     pub smtp_auth: &'static str,
+    /// SMTP 投递后服务端是否自动归档至「已发送」（QQ / Gmail 为 true，避免重复 IMAP APPEND）
+    pub server_auto_saves_sent: bool,
 }
 
 /// 返回全部内置服务商预设（顺序即前端下拉展示顺序）
@@ -103,6 +105,7 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             send_imap_id: true,
             supports_oauth: false,
             supports_plain_auth: true,
+            server_auto_saves_sent: true,
         },
         ProviderPreset {
             provider_id: "163",
@@ -121,6 +124,7 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             supports_oauth: false,
             // 163 的 CAPABILITY 只广告 AUTH=XOAUTH2，不支持 SASL PLAIN
             supports_plain_auth: false,
+            server_auto_saves_sent: false,
         },
         ProviderPreset {
             provider_id: "enterprise",
@@ -138,6 +142,7 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             send_imap_id: false,
             supports_oauth: false,
             supports_plain_auth: true,
+            server_auto_saves_sent: false,
         },
         ProviderPreset {
             provider_id: "gmail",
@@ -155,6 +160,7 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             // 同时支持应用专用密码 LOGIN 与 OAuth2 XOAUTH2
             supports_oauth: true,
             supports_plain_auth: true,
+            server_auto_saves_sent: true,
         },
     ]
 }
@@ -269,6 +275,7 @@ mod tests {
         // QQ 的 CAPABILITY 广告 ID 能力，登录后声明身份可规避腾讯风控
         assert!(preset.send_imap_id);
         assert!(preset.supports_plain_auth);
+        assert!(preset.server_auto_saves_sent);
     }
 
     #[test]
@@ -317,6 +324,9 @@ mod tests {
         assert_eq!(preset.webmail_url, "https://mail.google.com");
         assert!(preset.supports_oauth);
         assert!(!preset.send_imap_id);
+        assert!(preset.server_auto_saves_sent);
+        assert!(!preset_for("163").server_auto_saves_sent);
+        assert!(!preset_for("enterprise").server_auto_saves_sent);
     }
 
     #[test]

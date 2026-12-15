@@ -126,7 +126,7 @@ const FETCH_LIMIT_OPTIONS: readonly number[] = [10, 15, 20, 25, 30, 40, 50];
 /** 邮箱服务商固定顺序 */
 const PROVIDER_IDS: readonly MailProviderId[] = ["qq", "163", "enterprise", "gmail"];
 
-/** 服务商预设：切换服务商时自动回填 IMAP 与 Webmail 参数 */
+/** 服务商预设：切换服务商时自动回填 IMAP / SMTP 与 Webmail 参数 */
 const PROVIDER_PRESETS: Record<
   MailProviderId,
   {
@@ -134,6 +134,8 @@ const PROVIDER_PRESETS: Record<
     host: string;
     port: number;
     tlsMode: MailTlsMode;
+    smtpHost: string;
+    smtpPort: number;
     webmailUrl: string;
     color: string;
   }
@@ -143,6 +145,8 @@ const PROVIDER_PRESETS: Record<
     host: "imap.qq.com",
     port: 993,
     tlsMode: "ssl",
+    smtpHost: "smtp.qq.com",
+    smtpPort: 465,
     webmailUrl: "https://mail.qq.com",
     color: "#12b7f5",
   },
@@ -151,6 +155,8 @@ const PROVIDER_PRESETS: Record<
     host: "imap.163.com",
     port: 993,
     tlsMode: "ssl",
+    smtpHost: "smtp.163.com",
+    smtpPort: 465,
     webmailUrl: "https://mail.163.com",
     color: "#e60012",
   },
@@ -159,6 +165,8 @@ const PROVIDER_PRESETS: Record<
     host: "",
     port: 993,
     tlsMode: "ssl",
+    smtpHost: "",
+    smtpPort: 587,
     webmailUrl: "",
     color: "#2563eb",
   },
@@ -167,6 +175,8 @@ const PROVIDER_PRESETS: Record<
     host: "imap.gmail.com",
     port: 993,
     tlsMode: "ssl",
+    smtpHost: "smtp.gmail.com",
+    smtpPort: 465,
     webmailUrl: "https://mail.google.com",
     color: "#ea4335",
   },
@@ -1572,9 +1582,18 @@ export function MailCard({
             ? clientSecretCandidate
             : null,
       };
-      await upsertMailAccount(input);
-      setFormTip(draft.editingId ? "账号已更新" : "账号已保存");
-      setDraft(createMailFormDraft(draft.provider, resolvedProtocol));
+      const saved = await upsertMailAccount(input);
+      if (!draft.editingId && draft.provider === "gmail" && draft.authType === "oauth2") {
+        // 新建 Gmail OAuth2 账号后留在编辑态，便于直接点击「Gmail 授权」
+        setDraft((previous) => ({
+          ...previous,
+          editingId: saved?.id ?? previous.editingId,
+        }));
+        setFormTip("账号已保存，请点击下方「Gmail 授权」在浏览器中完成授权");
+      } else {
+        setFormTip(draft.editingId ? "账号已更新" : "账号已保存");
+        setDraft(createMailFormDraft(draft.provider, resolvedProtocol));
+      }
       setPendingDeleteId(null);
       await refreshRef.current();
     } catch (err) {
@@ -1642,10 +1661,6 @@ export function MailCard({
       return;
     }
     const clientId = draft.oauthClientId.trim();
-    if (!clientId) {
-      setFormError("请填写 OAuth Client ID");
-      return;
-    }
     const clientSecretCandidate = draft.oauthClientSecret;
     setDraft((previous) => ({ ...previous, oauthClientSecret: "" }));
     setOauthBusy(true);
@@ -1664,7 +1679,12 @@ export function MailCard({
           label: previous.label || result.email,
         }));
       }
-      setFormTip(result && (result.authorized || result.email) ? "已授权" : "授权未完成");
+      await refreshRef.current();
+      setFormTip(
+        result && (result.authorized || result.email)
+          ? "Gmail 授权已完成，可点「测试连接」验证收发信"
+          : "授权未完成",
+      );
     } catch (err) {
       setFormError(errorText(err, "Gmail 授权失败"));
     } finally {
@@ -2781,31 +2801,41 @@ export function MailCard({
                     />
                   </label>
 
-                  <label className="block text-[0.625rem] space-y-0.5">
-                    <span className="text-[var(--td-text-muted)]">
-                      密码 / IMAP 授权码
-                    </span>
-                    <input
-                      type="password"
-                      data-testid="mail-secret-input"
-                      value={draft.secret}
-                      onChange={(event) =>
-                        setDraft((previous) => ({
-                          ...previous,
-                          secret: event.target.value,
-                        }))
-                      }
-                      placeholder="写入本地加密保险箱，仅单向上行"
-                      autoComplete="new-password"
-                      className={INPUT_CLASS}
-                    />
-                    {/* 授权码获取方式与常见失败原因，避免用户误填登录密码 */}
-                    <span className="block text-[0.5625rem] leading-relaxed text-[var(--td-text-muted)]">
-                      {draft.provider === "gmail"
-                        ? "Gmail 请填「应用专用密码」（开启两步验证后生成），或改用 OAuth2 授权。"
-                        : "企业邮箱填登录密码；QQ / 163 必须填网页端「安全设置」生成的 16 位授权码（不是登录密码），并先开启 IMAP 服务。"}
-                    </span>
-                  </label>
+                  {!(draft.provider === "gmail" && draft.authType === "oauth2") && (
+                    <label className="block text-[0.625rem] space-y-0.5">
+                      <span className="text-[var(--td-text-muted)]">
+                        {draft.provider === "qq"
+                          ? "16 位 IMAP/SMTP 授权码"
+                          : draft.provider === "gmail"
+                            ? "Google 应用专用密码"
+                            : "密码 / IMAP 授权码"}
+                      </span>
+                      <input
+                        type="password"
+                        data-testid="mail-secret-input"
+                        value={draft.secret}
+                        onChange={(event) =>
+                          setDraft((previous) => ({
+                            ...previous,
+                            secret: event.target.value,
+                          }))
+                        }
+                        placeholder="写入本地加密保险箱，仅单向上行"
+                        autoComplete="new-password"
+                        className={INPUT_CLASS}
+                      />
+                      {/* 授权码获取方式与常见失败原因，避免用户误填登录密码 */}
+                      <span className="block text-[0.5625rem] leading-relaxed text-[var(--td-text-muted)]">
+                        {draft.provider === "qq"
+                          ? "QQ 邮箱请先在网页端「设置 → 账号与安全 → 安全设置」开启 IMAP/SMTP 服务，并填入生成的 16 位授权码（不是 QQ 登录密码）。"
+                          : draft.provider === "gmail"
+                            ? "Gmail 请开启两步验证后在 Google 账号安全设置生成 16 位「应用专用密码」，或将下方登录方式切为 OAuth2 浏览器授权。"
+                            : draft.provider === "163"
+                              ? "163 邮箱需先在网页端开启 IMAP/SMTP 服务，并填入生成的授权码（不是登录密码）。"
+                              : "企业邮箱填登录密码或专用密码；若为 Exchange 内网可切换下方 EWS 协议。"}
+                      </span>
+                    </label>
+                  )}
 
                   {draft.provider === "gmail" && (
                     <label className="block text-[0.625rem] space-y-0.5">
@@ -2854,7 +2884,7 @@ export function MailCard({
                           OAuth Client ID
                         </span>
                         <input
-                          type="password"
+                          type="text"
                           data-testid="mail-oauth-client-id"
                           value={draft.oauthClientId}
                           onChange={(event) =>
@@ -2863,13 +2893,18 @@ export function MailCard({
                               oauthClientId: event.target.value,
                             }))
                           }
-                          autoComplete="new-password"
+                          placeholder={
+                            draft.editingId
+                              ? "留空复用已保存的 Client ID，或填入新的 ID"
+                              : "例如 123456-xxx.apps.googleusercontent.com"
+                          }
+                          autoComplete="off"
                           className={INPUT_CLASS}
                         />
                       </label>
                       <label className="block text-[0.625rem] space-y-0.5">
                         <span className="text-[var(--td-text-muted)]">
-                          OAuth Client Secret（可选）
+                          OAuth Client Secret（Desktop 凭据建议填写）
                         </span>
                         <input
                           type="password"
@@ -2881,10 +2916,18 @@ export function MailCard({
                               oauthClientSecret: event.target.value,
                             }))
                           }
+                          placeholder={
+                            draft.editingId
+                              ? "留空保留已保存的 Client Secret"
+                              : "写入本地加密保险箱，绝不回显"
+                          }
                           autoComplete="new-password"
                           className={INPUT_CLASS}
                         />
                       </label>
+                      <span className="block text-[0.5625rem] leading-relaxed text-[var(--td-text-muted)]">
+                        在 Google Cloud Console 创建「桌面应用 (Desktop app)」OAuth 2.0 凭据，先点「保存账号」再点「Gmail 授权」完成浏览器登录；收件与 SMTP 发件均已支持 XOAUTH2。
+                      </span>
                     </>
                   )}
 
@@ -3072,11 +3115,13 @@ export function MailCard({
                       </label>
                     </div>
                   ) : (
-                    <p className="text-[0.625rem] text-[var(--td-text-muted)]">
-                      预设 {PROVIDER_PRESETS[draft.provider].host}:
-                      {PROVIDER_PRESETS[draft.provider].port} ·{" "}
-                      {PROVIDER_PRESETS[draft.provider].tlsMode} · Webmail{" "}
-                      {PROVIDER_PRESETS[draft.provider].webmailUrl}
+                    <p className="text-[0.625rem] leading-relaxed text-[var(--td-text-muted)]">
+                      预设收件 {PROVIDER_PRESETS[draft.provider].host}:
+                      {PROVIDER_PRESETS[draft.provider].port} · 发件{" "}
+                      {PROVIDER_PRESETS[draft.provider].smtpHost}:
+                      {PROVIDER_PRESETS[draft.provider].smtpPort} (
+                      {PROVIDER_PRESETS[draft.provider].tlsMode.toUpperCase()})
+                      {draft.provider === "gmail" ? " · 自动适配系统代理" : ""}
                     </p>
                   )}
 
@@ -3110,12 +3155,16 @@ export function MailCard({
                       title={
                         testBusy
                           ? "正在连接邮件服务器…"
-                          : !draft.editingId && !draft.secret.trim()
-                            ? "填写密码 / 授权码后即可先用表单参数测试，无需先保存"
-                            : "使用当前填写的参数测试 IMAP 连接"
+                          : !draft.editingId && draft.authType === "oauth2"
+                            ? "请先保存账号并完成 Gmail 授权后再测试连接"
+                            : !draft.editingId && !draft.secret.trim()
+                              ? "填写密码 / 授权码后即可先用表单参数测试，无需先保存"
+                              : "使用当前填写的参数测试 IMAP 连接"
                       }
                       disabled={
-                        testBusy || (!draft.editingId && !draft.secret.trim())
+                        testBusy ||
+                        (!draft.editingId &&
+                          (draft.authType === "oauth2" || !draft.secret.trim()))
                       }
                       onClick={() => void handleTestConnection()}
                       className={SMALL_BUTTON_CLASS}
