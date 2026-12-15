@@ -6,8 +6,8 @@
 
 | 形态 | 贡献点 | 运行方式 | 能力 |
 | :--- | :--- | :--- | :--- |
-| 主题插件 | `contributes.themes[]` | 纯 CSS 变量注入 | 覆盖配色、圆角、字体等 `--td-*` 令牌 |
-| 卡片插件 | `contributes.cardTypes[]` | 受控沙箱 `iframe` + Host Bridge | 新增卡片类型及其交互 |
+| 主题插件 | `contributes.themes[]` | `--td-*` 令牌 + v2 外观规格 + 作用域 CSS | 配色、圆角、无框卡片/纯图标形态、控制岛/环境时钟推荐（v2 见 §4.4） |
+| 卡片插件 | `contributes.cardTypes[]` | 沙箱 `iframe` / 声明式 HTML+CSS 直渲 | 新增业务卡片、异形卡片/贴纸及其交互（见 §4 & §4.5） |
 | 悬浮球皮肤 | `contributes.orb`（对象） | 宿主挂载 HTML 模板 + CSS，行为由宿主绑定 | 替换桌面悬浮球的外观、排布与页卡形态（不支持 JS，见 §4.3） |
 
 宿主自带的「核心卡片」（容器 / 文件夹镜像 / 随笔 / 保险箱）不走插件目录；**所有扩展卡都以插件形式交付**（含官方的邮箱聚合 `bundled-plugins/builtin.mail`），因此扩展卡契约就是唯一契约。
@@ -115,7 +115,12 @@
 | `defaultSize` | 是 | 首次创建尺寸，宿主会按 16px 网格吸附 |
 | `configSchema` | 否 | 配置表单描述，宿主据此自动生成表单并写入 `card.pluginConfig` |
 | `unique` | 否 | **唯一卡片**，见下节 |
-| `rendering` | 否 | `sandbox`（默认）或 `native`（宿主原生组件渲染），见 §4.2 |
+| `rendering` | 否 | `sandbox`（默认）/ `native` / `declarative`（无 JS 声明式微件，见 §4.5） |
+| `shell` | 否 | 壳体形态：`standard`（默认）/ `frameless`（无框融合）/ `shaped`（隐藏静态边框与标题栏，悬停浮现工具条） |
+| `hitShape` | 否 | 桌面穿透轮廓：`rect`（默认）/ `circle` / `ellipse` / `custom`（Bridge `hitRegion.setShapes` 上报子形状） |
+| `dragMode` | 否 | 拖拽方式：`header`（默认）/ `body` / `handle` |
+| `drawerBehavior` | 否 | 边缘抽屉表现：`card`（默认转规整矩形卡）/ `compact` / `desktopOnly`（仅桌面显示） |
+| `resizable` | 否 | 是否显示右下角拖拽缩放柄，默认 `true` |
 
 ### 4.1 唯一卡片（`unique: true`）
 
@@ -192,14 +197,18 @@
 | 绑定 | 宿主行为 | 缺失时 |
 | :--- | :--- | :--- |
 | `drag` | 拖拽、写回 `settings.orbPosition`、悬停展开 | 球照常显示但不跟手 |
-| `panel` | 展开/收起、防越界、面板内滚轮翻页 | 面板不展开 |
+| `panel` | 展开/收起、四象限自动防越界、面板内滚轮翻页 | 面板不展开 |
+| `collapse` | 一键折叠/收起悬浮面板（写入 `data-orb-collapsed`） | 仅靠鼠标移出收起 |
+| `dock-bar` | 预留扩展控制栏容器绑定 | 无 |
 | `actions` + 子节点 `data-action` | 点击执行宿主动作 | 该动作无入口 |
 | `pager` + 子节点 `data-pager` | `prev` / `next` / `add` / `remove` | 该按钮无入口 |
 | `dots` | 可点击页码点 | 无 |
 | `stage` | 承载页卡 | 无页面区 |
 | `page-card` | 切页、双击重命名、当前页态 | 无切页能力 |
 
-动作白名单（`data-action` 只能取这些值）：`new-card`、`cycle-theme`、`align-desktop`、`toggle-hide-all`、`open-settings`。
+动作白名单（`data-action` 只能取这些值）：`new-card`、`cycle-theme`、`align-desktop`、`toggle-hide-all`、`toggle-collapse-all`、`toggle-ambient`、`open-settings`。
+
+（图标节点 `[data-orb-value="icon"]` 支持 `data-name="plus|theme|grid|eye|gear|collapse|clock"`。）
 
 ### 页卡重复模板
 
@@ -246,6 +255,59 @@
 皮肤加载失败、模板被清洗成空、插件被禁用或卸载时，宿主回退到内置「卡片堆叠面板」并静默改写 `settings.orbStyle`。宿主不做节点完整性校验——绑定缺失等于该功能不存在，装饰写坏了用户会自己换皮肤。
 
 调试：在设置 → 插件管理启用插件后，回到桌面悬停悬浮球即可看到效果；改完文件用托盘「重载本地插件」。
+
+## 4.4 主题扩展包 Theme Pack v2 规范
+
+`contributes.themes[]` 除 v1 的 `id` / `name` / `tokens` / `css` 外，支持声明桌面形态组合：
+
+```json
+{
+  "id": "minimal-frameless",
+  "name": "极简无框",
+  "tokens": "themes/minimal.json",
+  "css": "themes/minimal.css",
+  "surface": {
+    "mode": "frameless",
+    "itemSurface": "bare",
+    "tileStyle": "icon-only",
+    "chromeVisibility": "hover"
+  },
+  "chrome": {
+    "kind": "bottom-dock",
+    "orbId": "vendor.orb-halo"
+  },
+  "ambient": {
+    "clock": true,
+    "clockStyle": "thin",
+    "scrim": false
+  },
+  "layoutPreset": {
+    "kind": "minimal-symmetric"
+  }
+}
+```
+
+- **窗口角色隔离**：`surface` 与 `ambient` 仅作用于 `[data-window="desktop"]`；抽屉、设置页与提醒胶囊始终沿用 `tokens` 中的 `--td-card-bg`、`--td-text-*`、`--td-accent` 保持高可读实底，因此即使做无框主题也必须写全可读配色。
+- **CSS 稳定原语**：自定义主题 CSS 请加 `[data-window="desktop"]` 前缀，可匹配 `[data-td-card]`、`[data-td-chrome="title|action"]`、`.td-card-item`、`[data-td-tile-badge]`、`[data-td-tile-subtitle]`；**严禁 `backdrop-filter`**（加载器与运行时都会自动剥离）。
+- **用户覆写权**：用户可在设置页随时覆写控制岛形态（`orb` / `bottom-dock`）与居中时钟开关；切换带 `layoutPreset` 的主题时宿主仅弹出可选推荐提示并自动备份旧布局，绝不强行打乱卡片坐标。
+
+## 4.5 异形卡片（Shaped Cards）与纯声明式微件
+
+针对圆形时钟、桌宠挂件、异形捷径等扩展，有两种接入方式（完整设计见 [2026-12-15-shaped-cards-design.md](superpowers/specs/2026-12-15-shaped-cards-design.md)）：
+
+1. **沙箱 `iframe` 异形卡**：在 `contributes.cardTypes[]` 中设 `"shell": "shaped"` 并配合：
+   - `"hitShape": "circle" | "ellipse"`：零额外代码，宿主直接按椭圆几何公式让四角透明区域点击穿透；
+   - `"hitShape": "custom"`：在卡片 JS 里调用免权限 Bridge 方法：
+     ```js
+     await window.tdHostBridge.call("hitRegion.setShapes", {
+       shapes: [
+         { kind: "ellipse", cx: 112, cy: 90, rx: 64, ry: 64 },
+         { kind: "polygon", points: [[60, 150], [164, 150], [140, 210], [84, 210]] }
+       ]
+     });
+     ```
+     坐标以卡片左上角为原点、严格裁剪在 `[0..width, 0..height]` 内（最多 16 个图形、多边形 ≤ 32 顶点、≥ 100ms 节流）；未上报前宿主自动保留左上角 32×32 安全抓手并在悬停时显示浮动工具条，防止成为失联卡片。
+2. **纯声明式无 JS 微件（`rendering: "declarative"`）**：无需写 `iframe`/JS，提供 HTML 模板（自动剥离 `<script>` / `on*` / `backdrop-filter`），用 `data-widget-hit="circle|ellipse"` 或 `data-hit-region="card"` 标记可交互局部，用 `data-widget-value="time|date|card-title"` 绑定实时数据。
 ## 5. `configSchema` 与自动表单
 
 支持的字段类型：`string` / `number` / `boolean` / `select`。
