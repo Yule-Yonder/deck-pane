@@ -22,7 +22,6 @@ use native_tls::TlsConnector;
 use native_tls::TlsStream;
 use serde::Serialize;
 use std::net::TcpStream;
-use std::net::ToSocketAddrs;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -258,22 +257,14 @@ fn min_tls_protocol() -> Protocol {
     Protocol::Tlsv10
 }
 
-/// 建立带超时约束的 TCP 连接
+/// 建立带超时约束的 TCP 连接（自动适配系统/环境代理，代理不可达时回退直连）
 fn open_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
-    let address = (host, port)
-        .to_socket_addrs()
-        .map_err(|err| format!("解析 IMAP 主机 {host}:{port} 失败: {err}"))?
-        .next()
-        .ok_or_else(|| format!("无法解析 IMAP 主机 {host}"))?;
-    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .map_err(|err| format!("连接 {host}:{port} 失败: {err}"))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| format!("设置 IMAP 读取超时失败: {err}"))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| format!("设置 IMAP 写入超时失败: {err}"))?;
-    Ok(stream)
+    crate::mail::proxy::connect_tcp(
+        host,
+        port,
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        Duration::from_secs(IO_TIMEOUT_SECS),
+    )
 }
 
 /// 建立 IMAP 连接：返回客户端与「服务端问候是否已读取」标记

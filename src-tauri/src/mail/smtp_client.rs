@@ -14,7 +14,6 @@ use serde::Serialize;
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpStream;
-use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 /// 建立 TCP 连接的超时（秒）
@@ -562,22 +561,15 @@ fn dot_stuff(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 建立 TCP 连接并设置超时
+/// 建立 TCP 连接并设置超时（自动适配系统/环境代理，代理不可达时回退直连）
 fn open_tcp(target: &SmtpTarget) -> Result<TcpStream, SmtpFailure> {
-    let address = (target.host.as_str(), target.port)
-        .to_socket_addrs()
-        .map_err(|err| SmtpFailure::network(format!("解析 SMTP 主机失败：{err}")))?
-        .next()
-        .ok_or_else(|| SmtpFailure::network("无法解析 SMTP 主机"))?;
-    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .map_err(|err| SmtpFailure::network(format!("连接 SMTP 服务器失败：{err}")))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| SmtpFailure::network(format!("设置读取超时失败：{err}")))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| SmtpFailure::network(format!("设置写入超时失败：{err}")))?;
-    Ok(stream)
+    crate::mail::proxy::connect_tcp(
+        target.host.as_str(),
+        target.port,
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        Duration::from_secs(IO_TIMEOUT_SECS),
+    )
+    .map_err(SmtpFailure::network)
 }
 
 /// 建连后的会话：已 TLS、已 EHLO
