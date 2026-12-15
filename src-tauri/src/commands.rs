@@ -2242,8 +2242,13 @@ pub async fn send_mail(
             .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))?
             .map_err(MailCommandError::from)?;
 
-            // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
-            let (saved, folder, warn) = {
+            // QQ / Gmail 的 SMTP 服务器会自动将发出邮件归档到「已发送」，跳过重复 IMAP APPEND
+            let (saved, folder, warn) = if presets::preset_for(&account.provider)
+                .server_auto_saves_sent
+            {
+                (true, Some("已发送（服务器自动保存）".to_string()), None)
+            } else {
+                // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
                 let account_for_append = account.clone();
                 let credentials_for_append = credentials.clone();
                 let raw_for_append = std::sync::Arc::clone(&raw);
