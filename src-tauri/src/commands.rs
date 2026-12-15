@@ -1251,6 +1251,55 @@ pub async fn test_mail_connection(
             .filter(|value| !value.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| email.clone());
+        // Gmail OAuth2 表单测试：已保存账号按当前表单参数 + 保险箱 OAuth2 Refresh Token 换票测试
+        if draft.auth_type.trim().eq_ignore_ascii_case("oauth2") {
+            let id = editing_id.ok_or_else(|| {
+                "Gmail OAuth2 账号请先点击「保存账号」并完成「Gmail 授权」后再测试连接".to_string()
+            })?;
+            let mut account = {
+                let db = state
+                    .mail_db
+                    .lock()
+                    .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+                db.get_account(&id)?
+                    .ok_or_else(|| "未找到对应的邮箱账号".to_string())?
+            };
+            // 叠加表单中未保存的改动（含密码模式切换为 oauth2、主机/端口/加密方式调整）
+            account.provider = provider_id.clone();
+            account.email = email;
+            account.username = username;
+            account.auth_type = "oauth2".to_string();
+            if let Some(host) = draft
+                .imap_host
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                account.imap_host = host.to_string();
+            } else if account.imap_host.trim().is_empty() && !preset.imap_host.is_empty() {
+                account.imap_host = preset.imap_host.to_string();
+            }
+            if let Some(tls_mode) = draft
+                .tls_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                account.tls_mode = TlsMode::parse(tls_mode).id().to_string();
+            }
+            if let Some(port) = draft.imap_port.filter(|port| *port > 0) {
+                account.imap_port = port;
+            }
+            let credentials = state.read_mail_credentials(&id)?;
+            return tokio::task::spawn_blocking(move || {
+                let target = build_imap_target(&account);
+                let auth = resolve_imap_auth(&account, &credentials)?;
+                imap_client::test_connection(&target, &auth)
+                    .map_err(|err| presets::with_provider_hint(&account.provider, &err))
+            })
+            .await
+            .map_err(|err| format!("IMAP 连接测试线程异常: {err}"))?;
+        }
         let secret = match draft
             .secret
             .as_deref()
@@ -1365,6 +1414,69 @@ pub async fn test_mail_connection(
     .map_err(|err| format!("IMAP 连接测试线程异常: {err}"))?
 }
 
+/// 解析本次 Gmail OAuth2 授权使用的 `(client_id, client_secret)`：
+/// 仅当沿用同一个已保存 Client ID（或入参留空）时，才回退复用旧 Client Secret，
+/// 避免更换新 Client ID 后误把旧 Secret 错配给新客户端。
+fn resolve_oauth_client_pair(
+    provided_id: &str,
+    provided_secret: Option<&str>,
+    saved: &MailCredentials,
+) -> Result<(String, Option<String>), String> {
+    let saved_id = saved
+        .oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let trimmed_id = provided_id.trim();
+    let (client_id, changed_client_id) = if !trimmed_id.is_empty() {
+        let changed = saved_id.is_some_and(|existing| existing != trimmed_id);
+        (trimmed_id.to_string(), changed)
+    } else {
+        let existing = saved_id
+            .ok_or_else(|| "请填写 Google Cloud Desktop 客户端 Client ID".to_string())?;
+        (existing.to_string(), false)
+    };
+
+    let provided_secret = provided_secret
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let client_secret = if provided_secret.is_some() || changed_client_id {
+        provided_secret
+    } else {
+        saved
+            .oauth_client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    Ok((client_id, client_secret))
+}
+
+/// 按 Google 授权结果同步回写账号元数据（强制切为 `oauth2` 并在邮箱不一致时同步地址与登录名）
+fn apply_gmail_oauth_account_update(
+    account: &MailAccountRow,
+    authorized_email: &str,
+) -> MailAccountRow {
+    let mut updated = account.clone();
+    updated.auth_type = "oauth2".to_string();
+    let authorized_email = authorized_email.trim();
+    if !authorized_email.is_empty() && !updated.email.eq_ignore_ascii_case(authorized_email) {
+        let old_email = updated.email.clone();
+        updated.email = authorized_email.to_string();
+        if updated.username.trim().is_empty()
+            || updated.username.eq_ignore_ascii_case(&old_email)
+        {
+            updated.username = authorized_email.to_string();
+        }
+        if updated.label.trim().is_empty() || updated.label.eq_ignore_ascii_case(&old_email) {
+            updated.label = authorized_email.to_string();
+        }
+    }
+    updated
+}
+
 /// 发起 Gmail OAuth2 浏览器授权（Loopback + PKCE），仅回传授权邮箱地址
 #[tauri::command]
 pub async fn start_gmail_oauth(
@@ -1385,15 +1497,11 @@ pub async fn start_gmail_oauth(
     if account.provider != "gmail" {
         return Err("仅 Gmail 账号支持 OAuth2 浏览器授权".to_string());
     }
-    let client_id = client_id.trim().to_string();
-    if client_id.is_empty() {
-        return Err("请填写 Google Cloud Desktop 客户端 Client ID".to_string());
-    }
-    let client_secret = client_secret
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
+    let mut credentials = state
+        .read_mail_credentials_optional(&account_id)?
+        .unwrap_or_default();
+    let (client_id, client_secret) =
+        resolve_oauth_client_pair(&client_id, client_secret.as_deref(), &credentials)?;
 
     let grant = {
         let client_id = client_id.clone();
@@ -1405,20 +1513,40 @@ pub async fn start_gmail_oauth(
         .map_err(|err| format!("Gmail 授权线程异常: {err}"))??
     };
 
-    let mut credentials = state
-        .read_mail_credentials_optional(&account_id)?
-        .unwrap_or_default();
     credentials.oauth_client_id = Some(client_id);
-    if let Some(secret) = client_secret {
-        credentials.oauth_client_secret = Some(secret);
-    }
+    credentials.oauth_client_secret = client_secret;
     if let Some(refresh_token) = grant.refresh_token {
         credentials.oauth_refresh_token = Some(refresh_token);
     }
     if !credentials.has_refresh_token() {
         return Err("Google 未返回刷新令牌，请重新发起授权".to_string());
     }
-    state.save_mail_credentials(&account, &credentials)?;
+
+    // 同步 auth_type 与真实授权邮箱，确保发件人地址与 XOAUTH2 身份一致
+    let updated_account = apply_gmail_oauth_account_update(&account, &grant.email);
+
+    state.save_mail_credentials(&updated_account, &credentials)?;
+    if updated_account.email != account.email
+        || updated_account.username != account.username
+        || updated_account.label != account.label
+        || updated_account.auth_type != account.auth_type
+    {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        db.upsert_account(&updated_account)?;
+        if updated_account.username != account.username {
+            if let Some(mut channel) = db.get_channel_settings(&updated_account.id)? {
+                if channel.smtp_login.trim().is_empty()
+                    || channel.smtp_login.trim().eq_ignore_ascii_case(&account.username)
+                {
+                    channel.smtp_login = updated_account.username.clone();
+                    db.save_channel_settings(&channel)?;
+                }
+            }
+        }
+    }
 
     let _ = app.emit("state:mail-updated", ());
     // refresh_token 写入保险箱条目，需通知保险箱卡片
@@ -1968,17 +2096,45 @@ fn build_smtp_target(settings: &MailChannelSettings) -> SmtpTarget {
     }
 }
 
-/// 按通道设置与凭据构造 SMTP 认证信息（密码只在内存中出现）
+/// 按通道设置与凭据构造 SMTP 认证信息（密码与短期 Token 只在内存中出现；OAuth2 会刷新令牌，请在阻塞线程中调用）
 fn build_smtp_credential(
     account: &MailAccountRow,
     settings: &MailChannelSettings,
     credentials: &MailCredentials,
 ) -> Result<SmtpCredential, MailCommandError> {
     if account.auth_type == "oauth2" {
-        return Err(MailCommandError::new(
-            "config",
-            "该账号使用 OAuth2 授权，暂不支持发件；请改用应用专用密码登录",
-        ));
+        let refresh_token = credentials
+            .oauth_refresh_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                MailCommandError::new(
+                    "auth",
+                    "Gmail OAuth2 账号缺少刷新令牌，请先完成浏览器授权后再发件",
+                )
+            })?;
+        let client_id = credentials
+            .oauth_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                MailCommandError::new(
+                    "config",
+                    "缺少 Google OAuth Client ID，请重新完成浏览器授权",
+                )
+            })?;
+        let tokens = oauth_gmail::refresh_access_token(
+            client_id,
+            credentials.oauth_client_secret.as_deref(),
+            refresh_token,
+        )
+        .map_err(|err| MailCommandError::new("auth", err))?;
+        return Ok(SmtpCredential::OAuth2Bearer {
+            email: account.email.clone(),
+            access_token: tokens.access_token,
+        });
     }
     let password = credentials
         .password
@@ -2098,13 +2254,14 @@ pub async fn test_smtp_channel(
             "该账号尚未填写 SMTP 服务器地址",
         ));
     }
-    let credential = build_smtp_credential(&account, &settings, &credentials)?;
     let target = build_smtp_target(&settings);
 
-    tokio::task::spawn_blocking(move || smtp_client::test_connection(&target, &credential))
-        .await
-        .map_err(|err| MailCommandError::new("config", format!("发件通道探测线程异常：{err}")))?
-        .map_err(MailCommandError::from)
+    tokio::task::spawn_blocking(move || {
+        let credential = build_smtp_credential(&account, &settings, &credentials)?;
+        smtp_client::test_connection(&target, &credential).map_err(MailCommandError::from)
+    })
+    .await
+    .map_err(|err| MailCommandError::new("config", format!("发件通道探测线程异常：{err}")))?
 }
 
 /// 发送邮件：组装 MIME → SMTP / EWS 投递 → 写入已发送 → 记录最近联系人
@@ -2228,19 +2385,22 @@ pub async fn send_mail(
             )
         } else {
             let settings = settings.expect("非 Exchange 分支已加载通道设置");
-            let credential = build_smtp_credential(&account, &settings, &credentials)?;
             let raw = std::sync::Arc::new(mime::build(&message).map_err(MailCommandError::from)?);
             let envelope = message.envelope_recipients();
             let target = build_smtp_target(&settings);
             let from = account.email.clone();
 
             let send_raw = std::sync::Arc::clone(&raw);
+            let account_for_send = account.clone();
+            let credentials_for_send = credentials.clone();
             let report = tokio::task::spawn_blocking(move || {
+                let credential =
+                    build_smtp_credential(&account_for_send, &settings, &credentials_for_send)?;
                 smtp_client::send(&target, &credential, &from, &envelope, send_raw.as_slice())
+                    .map_err(MailCommandError::from)
             })
             .await
-            .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))?
-            .map_err(MailCommandError::from)?;
+            .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))??;
 
             // QQ / Gmail 的 SMTP 服务器会自动将发出邮件归档到「已发送」，跳过重复 IMAP APPEND
             let (saved, folder, warn) = if presets::preset_for(&account.provider)
@@ -5331,7 +5491,9 @@ mod tests {
         // 登录名为空时回退账号 username
         match build_smtp_credential(&account, &settings, &credentials).unwrap() {
             SmtpCredential::Plain { username, .. } => assert_eq!(username, "me@example.com"),
-            SmtpCredential::Ntlm(_) => panic!("plain 设置不应产出 NTLM 凭据"),
+            SmtpCredential::Ntlm(_) | SmtpCredential::OAuth2Bearer { .. } => {
+                panic!("plain 设置不应产出非 PLAIN 凭据")
+            }
         }
 
         // 企业邮箱常用 `域\账号` 登录名，应走 NTLM
@@ -5347,7 +5509,7 @@ mod tests {
     }
 
     #[test]
-    fn smtp_channel_rejects_missing_password_and_oauth_accounts() {
+    fn smtp_channel_rejects_missing_password_and_incomplete_oauth_credentials() {
         let account = smtp_account("password");
         let settings = MailChannelSettings {
             account_id: "acc-1".to_string(),
@@ -5361,7 +5523,7 @@ mod tests {
         let err =
             build_smtp_credential(&account, &settings, &MailCredentials::default()).unwrap_err();
         assert_eq!(err.kind, "auth");
-        // OAuth2 账号暂不支持 SMTP 发件
+        // OAuth2 账号缺少刷新令牌时提示先完成浏览器授权
         let oauth_account = smtp_account("oauth2");
         let err = build_smtp_credential(
             &oauth_account,
@@ -5372,8 +5534,63 @@ mod tests {
             },
         )
         .unwrap_err();
+        assert_eq!(err.kind, "auth");
+        assert!(err.message.contains("刷新令牌"));
+        // 有刷新令牌但缺少 Client ID 时归类为配置缺失
+        let err = build_smtp_credential(
+            &oauth_account,
+            &settings,
+            &MailCredentials {
+                oauth_refresh_token: Some("1//refresh-only".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
         assert_eq!(err.kind, "config");
-        assert!(err.message.contains("OAuth2"));
+        assert!(err.message.contains("Client ID"));
+    }
+
+    #[test]
+    fn gmail_oauth_client_pair_does_not_mismatch_secret_on_id_change_and_syncs_account() {
+        let saved = MailCredentials {
+            oauth_client_id: Some("old-id.apps.googleusercontent.com".to_string()),
+            oauth_client_secret: Some("old-secret".to_string()),
+            ..Default::default()
+        };
+
+        // 留空 Client ID 与 Secret：沿用已保存的一对凭据
+        let (id, secret) = resolve_oauth_client_pair("", None, &saved).unwrap();
+        assert_eq!(id, "old-id.apps.googleusercontent.com");
+        assert_eq!(secret.as_deref(), Some("old-secret"));
+
+        // 填入相同 Client ID 且留空 Secret：继续沿用旧 Secret
+        let (id, secret) =
+            resolve_oauth_client_pair("old-id.apps.googleusercontent.com", None, &saved).unwrap();
+        assert_eq!(id, "old-id.apps.googleusercontent.com");
+        assert_eq!(secret.as_deref(), Some("old-secret"));
+
+        // 更换新 Client ID 且留空 Secret：不得错配旧 Secret
+        let (id, secret) =
+            resolve_oauth_client_pair("new-id.apps.googleusercontent.com", None, &saved).unwrap();
+        assert_eq!(id, "new-id.apps.googleusercontent.com");
+        assert_eq!(secret, None);
+
+        // 更换新 Client ID 并提供新 Secret：使用新 Secret
+        let (id, secret) = resolve_oauth_client_pair(
+            "new-id.apps.googleusercontent.com",
+            Some("new-secret"),
+            &saved,
+        )
+        .unwrap();
+        assert_eq!(id, "new-id.apps.googleusercontent.com");
+        assert_eq!(secret.as_deref(), Some("new-secret"));
+
+        // 原为 password 模式的账号授权成功后，应自动切换 auth_type 并同步真实邮箱
+        let legacy = smtp_account("password");
+        let updated = apply_gmail_oauth_account_update(&legacy, "real@gmail.com");
+        assert_eq!(updated.auth_type, "oauth2");
+        assert_eq!(updated.email, "real@gmail.com");
+        assert_eq!(updated.username, "real@gmail.com");
     }
 
     #[test]

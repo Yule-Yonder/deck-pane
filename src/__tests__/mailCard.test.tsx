@@ -1046,6 +1046,56 @@ describe("邮箱账户管理", () => {
     // 仅测试不写库：不得触发账号保存
     expect(ipcMocks.upsertMailAccount).not.toHaveBeenCalled();
   });
+
+  it("Gmail OAuth2 模式隐藏密码框、明文展示 Client ID，保存后保留编辑态可直接发起授权", async () => {
+    ipcMocks.upsertMailAccount.mockResolvedValueOnce({
+      ...QQ_ACCOUNT,
+      id: "acc-gmail-new",
+      provider: "gmail",
+      label: "我的 Gmail",
+      email: "me@gmail.com",
+      username: "me@gmail.com",
+      imapHost: "imap.gmail.com",
+      authType: "oauth2",
+      webmailUrl: "https://mail.google.com",
+    });
+    renderMailCard();
+    fireEvent.click(await screen.findByTestId("mail-config"));
+
+    fireEvent.change(screen.getByTestId("mail-provider-select"), {
+      target: { value: "gmail" },
+    });
+    fireEvent.change(screen.getByTestId("mail-auth-type"), {
+      target: { value: "oauth2" },
+    });
+
+    // OAuth2 模式下隐藏密码输入框，Client ID 为明文输入
+    expect(screen.queryByTestId("mail-secret-input")).not.toBeInTheDocument();
+    const clientIdInput = screen.getByTestId("mail-oauth-client-id") as HTMLInputElement;
+    expect(clientIdInput.type).toBe("text");
+    expect(screen.getByTestId("mail-gmail-oauth")).toBeDisabled();
+
+    fireEvent.change(screen.getByTestId("mail-email-input"), {
+      target: { value: "me@gmail.com" },
+    });
+    fireEvent.change(clientIdInput, {
+      target: { value: "demo.apps.googleusercontent.com" },
+    });
+    fireEvent.click(screen.getByTestId("mail-account-submit"));
+
+    // 保存后停留在编辑态，授权按钮立即可用
+    await waitFor(() => {
+      expect(screen.getByTestId("mail-gmail-oauth")).toBeEnabled();
+    });
+    fireEvent.click(screen.getByTestId("mail-gmail-oauth"));
+    await waitFor(() => {
+      expect(ipcMocks.startGmailOAuth).toHaveBeenCalledWith(
+        "acc-gmail-new",
+        "demo.apps.googleusercontent.com",
+        null,
+      );
+    });
+  });
 });
 
 describe("CardContent 与卡片画廊接入", () => {
