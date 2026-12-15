@@ -21,7 +21,13 @@ use native_tls::Protocol;
 use native_tls::TlsConnector;
 use native_tls::TlsStream;
 use serde::Serialize;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
 use std::net::TcpStream;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -225,11 +231,143 @@ fn is_auth_rejection(err: &imap::Error) -> bool {
     matches!(err, imap::Error::No(_) | imap::Error::Bad(_))
 }
 
-/// 建连后的 IMAP 客户端类型（SSL 与 STARTTLS 最终统一为 TLS 流）
-type MailClient = Client<TlsStream<TcpStream>>;
+/// 包装底层明文 IMAP 流：仅在发送 RFC 2971 `ID` 命令期间过滤服务端返回的 `* ID (...)` 行。
+///
+/// 原因：`imap 2.4.1` 依赖的 `imap-proto 0.10` 不识别 `* ID (...)`，解析失败会直接返回错误
+/// 而把紧随其后的 `a2 OK ID completed` 留在缓冲区，导致下一条命令（如 `a3 SELECT INBOX`）
+/// 读到残留的 `a2`（`[97, 50]`）而触发 `assert_eq!(tag, match_tag)` panic。
+/// 在 `ID` 阶段丢弃 `* ID` 行让 `imap` 顺利消费 `a2 OK`，其余阶段零拷贝直通。
+struct ImapStream<S> {
+    inner: S,
+    filter_id_response: Arc<AtomicBool>,
+    pending: Vec<u8>,
+    pending_pos: usize,
+}
+
+impl<S> ImapStream<S> {
+    fn new(inner: S, filter_id_response: Arc<AtomicBool>) -> Self {
+        Self {
+            inner,
+            filter_id_response,
+            pending: Vec::new(),
+            pending_pos: 0,
+        }
+    }
+}
+
+/// 判断一行 IMAP 响应是否为 RFC 2971 `* ID ...` 非标记响应
+fn is_untagged_id_line(line: &[u8]) -> bool {
+    let trimmed = line
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t'))
+        .map(|start| &line[start..])
+        .unwrap_or(&[]);
+    if trimmed.len() < 4 || trimmed[0] != b'*' {
+        return false;
+    }
+    let after_star = trimmed[1..]
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t'))
+        .map(|offset| &trimmed[1 + offset..])
+        .unwrap_or(&[]);
+    if after_star.len() < 2 || !after_star[..2].eq_ignore_ascii_case(b"ID") {
+        return false;
+    }
+    after_star
+        .get(2)
+        .map(|next| matches!(next, b' ' | b'\t' | b'(' | b'\r' | b'\n'))
+        .unwrap_or(true)
+}
+
+/// 判断一行 IMAP 响应是否为非标记响应（`* ...`）或继续提示（`+ ...`）
+fn is_untagged_line(line: &[u8]) -> bool {
+    let trimmed = line
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t'))
+        .map(|start| &line[start..])
+        .unwrap_or(&[]);
+    matches!(
+        trimmed,
+        [b'*' | b'+', b' ' | b'\t' | b'\r' | b'\n', ..] | [b'*' | b'+']
+    )
+}
+
+impl<S: Read> Read for ImapStream<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pending_pos < self.pending.len() {
+            let remaining = &self.pending[self.pending_pos..];
+            let count = remaining.len().min(buf.len());
+            buf[..count].copy_from_slice(&remaining[..count]);
+            self.pending_pos += count;
+            if self.pending_pos >= self.pending.len() {
+                self.pending.clear();
+                self.pending_pos = 0;
+            }
+            return Ok(count);
+        }
+
+        if !self.filter_id_response.load(Ordering::Acquire) {
+            return self.inner.read(buf);
+        }
+
+        // 仅在 ID 握手期间逐行读取，过滤不被 imap-proto 识别的 `* ID (...)` 响应行
+        loop {
+            let mut line = Vec::with_capacity(128);
+            let mut byte = [0u8; 1];
+            loop {
+                let n = match self.inner.read(&mut byte) {
+                    Ok(n) => n,
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(err),
+                };
+                if n == 0 {
+                    break;
+                }
+                line.push(byte[0]);
+                if byte[0] == b'\n' || line.len() >= 16_384 {
+                    break;
+                }
+            }
+            if line.is_empty() {
+                self.filter_id_response.store(false, Ordering::Release);
+                return Ok(0);
+            }
+            if is_untagged_id_line(&line) {
+                continue;
+            }
+            // 读到带 tag 的结束行（如 `a2 OK ID completed`）后立即关闭过滤，后续全量直通
+            if !is_untagged_line(&line) {
+                self.filter_id_response.store(false, Ordering::Release);
+            }
+            let count = line.len().min(buf.len());
+            buf[..count].copy_from_slice(&line[..count]);
+            if count < line.len() {
+                self.pending = line;
+                self.pending_pos = count;
+            }
+            return Ok(count);
+        }
+    }
+}
+
+impl<S: Write> Write for ImapStream<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// 建连后的 IMAP 客户端类型（SSL 与 STARTTLS 最终统一为带 ID 响应过滤的 TLS 流）
+type MailClient = Client<ImapStream<TlsStream<TcpStream>>>;
 
 /// 建连后的已登录会话类型
-type MailSession = Session<TlsStream<TcpStream>>;
+type MailSession = Session<ImapStream<TlsStream<TcpStream>>>;
 
 /// 构建系统原生 TLS 连接器（Windows 走 SChannel，无 OpenSSL 编译依赖）
 ///
@@ -267,38 +405,140 @@ fn open_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     )
 }
 
-/// 建立 IMAP 连接：返回客户端与「服务端问候是否已读取」标记
-fn connect(target: &ImapTarget) -> Result<(MailClient, bool), String> {
+/// STARTTLS 升级握手期间允许接收的最大非标记响应行数（防止错端口/异常服务端死循环）
+const MAX_STARTTLS_UNTAGGED_LINES: usize = 64;
+
+/// 读取一行原始 IMAP 响应（供 STARTTLS 升级前握手使用）
+fn read_raw_line<S: Read>(stream: &mut S) -> Result<String, String> {
+    let mut line = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    loop {
+        let n = match stream.read(&mut byte) {
+            Ok(n) => n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(format!("读取 IMAP 响应失败: {err}")),
+        };
+        if n == 0 {
+            return Err("IMAP 服务器在握手阶段断开连接".to_string());
+        }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+        if line.len() > 8192 {
+            return Err("IMAP 握手响应行过长".to_string());
+        }
+    }
+    Ok(String::from_utf8_lossy(&line).to_string())
+}
+
+/// STARTTLS 响应行分类（基于按空白切分，避免 UTF-8 字节索引切片 panic）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartTlsLine {
+    Untagged,
+    Ok,
+    Rejected,
+    Unexpected,
+}
+
+/// 校验明文 IMAP 问候是否为 `* OK`（大小写不敏感）
+fn is_imap_ok_greeting(line: &str) -> bool {
+    let mut parts = line.split_whitespace();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some("*"), Some(code)) if code.eq_ignore_ascii_case("OK")
+    )
+}
+
+/// 分类解析 `a0 STARTTLS` 后的单行响应
+fn classify_starttls_line(line: &str) -> StartTlsLine {
+    let mut parts = line.split_whitespace();
+    let Some(first) = parts.next() else {
+        return StartTlsLine::Unexpected;
+    };
+    if first == "*" {
+        return StartTlsLine::Untagged;
+    }
+    if first.eq_ignore_ascii_case("a0") {
+        return match parts.next() {
+            Some(status) if status.eq_ignore_ascii_case("OK") => StartTlsLine::Ok,
+            Some(_) => StartTlsLine::Rejected,
+            None => StartTlsLine::Unexpected,
+        };
+    }
+    StartTlsLine::Unexpected
+}
+
+/// 在明文 TCP 上完成 STARTTLS 协议升级，返回升级后的 TLS 流
+fn upgrade_starttls(
+    mut tcp: TcpStream,
+    host: &str,
+    connector: &TlsConnector,
+) -> Result<TlsStream<TcpStream>, String> {
+    let greeting = read_raw_line(&mut tcp)?;
+    if !is_imap_ok_greeting(&greeting) {
+        return Err(format!("读取 IMAP 问候失败: {}", greeting.trim()));
+    }
+    tcp.write_all(b"a0 STARTTLS\r\n")
+        .and_then(|_| tcp.flush())
+        .map_err(|err| format!("发送 STARTTLS 命令失败: {err}"))?;
+    let mut untagged_count = 0usize;
+    loop {
+        let line = read_raw_line(&mut tcp)?;
+        let trimmed = line.trim();
+        match classify_starttls_line(trimmed) {
+            StartTlsLine::Untagged => {
+                untagged_count += 1;
+                if untagged_count > MAX_STARTTLS_UNTAGGED_LINES {
+                    return Err("STARTTLS 响应异常：服务端返回过多非标记行".to_string());
+                }
+            }
+            StartTlsLine::Ok => break,
+            StartTlsLine::Rejected => return Err(format!("STARTTLS 被服务器拒绝: {trimmed}")),
+            StartTlsLine::Unexpected => return Err(format!("STARTTLS 响应异常: {trimmed}")),
+        }
+    }
+    connector
+        .connect(host, tcp)
+        .map_err(|err| format!("STARTTLS 握手失败: {err}"))
+}
+
+/// 建立 IMAP 连接：返回客户端、ID 响应过滤开关与「服务端问候是否已读取」标记
+fn connect(target: &ImapTarget) -> Result<(MailClient, Arc<AtomicBool>, bool), String> {
     let connector = build_tls_connector()?;
+    let id_filter = Arc::new(AtomicBool::new(false));
     match target.tls_mode {
         TlsMode::Ssl => {
             let tcp = open_tcp(&target.host, target.port)?;
             let tls = connector
                 .connect(&target.host, tcp)
                 .map_err(|err| format!("TLS 握手失败（{}:{}）: {err}", target.host, target.port))?;
-            Ok((Client::new(tls), false))
+            Ok((
+                Client::new(ImapStream::new(tls, Arc::clone(&id_filter))),
+                id_filter,
+                false,
+            ))
         }
         TlsMode::StartTls => {
             let tcp = open_tcp(&target.host, target.port)?;
-            let mut client = Client::new(tcp);
-            client
-                .read_greeting()
-                .map_err(|err| format!("读取 IMAP 问候失败: {err}"))?;
-            let upgraded = client
-                .secure(&target.host, &connector)
-                .map_err(|err| format!("STARTTLS 升级失败: {err}"))?;
-            Ok((upgraded, true))
+            let tls = upgrade_starttls(tcp, &target.host, &connector)?;
+            Ok((
+                Client::new(ImapStream::new(tls, Arc::clone(&id_filter))),
+                id_filter,
+                true,
+            ))
         }
     }
 }
 
-/// 执行一次完整会话：LOGIN / PLAIN / XOAUTH2 认证、业务操作与登出
-fn run_session<R>(
-    mut client: MailClient,
+/// 在任意底层流上执行一次完整会话（LOGIN / PLAIN / XOAUTH2、RFC 2971 ID 声明、业务回调与登出）
+fn run_session_on<S: Read + Write, R>(
+    mut client: Client<ImapStream<S>>,
+    id_filter: &Arc<AtomicBool>,
     greeting_read: bool,
     target: &ImapTarget,
     auth: &ImapAuth,
-    work: &dyn Fn(&mut MailSession) -> Result<R, String>,
+    work: &dyn Fn(&mut Session<ImapStream<S>>) -> Result<R, String>,
 ) -> Result<R, SessionFailure> {
     if !greeting_read {
         client
@@ -325,11 +565,12 @@ fn run_session<R>(
     };
 
     // 腾讯 QQ 与网易 163/126 要求客户端「登录成功后立即」声明身份（RFC 2971 ID）：
-    // 网易缺失时会在 SELECT 处以 "Unsafe Login" 阻断。声明采用尽力而为策略——
-    // 个别服务端对已认证态 ID 的响应不规范，此处失败不中断会话，
-    // 真正被拦截时由后续 SELECT 错误与对应服务商提示共同定位。
+    // 开启 id_filter 过滤不被 imap-proto 识别的 `* ID (...)` 行，确保 `a2 OK` 被正确消费，
+    // 彻底避免残留 tag 造成下一条命令（如 SELECT）panic。
     if preset_for(&target.provider).send_imap_id {
+        id_filter.store(true, Ordering::Release);
         let _ = session.run_command_and_check_ok(build_imap_id_command());
+        id_filter.store(false, Ordering::Release);
     }
 
     let result = work(&mut session).map_err(SessionFailure::other);
@@ -343,8 +584,8 @@ fn connect_and_run<R>(
     auth: &ImapAuth,
     work: &dyn Fn(&mut MailSession) -> Result<R, String>,
 ) -> Result<R, SessionFailure> {
-    let (client, greeting_read) = connect(target).map_err(SessionFailure::other)?;
-    run_session(client, greeting_read, target, auth, work)
+    let (client, id_filter, greeting_read) = connect(target).map_err(SessionFailure::other)?;
+    run_session_on(client, &id_filter, greeting_read, target, auth, work)
 }
 
 /// 带认证兜底地执行会话：
@@ -1237,5 +1478,130 @@ Content-ID: <logo1@local>\r\n\
             BASE64_STANDARD.decode(&payloads[0].data_base64).unwrap(),
             pdf_bytes
         );
+    }
+
+    #[test]
+    fn imap_id_untagged_response_does_not_desync_next_command_tag() {
+        use std::io::BufRead;
+        use std::io::BufReader;
+        use std::net::TcpListener;
+        use std::thread;
+
+        // 模拟 QQ / 163 服务器：收到 a2 ID 后先返回 `* ID (...)` 再返回 `a2 OK`，
+        // 随后处理 `a3 SELECT INBOX`，验证不会因残留 `a2` 触发 `assert_eq!(b"a2", b"a3")` panic。
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (sock, _) = listener.accept().unwrap();
+            let mut writer = sock.try_clone().unwrap();
+            let mut reader = BufReader::new(sock);
+
+            writer
+                .write_all(b"* OK [CAPABILITY IMAP4rev1 ID] QQMail IMAP Server ready\r\n")
+                .unwrap();
+            writer.flush().unwrap();
+
+            let mut line = String::new();
+            // a1 LOGIN
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("a1 LOGIN "));
+            writer.write_all(b"a1 OK Success login ok\r\n").unwrap();
+            writer.flush().unwrap();
+
+            // a2 ID -> 返回不被 imap-proto 识别的 `* ID (...)` + `a2 OK`
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("a2 ID ("));
+            writer
+                .write_all(
+                    b"* ID (\"name\" \"QQMail\" \"version\" \"1.0\")\r\na2 OK ID completed\r\n",
+                )
+                .unwrap();
+            writer.flush().unwrap();
+
+            // a3 SELECT INBOX
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("a3 SELECT "));
+            writer
+                .write_all(b"* 12 EXISTS\r\na3 OK [READ-WRITE] SELECT completed\r\n")
+                .unwrap();
+            writer.flush().unwrap();
+
+            // a4 LOGOUT
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("a4 LOGOUT"));
+            writer
+                .write_all(b"* BYE QQMail\r\na4 OK LOGOUT completed\r\n")
+                .unwrap();
+            writer.flush().unwrap();
+        });
+
+        let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let id_filter = Arc::new(AtomicBool::new(false));
+        let client = Client::new(ImapStream::new(tcp, Arc::clone(&id_filter)));
+        let target = ImapTarget {
+            provider: "qq".to_string(),
+            email: "demo@qq.com".to_string(),
+            username: "demo@qq.com".to_string(),
+            host: "127.0.0.1".to_string(),
+            port,
+            tls_mode: TlsMode::Ssl,
+        };
+
+        let exists = run_session_on(
+            client,
+            &id_filter,
+            false,
+            &target,
+            &ImapAuth::password("auth-code-16"),
+            &|session| {
+                let mailbox = session
+                    .select("INBOX")
+                    .map_err(|err| format!("打开收件箱失败: {err}"))?;
+                Ok(mailbox.exists)
+            },
+        )
+        .expect("QQ ID 握手后 SELECT INBOX 必须顺利完成且不得 panic");
+
+        assert_eq!(exists, 12);
+        assert!(!id_filter.load(Ordering::Acquire));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn starttls_line_parser_handles_mixed_case_utf8_and_fake_tags_safely() {
+        assert!(is_imap_ok_greeting("* Ok IMAP4rev1 ready\r\n"));
+        assert!(is_imap_ok_greeting("  * OK ready"));
+        assert!(!is_imap_ok_greeting("* BYE unavailable"));
+        assert!(!is_imap_ok_greeting("中文非ASCII乱码响应"));
+
+        assert_eq!(
+            classify_starttls_line("* CAPABILITY IMAP4rev1 STARTTLS"),
+            StartTlsLine::Untagged
+        );
+        assert_eq!(
+            classify_starttls_line("a0 OK Begin TLS negotiation"),
+            StartTlsLine::Ok
+        );
+        assert_eq!(classify_starttls_line("A0 ok"), StartTlsLine::Ok);
+        assert_eq!(
+            classify_starttls_line("a0 BAD STARTTLS not supported"),
+            StartTlsLine::Rejected
+        );
+        // 非精确 tag 与多字节 UTF-8 均不得误判或 panic
+        assert_eq!(
+            classify_starttls_line("a00 OK fake tag"),
+            StartTlsLine::Unexpected
+        );
+        assert_eq!(
+            classify_starttls_line("中文响应用于校验UTF8切片安全"),
+            StartTlsLine::Unexpected
+        );
+        // continuation 行应视为非结束行，不提前关闭 ID 过滤
+        assert!(is_untagged_line(b"+ continue\r\n"));
+        assert!(!is_untagged_line(b"a2 OK ID completed\r\n"));
     }
 }
