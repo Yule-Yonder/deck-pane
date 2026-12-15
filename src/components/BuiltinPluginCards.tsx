@@ -26,6 +26,7 @@ import { launchTool } from "../shared/ipc";
 import { listDesktopShortcuts } from "../shared/ipc";
 import { listenEvent } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
+import { resolveShortcutIconSrc } from "../shared/ipc";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
 import { useThemeFontScale } from "../shared/useThemeFontScale";
@@ -308,6 +309,8 @@ export function DesktopOrganizerNativeCard({
     const gridMetrics = size ? resolveGridTileMetrics(ORGANIZER_GRID_SIZE_RANGE[bound], fontScale) : baseGrid;
     const metrics = tileView === "grid" ? gridMetrics : flowMetrics;
     const visual = resolveShortcutTileVisual(item);
+    // 图标走 tdicon 协议按需加载（旧数据/单测回退内联 data URL），避免 base64 常驻内存
+    const iconSrc = resolveShortcutIconSrc(item);
     const shapeClass =
       visual.shape === "folder"
         ? "td-metro-tile-folder"
@@ -353,6 +356,7 @@ export function DesktopOrganizerNativeCard({
             isDir: kind === "folder",
             title: item.name,
             iconDataUrl: item.iconDataUrl,
+            iconCacheKey: item.iconCacheKey,
             shiftKey: e.shiftKey,
             onExecuted: () => {
               window.setTimeout(() => {
@@ -392,7 +396,7 @@ export function DesktopOrganizerNativeCard({
         {tileView === "grid" ? (
           <>
             <div className="flex items-start justify-between gap-1 w-full">
-              {item.iconDataUrl ? (
+              {iconSrc ? (
                 <span
                   style={{
                     width: `${gridMetrics.iconBox}px`,
@@ -401,7 +405,7 @@ export function DesktopOrganizerNativeCard({
                   className="td-metro-icon-plate inline-flex items-center justify-center shrink-0"
                 >
                   <img
-                    src={item.iconDataUrl}
+                    src={iconSrc}
                     alt=""
                     style={{
                       width: `${gridMetrics.iconImg}px`,
@@ -440,7 +444,7 @@ export function DesktopOrganizerNativeCard({
           </>
         ) : (
           <>
-            {item.iconDataUrl ? (
+            {iconSrc ? (
               <span
                 style={{
                   width: `${flowMetrics.iconBox}px`,
@@ -449,7 +453,7 @@ export function DesktopOrganizerNativeCard({
                 className="td-metro-icon-plate inline-flex items-center justify-center shrink-0"
               >
                 <img
-                  src={item.iconDataUrl}
+                  src={iconSrc}
                   alt=""
                   style={{
                     width: `${flowMetrics.iconImg}px`,

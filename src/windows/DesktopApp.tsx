@@ -72,6 +72,12 @@ import { useNativeFileDrop } from "../shared/useNativeFileDrop";
 
 const CARD_Z_ORDER_KEY = "td_card_z_order";
 
+/** 桌面热缓存页数上限：当前页 + 最近离开的 1 页，兼顾快滚体验与离屏 DOM 数量 */
+const MAX_WARM_DESKTOP_PAGES = 2;
+
+/** 停留在同一页超过该时长后卸载所有离屏页（彻底释放卡片 DOM、iframe 与定时器） */
+const IDLE_PAGE_EVICT_MS = 60_000;
+
 
 
 function loadStoredZOrder(): string[] {
@@ -725,7 +731,13 @@ export function DesktopApp() {
         return false;
       }
       cancelSlideTimers();
-      setMountedPages((prev) => (prev.includes(next) ? prev : [...prev, next]));
+      // 热缓存收敛：只保活「目标页 + 刚离开的上一页」，超出上限的最冷页立刻卸载
+      setMountedPages(() =>
+        Array.from(new Set([next, from]))
+          .filter((value) => value >= 0 && value < limit)
+          .sort((left, right) => left - right)
+          .slice(-MAX_WARM_DESKTOP_PAGES),
+      );
       setPage(next);
       currentPageRef.current = next;
 
@@ -751,6 +763,19 @@ export function DesktopApp() {
     },
     [pagedLayout.pageCount, cancelSlideTimers, reportHitRects],
   );
+
+  // 闲置淘汰：停留在同一页超过 IDLE_PAGE_EVICT_MS 且仍有离屏页时，收回到只剩当前页
+  useEffect(() => {
+    if (mountedPages.length <= 1) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setMountedPages((prev) =>
+        prev.length > 1 && prev.includes(currentPage) ? [currentPage] : prev,
+      );
+    }, IDLE_PAGE_EVICT_MS);
+    return () => window.clearTimeout(timer);
+  }, [currentPage, mountedPages]);
 
 
   // 页数与左栏宽度持久化
@@ -1637,7 +1662,9 @@ export function DesktopApp() {
         style={{
           width: `${slotWidthPx}px`,
           pointerEvents: isActive ? "auto" : "none",
-          contain: "layout style",
+          // 静止时隐藏非当前页：不再参与合成与绘制；滑动期间统一恢复可见避免进场闪烁
+          visibility: isActive || isSliding ? "visible" : "hidden",
+          contain: isActive ? "layout style" : "layout style paint",
         }}
       >
         {slotCards.map((card) =>

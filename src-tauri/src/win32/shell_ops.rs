@@ -1003,8 +1003,12 @@ pub struct DesktopShortcut {
     pub path: String,
     pub kind: String,
     pub scope: String,
+    /// 旧版内联图标载荷：仅在无法落盘的兜底场景使用，正常扫描一律为 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_data_url: Option<String>,
+    /// 本地图标缓存文件名（`<sha256 前 32 位 hex>.png`），前端经 `tdicon` 协议按需加载
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_cache_key: Option<String>,
 }
 
 /// 计算标准 IEEE PNG CRC-32 校验码
@@ -1099,6 +1103,12 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 #[cfg(windows)]
 const MAX_ICON_CACHE_ENTRIES: usize = 512;
 
+/// 图标缓存目录内最多保留的 PNG 文件数（超出后按修改时间淘汰最旧文件）
+pub const MAX_ICON_CACHE_FILES: usize = 512;
+
+/// 图标缓存文件名中的 SHA-256 十六进制位数（32 位 = 128 bit，桌面量级下碰撞可忽略）
+const ICON_CACHE_HASH_HEX_LEN: usize = 32;
+
 /// 按路径键值缓存已提取图标 DataURL，减少重复 GDI/PNG 编解码与内存分配
 #[cfg(windows)]
 fn icon_data_url_cache(
@@ -1109,11 +1119,141 @@ fn icon_data_url_cache(
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// 从 Windows 文件/快捷方式/文件夹提取与桌面一致的真实原生图标（PNG Data URL，带轻量缓存）
+/// 计算图标源指纹：规范化路径 + 文件字节数 + 修改时间
+///
+/// 缓存文件名由该指纹派生，因此目标文件内容一变（重装、改图标、换快捷方式）就会换名，
+/// 天然避免读到过期图标；读取失败时退化为「路径 + 0 + 0」，仍能给出稳定文件名。
+fn icon_source_fingerprint(path: &Path) -> String {
+    let normalized = path.to_string_lossy().to_ascii_lowercase();
+    let (size, mtime) = match fs::metadata(path) {
+        Ok(meta) => {
+            let size = meta.len();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|delta| delta.as_nanos())
+                .unwrap_or(0);
+            (size, mtime)
+        }
+        Err(_) => (0, 0),
+    };
+    format!("{normalized}|{size}|{mtime}")
+}
+
+/// 由源指纹推导本地图标缓存文件名 `<sha256 前 32 位 hex>.png`
+///
+/// 命名完全由指纹决定，因此同一文件重复扫描只会命中同一个文件名，不会反复写盘。
+pub fn icon_cache_file_name(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(icon_source_fingerprint(path).as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(ICON_CACHE_HASH_HEX_LEN);
+    for byte in digest.iter() {
+        if hex.len() >= ICON_CACHE_HASH_HEX_LEN {
+            break;
+        }
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex.truncate(ICON_CACHE_HASH_HEX_LEN);
+    format!("{hex}.png")
+}
+
+/// 校验 `tdicon` 请求路径：仅放行 `<16~64 位小写 hex>.png`，其余（含 `..`、斜杠、非 png）一律拒绝
+///
+/// 允许一个前导 `/`（`tdicon://localhost/<name>` 的真实形态），其余任何路径成分都视为穿越尝试。
+pub fn sanitize_icon_request_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let name = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return None;
+    }
+    let stem = name.strip_suffix(".png")?;
+    if !(16..=64).contains(&stem.len()) {
+        return None;
+    }
+    if !stem
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// 按修改时间淘汰超出上限的缓存 PNG
+///
+/// 只 `stat` 目录项、不读文件内容，因此即使缓存目录很大也只是轻量遍历；
+/// 目录不存在或不可读时静默返回，不影响本次图标提取。
+pub fn prune_icon_cache(cache_dir: &Path, max_files: usize) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut candidates: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_png = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("png"))
+            .unwrap_or(false);
+        if !is_png {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        candidates.push((modified, path));
+    }
+    if candidates.len() <= max_files {
+        return;
+    }
+    candidates.sort_by_key(|entry| entry.0);
+    let remove_count = candidates.len() - max_files;
+    for (_, path) in candidates.into_iter().take(remove_count) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// 原子写入图标缓存：先写 `.tmp` 再 rename，避免 `tdicon` 协议读到半截 PNG
 #[cfg(windows)]
-pub fn extract_path_icon_data_url(path: &Path) -> Option<String> {
-    use base64::engine::general_purpose::STANDARD;
-    use base64::Engine;
+fn write_icon_cache_file(cache_dir: &Path, file_name: &str, bytes: &[u8]) -> bool {
+    if fs::create_dir_all(cache_dir).is_err() {
+        return false;
+    }
+    let target = cache_dir.join(file_name);
+    let temp = cache_dir.join(format!("{file_name}.tmp"));
+    if fs::write(&temp, bytes).is_err() {
+        let _ = fs::remove_file(&temp);
+        return false;
+    }
+    if fs::rename(&temp, &target).is_err() {
+        let _ = fs::remove_file(&temp);
+        return false;
+    }
+    prune_icon_cache(cache_dir, MAX_ICON_CACHE_FILES);
+    true
+}
+
+/// 进程内轻量索引：`缓存目录|源指纹` → 缓存文件名
+///
+/// 只保留 40 字节级的文件名，不再持有 `data:image/png;base64,...` 大字符串，
+/// 图标本体由 `tdicon` 协议按需从磁盘读取。
+#[cfg(windows)]
+fn icon_file_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Option<String>>>
+{
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 从 Windows 文件/快捷方式/文件夹提取与桌面一致的真实原生图标（PNG 字节）
+#[cfg(windows)]
+fn extract_path_icon_png(path: &Path) -> Option<Vec<u8>> {
     use std::ffi::c_void;
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{
@@ -1123,13 +1263,6 @@ pub fn extract_path_icon_data_url(path: &Path) -> Option<String> {
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
     use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
-
-    let cache_key = path.to_string_lossy().to_ascii_lowercase();
-    if let Ok(guard) = icon_data_url_cache().lock() {
-        if let Some(cached) = guard.get(&cache_key) {
-            return cached.clone();
-        }
-    }
 
     let wide = to_wide_null(&path.to_string_lossy());
     let mut shfi = SHFILEINFOW::default();
@@ -1147,7 +1280,7 @@ pub fn extract_path_icon_data_url(path: &Path) -> Option<String> {
     }
 
     let hicon = shfi.hIcon;
-    let result = unsafe {
+    unsafe {
         let mut icon_info = ICONINFO::default();
         if GetIconInfo(hicon, &mut icon_info).is_err() {
             let _ = DestroyIcon(hicon);
@@ -1184,7 +1317,7 @@ pub fn extract_path_icon_data_url(path: &Path) -> Option<String> {
         };
         let h = raw_h.clamp(1, 64);
 
-        let mut extracted: Option<String> = None;
+        let mut extracted: Option<Vec<u8>> = None;
         if got_obj > 0 && w > 0 && h > 0 {
             let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
             let mut bmi = BITMAPINFO {
@@ -1240,7 +1373,7 @@ pub fn extract_path_icon_data_url(path: &Path) -> Option<String> {
                 }
                 let png = encode_rgba_png(w as u32, h as u32, &pixels);
                 if !png.is_empty() {
-                    extracted = Some(format!("data:image/png;base64,{}", STANDARD.encode(&png)));
+                    extracted = Some(png);
                 }
             }
             if !hdc.is_invalid() {
@@ -1256,7 +1389,67 @@ pub fn extract_path_icon_data_url(path: &Path) -> Option<String> {
         }
         let _ = DestroyIcon(hicon);
         extracted
+    }
+}
+
+/// 提取图标并落盘为 `<cache_dir>/<hash>.png`，返回缓存文件名
+///
+/// 命中顺序：进程内索引 → 磁盘已有文件 → GDI 提取并原子写盘。
+/// 因此同一份桌面反复扫描时只有首轮有 GDI 与 PNG 编码开销，此后零编码、零大字符串。
+#[cfg(windows)]
+pub fn extract_path_icon_cache_file(path: &Path, cache_dir: &Path) -> Option<String> {
+    let index_key = format!(
+        "{}|{}",
+        cache_dir.to_string_lossy(),
+        icon_source_fingerprint(path)
+    );
+    if let Ok(guard) = icon_file_cache().lock() {
+        if let Some(cached) = guard.get(&index_key) {
+            return cached.clone();
+        }
+    }
+
+    let file_name = icon_cache_file_name(path);
+    let result = if cache_dir.join(&file_name).is_file() {
+        Some(file_name.clone())
+    } else {
+        extract_path_icon_png(path)
+            .and_then(|png| write_icon_cache_file(cache_dir, &file_name, &png).then_some(file_name))
     };
+
+    if let Ok(mut guard) = icon_file_cache().lock() {
+        if guard.len() >= MAX_ICON_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(index_key, result.clone());
+    }
+    result
+}
+
+/// 非 Windows 平台图标文件缓存占位实现
+#[cfg(not(windows))]
+pub fn extract_path_icon_cache_file(_path: &Path, _cache_dir: &Path) -> Option<String> {
+    None
+}
+
+/// 从 Windows 文件/快捷方式/文件夹提取与桌面一致的真实原生图标（PNG Data URL，带轻量缓存）
+///
+/// 保留该入口用于右键菜单等仍需要内联 data URL 的场景与单测；桌面扫描走文件缓存。
+#[cfg(windows)]
+pub fn extract_path_icon_data_url(path: &Path) -> Option<String> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    let cache_key = path.to_string_lossy().to_ascii_lowercase();
+    if let Ok(guard) = icon_data_url_cache().lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            return cached.clone();
+        }
+    }
+
+    let result = extract_path_icon_png(path)
+        .map(|png| format!("data:image/png;base64,{}", STANDARD.encode(&png)));
+
     if let Ok(mut guard) = icon_data_url_cache().lock() {
         if guard.len() >= MAX_ICON_CACHE_ENTRIES {
             guard.clear();
@@ -1273,9 +1466,32 @@ pub fn extract_path_icon_data_url(_path: &Path) -> Option<String> {
 }
 
 /// 扫描给定用户桌面与公共桌面目录的只读快捷方式及文件元数据
+///
+/// 图标以内联 Data URL 返回，仅用于单测与无法落盘的兜底场景；
+/// 生产路径请用 [`scan_desktop_shortcuts_with_icon_cache`] 走本地 PNG 缓存。
 pub fn scan_desktop_shortcuts_in_dirs(
     user_desktop: Option<&Path>,
     public_desktop: Option<&Path>,
+) -> Vec<DesktopShortcut> {
+    scan_desktop_shortcuts_with_icon_source(user_desktop, public_desktop, None)
+}
+
+/// 扫描桌面并把图标落到本地缓存目录，只返回 `<hash>.png` 文件名
+///
+/// 返回值不含任何 base64 载荷，IPC 与前端状态里只保留几十字节的文件名。
+pub fn scan_desktop_shortcuts_with_icon_cache(
+    user_desktop: Option<&Path>,
+    public_desktop: Option<&Path>,
+    icon_cache_dir: &Path,
+) -> Vec<DesktopShortcut> {
+    scan_desktop_shortcuts_with_icon_source(user_desktop, public_desktop, Some(icon_cache_dir))
+}
+
+/// 扫描实现：`icon_cache_dir` 为 `None` 时内联 Data URL，为 `Some` 时只写文件缓存
+fn scan_desktop_shortcuts_with_icon_source(
+    user_desktop: Option<&Path>,
+    public_desktop: Option<&Path>,
+    icon_cache_dir: Option<&Path>,
 ) -> Vec<DesktopShortcut> {
     let mut results = Vec::new();
     let mut seen_paths = HashSet::new();
@@ -1333,7 +1549,10 @@ pub fn scan_desktop_shortcuts_in_dirs(
                 file_name
             };
 
-            let icon_data_url = extract_path_icon_data_url(&path);
+            let (icon_data_url, icon_cache_key) = match icon_cache_dir {
+                Some(dir) => (None, extract_path_icon_cache_file(&path, dir)),
+                None => (extract_path_icon_data_url(&path), None),
+            };
 
             results.push(DesktopShortcut {
                 name: display_name,
@@ -1341,6 +1560,7 @@ pub fn scan_desktop_shortcuts_in_dirs(
                 kind: kind.to_string(),
                 scope: scope.to_string(),
                 icon_data_url,
+                icon_cache_key,
             });
         }
     }
@@ -1358,6 +1578,17 @@ pub fn list_desktop_shortcuts() -> Vec<DesktopShortcut> {
     let user_desktop = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop"));
     let public_desktop = std::env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop"));
     scan_desktop_shortcuts_in_dirs(user_desktop.as_deref(), public_desktop.as_deref())
+}
+
+/// 扫描当前 Windows 桌面并把图标写入本地缓存目录（生产入口）
+pub fn list_desktop_shortcuts_with_icon_cache(icon_cache_dir: &Path) -> Vec<DesktopShortcut> {
+    let user_desktop = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop"));
+    let public_desktop = std::env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop"));
+    scan_desktop_shortcuts_with_icon_cache(
+        user_desktop.as_deref(),
+        public_desktop.as_deref(),
+        icon_cache_dir,
+    )
 }
 
 /// 快捷命令执行结果（静默模式保留末尾 20 行输出）
@@ -2122,6 +2353,131 @@ mod tests {
         assert_eq!(&png[16..20], &2u32.to_be_bytes());
         assert_eq!(&png[20..24], &2u32.to_be_bytes());
         assert!(encode_rgba_png(0, 2, &rgba).is_empty());
+    }
+
+    /// 建一个只属于本次测试的临时目录
+    fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "deck-pane-icon-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        dir
+    }
+
+    #[test]
+    fn icon_cache_file_name_is_stable_hex_png() {
+        let dir = unique_temp_dir("hash");
+        let target = dir.join("demo.lnk");
+        std::fs::write(&target, b"payload").expect("写入测试文件");
+
+        let first = icon_cache_file_name(&target);
+        let second = icon_cache_file_name(&target);
+        assert_eq!(first, second, "同一份文件必须得到稳定缓存名");
+
+        let stem = first.strip_suffix(".png").expect("缓存名必须以 .png 结尾");
+        assert_eq!(stem.len(), 32, "缓存名应取 SHA-256 前 32 位 hex");
+        assert!(
+            stem.bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "缓存名只能是十六进制小写字符: {stem}"
+        );
+
+        // 内容一变（大小与 mtime 都变）就应换名，避免读到过期图标
+        std::fs::write(&target, b"payload-changed-longer").expect("改写测试文件");
+        let changed = icon_cache_file_name(&target);
+        assert_ne!(first, changed, "文件内容变化后缓存名必须变化");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_unsafe_icon_request_names() {
+        let valid = format!("{}.png", "a1b2c3d4e5f60718");
+        assert_eq!(
+            sanitize_icon_request_path(&valid).as_deref(),
+            Some(valid.as_str()),
+            "合法 hex 文件名应放行"
+        );
+        assert_eq!(
+            sanitize_icon_request_path(&format!("/{valid}")).as_deref(),
+            Some(valid.as_str()),
+            "允许一个前导斜杠（tdicon://localhost/<name>）"
+        );
+
+        for bad in [
+            "../secrets.png",
+            "..\\secrets.png",
+            "/a1b2c3d4e5f60718.png/../../x.png",
+            "a1b2c3d4e5f60718.png.exe",
+            "a1b2c3d4e5f6071.png",  // 只有 15 位
+            "A1B2C3D4E5F60718.png", // 大写 hex
+            "zzzzzzzzzzzzzzzz.png", // 非 hex
+            "",
+        ] {
+            assert!(
+                sanitize_icon_request_path(bad).is_none(),
+                "应拒绝非法图标请求: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn prunes_oldest_icon_cache_files_beyond_limit() {
+        let dir = unique_temp_dir("prune");
+        let mut written = Vec::new();
+        for index in 0..5u8 {
+            let path = dir.join(format!("{index:032x}.png"));
+            std::fs::write(&path, [index]).expect("写入缓存文件");
+            written.push(path);
+            // 保证 mtime 严格递增，让淘汰顺序可预测
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+
+        prune_icon_cache(&dir, 3);
+
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .expect("读取缓存目录")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining.len(), 3, "超上限后应只保留 3 个文件");
+        for oldest in written.iter().take(2) {
+            let name = oldest.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(!remaining.contains(&name), "最旧的 {name} 应被淘汰");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reuses_existing_icon_cache_file_without_reencoding() {
+        let dir = unique_temp_dir("reuse");
+        let source = dir.join("demo.lnk");
+        std::fs::write(&source, b"payload").expect("写入测试文件");
+        let cache_dir = dir.join("icon-cache");
+
+        // 预先按同一指纹放一份「已缓存」文件：命中后不应再走 GDI 提取
+        std::fs::create_dir_all(&cache_dir).expect("创建缓存目录");
+        let expected = icon_cache_file_name(&source);
+        let cached_path = cache_dir.join(&expected);
+        std::fs::write(&cached_path, b"cached-png").expect("写入缓存占位");
+
+        let resolved = extract_path_icon_cache_file(&source, &cache_dir);
+        assert_eq!(resolved.as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            std::fs::read(&cached_path).expect("缓存文件应保持原样"),
+            b"cached-png",
+            "命中已有缓存时不得重写文件"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

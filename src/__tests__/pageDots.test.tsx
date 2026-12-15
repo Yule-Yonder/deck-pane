@@ -37,6 +37,8 @@ const ipcMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../shared/ipc", () => ({
+  // 组件只用到图标地址解析：测试环境没有 tdicon 协议，直接回退内联 data URL
+  resolveShortcutIconSrc: (item: { iconDataUrl?: string | null }) => item.iconDataUrl ?? undefined,
   listenReminderActed: async () => () => {},
   listenRemindersUpdated: async () => () => {},
   reminderDeleteBySource: async () => {},
@@ -184,6 +186,102 @@ describe("DesktopApp 视口翻页接线", () => {
       configurable: true,
       value: originalWidth,
     });
+  });
+
+  it("非当前页静止后 visibility: hidden，滑动结束才回落隐藏", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const explicit = {
+      ...oversizeCard,
+      desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.55 },
+    };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, explicit]);
+    window.localStorage.setItem("td_desktop_pages", "2");
+    render(<DesktopApp />);
+    await screen.findByText("桌面快捷整理");
+    await openPageList();
+    fireEvent.click(screen.getByTestId("page-dot-1"));
+    await screen.findByText("开发工具 & 入口");
+
+    const slotOf = (index: number) =>
+      document.querySelector<HTMLElement>(`[data-page-slot="${index}"]`);
+    // 静止后：非当前页隐藏且带 paint 隔离，当前页保持可见
+    await vi.waitFor(() => expect(slotOf(0)?.style.visibility).toBe("hidden"));
+    expect(slotOf(0)?.style.contain).toContain("paint");
+    expect(slotOf(1)?.style.visibility).toBe("visible");
+  });
+
+  it("访问页数超过热缓存上限时淘汰最冷页", async () => {
+    const { DesktopApp } = await import("../windows/DesktopApp");
+    const page0 = {
+      ...oversizeCard,
+      id: "card-page-0",
+      title: "首页专属卡",
+      desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 1.2 },
+    };
+    const page1 = {
+      ...oversizeCard,
+      id: "card-page-1",
+      title: "第一页专属卡",
+      desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 1.2 },
+    };
+    const page2 = {
+      ...oversizeCard,
+      id: "card-page-2",
+      title: "第二页专属卡",
+      desktopLayout: { ...oversizeCard.desktopLayout, page: 2, xPct: 1.2 },
+    };
+    ipcMocks.loadCards.mockResolvedValue([organizerCard, page0, page1, page2]);
+    window.localStorage.setItem("td_desktop_pages", "3");
+    render(<DesktopApp />);
+    await screen.findByText("首页专属卡");
+    await openPageList();
+
+    fireEvent.click(screen.getByTestId("page-dot-1"));
+    await screen.findByText("第一页专属卡");
+    // 此时热缓存 = 页 0 + 页 1
+    expect(screen.queryByText("首页专属卡")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("page-dot-2"));
+    await screen.findByText("第二页专属卡");
+    // 热缓存上限 2：进入页 2 后页 0 必须被卸载
+    await vi.waitFor(() => expect(screen.queryByText("首页专属卡")).toBeNull());
+    expect(screen.getByText("第一页专属卡")).toBeInTheDocument();
+  });
+
+  it("停留 60 秒不动后卸载所有离屏页", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { DesktopApp } = await import("../windows/DesktopApp");
+      const page0 = {
+        ...oversizeCard,
+        id: "card-page-0",
+        title: "首页专属卡",
+        desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 1.2 },
+      };
+      const page1 = {
+        ...oversizeCard,
+        id: "card-page-1",
+        title: "第一页专属卡",
+        desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 1.2 },
+      };
+      ipcMocks.loadCards.mockResolvedValue([organizerCard, page0, page1]);
+      window.localStorage.setItem("td_desktop_pages", "2");
+      render(<DesktopApp />);
+      await screen.findByText("首页专属卡");
+      await openPageList();
+      fireEvent.click(screen.getByTestId("page-dot-1"));
+      await screen.findByText("第一页专属卡");
+      expect(screen.queryByText("首页专属卡")).toBeInTheDocument();
+
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+
+      await vi.waitFor(() => expect(screen.queryByText("首页专属卡")).toBeNull());
+      expect(screen.getByText("第一页专属卡")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("显式页码独立于页内横坐标，切页后显示对应卡片", async () => {

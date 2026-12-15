@@ -4325,11 +4325,55 @@ pub async fn get_system_stats(app: AppHandle) -> Result<SystemStats, String> {
 }
 
 /// 扫描用户桌面与公共桌面的快捷方式与文件元数据（异步提取图标，防止 SHGetFileInfoW 阻塞桌面）
+///
+/// 图标只写本地 `icon-cache/<hash>.png` 并通过 `tdicon` 协议按需加载，
+/// 不再把 512 份 base64 字符串塞进 IPC 与前端状态。
 #[tauri::command]
-pub async fn list_desktop_shortcuts() -> Result<Vec<DesktopShortcut>, String> {
-    tokio::task::spawn_blocking(shell_ops::list_desktop_shortcuts)
-        .await
-        .map_err(|e| format!("扫描桌面快捷方式线程异常: {e}"))
+pub async fn list_desktop_shortcuts(
+    state: State<'_, AppState>,
+) -> Result<Vec<DesktopShortcut>, String> {
+    let icon_cache_dir = state.paths.icon_cache_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        shell_ops::list_desktop_shortcuts_with_icon_cache(&icon_cache_dir)
+    })
+    .await
+    .map_err(|e| format!("扫描桌面快捷方式线程异常: {e}"))
+}
+
+/// `tdicon` 自定义只读协议：从图标缓存目录返回 `<hash>.png`
+///
+/// 安全边界：文件名必须先通过 [`shell_ops::sanitize_icon_request_path`]，
+/// 因此任何 `..`、路径分隔符或非 `.png` 请求在读盘前就被拒；
+/// 也不依赖 `assetProtocol` 放开宽泛目录权限，用户自定义 `customDataDir` 时同样生效。
+pub fn respond_icon_protocol<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, StatusCode};
+
+    let plain = |status: StatusCode, body: &'static [u8]| {
+        Response::builder()
+            .status(status)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(body.to_vec())
+            .unwrap_or_else(|_| Response::new(Vec::new()))
+    };
+
+    let Some(file_name) = shell_ops::sanitize_icon_request_path(request.uri().path()) else {
+        return plain(StatusCode::BAD_REQUEST, b"invalid icon name");
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return plain(StatusCode::NOT_FOUND, b"state unavailable");
+    };
+    let Ok(bytes) = fs::read(state.paths.icon_cache_dir.join(&file_name)) else {
+        return plain(StatusCode::NOT_FOUND, b"icon not found");
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "image/png")
+        .header("Cache-Control", "public, max-age=86400")
+        .body(bytes)
+        .unwrap_or_else(|_| plain(StatusCode::NOT_FOUND, b"icon not found"))
 }
 
 /// 外部拖拽路径分类元数据（区分目录、可执行工具脚本与普通文件）

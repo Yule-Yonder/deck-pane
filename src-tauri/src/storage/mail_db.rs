@@ -272,6 +272,14 @@ pub struct MailDb {
 }
 
 impl MailDb {
+    /// 整理共享主库的预写日志：TRUNCATE 模式把 `-wal` 截断回 0 字节
+    ///
+    /// 复用本模块已打开的连接，避免为一个 PRAGMA 再建一条短连接；
+    /// 返回 `busy == 1` 时说明此刻有别的连接正在写，交给周期任务下次再试。
+    pub fn checkpoint_wal(&self) -> Result<(i32, i32, i32), String> {
+        crate::storage::checkpoint_wal_truncate(&self.conn)
+    }
+
     /// 打开或初始化邮箱相关数据表（复用现有 data.db）
     pub fn open(db_path: &Path) -> Result<Self, String> {
         if let Some(parent) = db_path.parent() {
