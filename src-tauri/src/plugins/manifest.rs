@@ -680,10 +680,7 @@ mod tests {
             v2.placement.as_ref().and_then(|p| p.strategy.as_deref()),
             Some("perimeter-spine")
         );
-        assert_eq!(
-            v2.placement.as_ref().and_then(|p| p.spine_width),
-            Some(396)
-        );
+        assert_eq!(v2.placement.as_ref().and_then(|p| p.spine_width), Some(396));
 
         let bad_placement = r#"{
             "apiVersion": "1.0",

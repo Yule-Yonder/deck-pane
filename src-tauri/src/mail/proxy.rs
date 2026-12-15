@@ -105,7 +105,9 @@ fn connect_direct(
         }
         // 多地址均分当前剩余预算（单地址保底 1 秒），避免首个不可达 IP 吃满全部超时
         let left_count = (addrs.len() - idx) as u32;
-        let per_attempt = (remaining / left_count).max(Duration::from_secs(1)).min(remaining);
+        let per_attempt = (remaining / left_count)
+            .max(Duration::from_secs(1))
+            .min(remaining);
         match TcpStream::connect_timeout(addr, per_attempt) {
             Ok(stream) => {
                 configure_timeouts(&stream, io_timeout)?;
@@ -807,10 +809,13 @@ mod tests {
         let env_proxy = vec!["http://127.0.0.1:8080".to_string()];
 
         // 命中 NO_PROXY 时必须直接返回 None，不得再回落系统代理
-        assert!(
-            resolve_proxy_endpoint("imap.corp.example", "*.corp.example", &env_proxy, sys_proxy)
-                .is_none()
-        );
+        assert!(resolve_proxy_endpoint(
+            "imap.corp.example",
+            "*.corp.example",
+            &env_proxy,
+            sys_proxy
+        )
+        .is_none());
         // 未命中时优先环境变量，其次系统代理
         assert_eq!(
             resolve_proxy_endpoint("imap.gmail.com", "*.corp.example", &env_proxy, sys_proxy)
@@ -894,7 +899,10 @@ mod tests {
             let mut body = vec![0u8; domain_len + 2];
             sock.read_exact(&mut body).unwrap();
             assert_eq!(&body[..domain_len], b"smtp.gmail.com");
-            assert_eq!(u16::from_be_bytes([body[domain_len], body[domain_len + 1]]), 465);
+            assert_eq!(
+                u16::from_be_bytes([body[domain_len], body[domain_len + 1]]),
+                465
+            );
 
             // 返回 SOCKS5 成功 + 紧跟的 SMTP 问候
             let mut reply = vec![0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xd1];

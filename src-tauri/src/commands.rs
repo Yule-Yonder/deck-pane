@@ -1465,8 +1465,8 @@ fn resolve_oauth_client_pair(
         let changed = saved_id.is_some_and(|existing| existing != trimmed_id);
         (trimmed_id.to_string(), changed)
     } else {
-        let existing = saved_id
-            .ok_or_else(|| "请填写 Google Cloud Desktop 客户端 Client ID".to_string())?;
+        let existing =
+            saved_id.ok_or_else(|| "请填写 Google Cloud Desktop 客户端 Client ID".to_string())?;
         (existing.to_string(), false)
     };
 
@@ -1498,9 +1498,7 @@ fn apply_gmail_oauth_account_update(
     if !authorized_email.is_empty() && !updated.email.eq_ignore_ascii_case(authorized_email) {
         let old_email = updated.email.clone();
         updated.email = authorized_email.to_string();
-        if updated.username.trim().is_empty()
-            || updated.username.eq_ignore_ascii_case(&old_email)
-        {
+        if updated.username.trim().is_empty() || updated.username.eq_ignore_ascii_case(&old_email) {
             updated.username = authorized_email.to_string();
         }
         if updated.label.trim().is_empty() || updated.label.eq_ignore_ascii_case(&old_email) {
@@ -1572,7 +1570,10 @@ pub async fn start_gmail_oauth(
         if updated_account.username != account.username {
             if let Some(mut channel) = db.get_channel_settings(&updated_account.id)? {
                 if channel.smtp_login.trim().is_empty()
-                    || channel.smtp_login.trim().eq_ignore_ascii_case(&account.username)
+                    || channel
+                        .smtp_login
+                        .trim()
+                        .eq_ignore_ascii_case(&account.username)
                 {
                     channel.smtp_login = updated_account.username.clone();
                     db.save_channel_settings(&channel)?;
@@ -2436,35 +2437,34 @@ pub async fn send_mail(
             .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))??;
 
             // QQ / Gmail 的 SMTP 服务器会自动将发出邮件归档到「已发送」，跳过重复 IMAP APPEND
-            let (saved, folder, warn) = if presets::preset_for(&account.provider)
-                .server_auto_saves_sent
-            {
-                (true, Some("已发送（服务器自动保存）".to_string()), None)
-            } else {
-                // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
-                let account_for_append = account.clone();
-                let credentials_for_append = credentials.clone();
-                let raw_for_append = std::sync::Arc::clone(&raw);
-                match tokio::task::spawn_blocking(move || -> Result<String, String> {
-                    let target = build_imap_target(&account_for_append);
-                    let auth = resolve_imap_auth(&account_for_append, &credentials_for_append)?;
-                    imap_client::append_to_sent(&target, &auth, raw_for_append.as_slice())
-                })
-                .await
-                {
-                    Ok(Ok(folder)) => (true, Some(folder), None),
-                    Ok(Err(err)) => (
-                        false,
-                        None,
-                        Some(format!("邮件已发出，但写入「已发送」失败：{err}")),
-                    ),
-                    Err(err) => (
-                        false,
-                        None,
-                        Some(format!("邮件已发出，但存档线程异常：{err}")),
-                    ),
-                }
-            };
+            let (saved, folder, warn) =
+                if presets::preset_for(&account.provider).server_auto_saves_sent {
+                    (true, Some("已发送（服务器自动保存）".to_string()), None)
+                } else {
+                    // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
+                    let account_for_append = account.clone();
+                    let credentials_for_append = credentials.clone();
+                    let raw_for_append = std::sync::Arc::clone(&raw);
+                    match tokio::task::spawn_blocking(move || -> Result<String, String> {
+                        let target = build_imap_target(&account_for_append);
+                        let auth = resolve_imap_auth(&account_for_append, &credentials_for_append)?;
+                        imap_client::append_to_sent(&target, &auth, raw_for_append.as_slice())
+                    })
+                    .await
+                    {
+                        Ok(Ok(folder)) => (true, Some(folder), None),
+                        Ok(Err(err)) => (
+                            false,
+                            None,
+                            Some(format!("邮件已发出，但写入「已发送」失败：{err}")),
+                        ),
+                        Err(err) => (
+                            false,
+                            None,
+                            Some(format!("邮件已发出，但存档线程异常：{err}")),
+                        ),
+                    }
+                };
             (report.accepted, report.rejected, saved, folder, warn)
         };
 

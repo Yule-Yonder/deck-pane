@@ -855,13 +855,7 @@ mod tests {
             .expect("应加载 builtin.themes 官方主题插件");
         assert_eq!(builtin.themes.len(), 2);
         let ids: Vec<&str> = builtin.themes.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec![
-                "adaptive-clear",
-                "minimal-frameless"
-            ]
-        );
+        assert_eq!(ids, vec!["adaptive-clear", "minimal-frameless"]);
         assert_eq!(
             builtin.themes[1]
                 .tokens
@@ -893,8 +887,9 @@ mod tests {
             .card_types
             .iter()
             .any(|ct| ct.type_id == "desktop-clock" && ct.hit_shape.as_deref() == Some("circle")));
-        let clock_html = read_plugin_entry_from_plugins(&loaded, "builtin.themes", "cards/clock.html")
-            .expect("应成功读取并清洗桌面雪镜时钟模板");
+        let clock_html =
+            read_plugin_entry_from_plugins(&loaded, "builtin.themes", "cards/clock.html")
+                .expect("应成功读取并清洗桌面雪镜时钟模板");
         assert!(clock_html.contains("data-widget-value=\"time\""));
         assert!(!clock_html.contains("backdrop-filter"));
         assert_eq!(

@@ -116,8 +116,8 @@ pub fn compute_drawer_bounds(work_area: ScreenRect, edge: DockEdge) -> ScreenRec
     let area_h = (work_area.bottom - work_area.top).max(1);
     let margin_x = DRAWER_EDGE_MARGIN_PX.min(area_w / 2);
     let margin_y = DRAWER_EDGE_MARGIN_PX.min(area_h / 2);
-    let preferred_vertical_w = ((area_w * 28) / 100)
-        .clamp(DRAWER_VERTICAL_WIDTH_PX, DRAWER_VERTICAL_MAX_WIDTH_PX);
+    let preferred_vertical_w =
+        ((area_w * 28) / 100).clamp(DRAWER_VERTICAL_WIDTH_PX, DRAWER_VERTICAL_MAX_WIDTH_PX);
 
     match edge {
         DockEdge::Left => {

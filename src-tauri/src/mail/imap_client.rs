@@ -59,6 +59,9 @@ pub(crate) const INLINE_IMAGE_TOTAL_BYTES: usize = 3 * 1024 * 1024;
 /// 邮件列表摘要缺失时的占位主题
 const EMPTY_SUBJECT: &str = "(无主题)";
 
+/// IMAP 会话业务回调（抽出别名以满足 clippy::type_complexity）
+type SessionWork<'a, S, R> = dyn Fn(&mut Session<ImapStream<S>>) -> Result<R, String> + 'a;
+
 /// IMAP 连接目标参数（全部为非敏感公开信息）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapTarget {
@@ -538,7 +541,7 @@ fn run_session_on<S: Read + Write, R>(
     greeting_read: bool,
     target: &ImapTarget,
     auth: &ImapAuth,
-    work: &dyn Fn(&mut Session<ImapStream<S>>) -> Result<R, String>,
+    work: &SessionWork<'_, S, R>,
 ) -> Result<R, SessionFailure> {
     if !greeting_read {
         client
