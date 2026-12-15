@@ -254,15 +254,24 @@ export function DrawerApp({
 
   const orderedCards = useMemo(() => {
     const keyword = search.trim();
+    const desktopOnlyTypeIds = new Set<string>();
+    for (const plugin of plugins) {
+      for (const ct of plugin.manifest.contributes.cardTypes ?? []) {
+        if (ct.drawerBehavior === "desktopOnly") {
+          desktopOnlyTypeIds.add(ct.typeId);
+        }
+      }
+    }
     return [...cards]
       .filter(
         (c) =>
           !c.hidden &&
-          !(c.hiddenInDrawer ?? c.pluginTypeId === "desktop-organizer"),
+          !(c.hiddenInDrawer ?? c.pluginTypeId === "desktop-organizer") &&
+          !(c.pluginTypeId && desktopOnlyTypeIds.has(c.pluginTypeId)),
       )
       .sort((a, b) => a.drawerOrder - b.drawerOrder)
       .filter((c) => matchesSearchQuery(c, keyword));
-  }, [cards, search]);
+  }, [cards, plugins, search]);
 
   // 抽屉无左栏固定：按固定容量分页并夹取越界页码
   const pagedDrawer = paginateItems(orderedCards, page, DRAWER_PAGE_SIZE);

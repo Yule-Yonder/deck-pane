@@ -29,6 +29,10 @@ import { TodoSourcesProvider } from "../shared/todoSources";
 
 import { CardLayerProvider } from "../shared/cardLayer";
 import {
+  collectDesktopHitRegions,
+  type RelativeHitShape,
+} from "../shared/hitShapes";
+import {
   MAX_DESKTOP_PAGES,
   PAGE_BAR_RESERVE_PX,
   resolveCardPage,
@@ -53,10 +57,9 @@ import {
   listenPluginsUpdated,
 
   updateDesktopHitRects,
+  updateDesktopHitShapes,
 
 } from "../shared/ipc";
-
-import type { HitRect } from "../shared/ipc";
 
 import type { CardInstance, DesktopRect, DockSettings } from "../shared/types";
 
@@ -297,62 +300,34 @@ export function DesktopApp() {
 
 
 
+  const shapedHitByCardRef = useRef<Map<string, RelativeHitShape[]>>(new Map());
+
   const reportHitRects = useCallback(() => {
-
     const root = canvasRef.current;
-
     if (!root) {
-
       return;
-
     }
 
     const dpr = window.devicePixelRatio || 1;
-
     const originX =
-
       windowOriginRef.current?.x ?? Math.round((window.screenX || 0) * dpr);
-
     const originY =
-
       windowOriginRef.current?.y ?? Math.round((window.screenY || 0) * dpr);
 
-    const nodes = root.querySelectorAll<HTMLElement>("[data-hit-region]");
-
-    const rects: HitRect[] = [];
-
-    nodes.forEach((node) => {
-      // 跳过离屏非激活分页内的卡片，避免无谓回流测量与误报离屏命中区
-      if (node.closest('[data-page-active="false"]')) {
-        return;
-      }
-
-      const box = node.getBoundingClientRect();
-
-      const left = Math.max(0, box.left);
-      const top = Math.max(0, box.top);
-      const right = Math.min(window.innerWidth, box.right);
-      const bottom = Math.min(window.innerHeight, box.bottom);
-      if (right > left && bottom > top) {
-
-        rects.push({
-
-          x: Math.round(left * dpr + originX),
-
-          y: Math.round(top * dpr + originY),
-
-          width: Math.round((right - left) * dpr),
-
-          height: Math.round((bottom - top) * dpr),
-
-        });
-
-      }
-
+    const { rects, shapes, hasNonRectShape } = collectDesktopHitRegions(root, {
+      dpr,
+      originX,
+      originY,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      customShapesByCard: shapedHitByCardRef.current,
     });
 
-    void updateDesktopHitRects(rects);
-
+    if (hasNonRectShape) {
+      void updateDesktopHitShapes(shapes);
+    } else {
+      void updateDesktopHitRects(rects);
+    }
   }, []);
 
 
@@ -1483,6 +1458,18 @@ export function DesktopApp() {
 
 
 
+  const handleShapedHitChange = useCallback(
+    (cardId: string, shapes: RelativeHitShape[]) => {
+      if (shapes.length === 0) {
+        shapedHitByCardRef.current.delete(cardId);
+      } else {
+        shapedHitByCardRef.current.set(cardId, shapes);
+      }
+      reportHitRects();
+    },
+    [reportHitRects],
+  );
+
   const cardLayerValue = useMemo(() => {
     const rankMap = new Map(resolvedZOrder.map((id, idx) => [id, idx]));
     return {
@@ -1499,6 +1486,7 @@ export function DesktopApp() {
       onMoveCardToPage: handleMoveCardToPage,
       onDragEdgeHint: setDragEdgeHint,
       onDragEdgeFlip: handleDragEdgeFlip,
+      onShapedHitChange: handleShapedHitChange,
     };
   }, [
     bringToFront,
@@ -1509,6 +1497,7 @@ export function DesktopApp() {
     fixedCardIds,
     handleMoveCardToPage,
     handleDragEdgeFlip,
+    handleShapedHitChange,
   ]);
 
 

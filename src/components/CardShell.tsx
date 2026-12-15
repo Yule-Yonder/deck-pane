@@ -3,14 +3,27 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useCardLayer } from "../shared/cardLayer";
 import { MAX_DESKTOP_PAGES, PAGE_BAR_RESERVE_PX } from "../shared/pagination";
-import type { CardInstance } from "../shared/types";
-import type { DesktopRect } from "../shared/types";
+import type {
+  CardDragMode,
+  CardHitShape,
+  CardInstance,
+  CardShellMode,
+  DesktopRect,
+} from "../shared/types";
 
 interface Props {
   card: CardInstance;
   layoutLocked: boolean;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
+  /** 单卡级壳体模式覆写（桌面态生效，抽屉内自动回退 standard） */
+  shell?: CardShellMode;
+  /** 单卡级命中轮廓（rect / circle / ellipse / custom） */
+  hitShape?: CardHitShape;
+  /** 单卡级拖拽触发方式（header / body / handle） */
+  dragMode?: CardDragMode;
+  /** 是否允许右下角拖拽缩放（默认 true） */
+  resizable?: boolean;
   onMoveInDrawer?: (direction: -1 | 1) => void;
   onUpdateCard: (next: CardInstance) => void;
   onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
@@ -36,6 +49,10 @@ export function CardShell({
   layoutLocked,
   variant = "desktop",
   drawerAxis = "vertical",
+  shell = "standard",
+  hitShape = "rect",
+  dragMode = "header",
+  resizable = true,
   onMoveInDrawer,
   onUpdateCard,
   onUpdateLayout,
@@ -47,6 +64,11 @@ export function CardShell({
 }: Props) {
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
+  const effectiveShell: CardShellMode = isDrawer ? "standard" : shell;
+  const effectiveHitShape: CardHitShape = isDrawer ? "rect" : hitShape;
+  const effectiveDragMode: CardDragMode = isDrawer ? "header" : dragMode;
+  const isShaped = effectiveShell === "shaped";
+  const [shapedHover, setShapedHover] = useState(false);
   const {
     zIndex: desktopZIndex,
     bringToFront,
@@ -348,27 +370,50 @@ export function CardShell({
       }`
     : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col border transition-shadow`;
 
+  const shapedHitAttr =
+    isShaped && effectiveHitShape !== "rect" ? "shaped-card" : "card";
+  const shapedToolbarInteractive =
+    !isShaped || shapedHover || menuOpen || renaming || isCollapsed;
+
   return (
     <section
-      data-hit-region="card"
+      data-hit-region={shapedHitAttr}
       data-card-id={card.id}
       data-td-card={card.pluginTypeId ?? card.kind}
+      data-td-card-shell={effectiveShell}
+      data-td-hit-shape={effectiveHitShape}
       data-td-locked={layoutLocked ? "true" : "false"}
       data-collapsed={isCollapsed ? "true" : "false"}
+      onMouseEnter={isShaped ? () => setShapedHover(true) : undefined}
+      onMouseLeave={isShaped ? () => setShapedHover(false) : undefined}
       onMouseDownCapture={!isDrawer ? bringToFront : undefined}
       style={sectionStyle}
       className={background ? `${sectionClassName} isolate` : sectionClassName}
     >
       {background}
       <header
+        data-testid={isShaped ? "shaped-hover-toolbar" : undefined}
+        data-hit-region={isShaped && shapedToolbarInteractive ? "card" : undefined}
         onMouseDown={handleHeaderMouseDown}
-        className={`flex items-center justify-between gap-2 px-3.5 shrink-0 ${
-          isCollapsed ? "py-2.5" : "pt-3 pb-2"
-        } ${
-          layoutLocked || isDrawer
-            ? "cursor-default"
-            : "cursor-grab active:cursor-grabbing"
-        }`}
+        className={
+          isShaped
+            ? `flex items-center justify-between gap-2 px-2.5 py-1 rounded-full border td-border-soft td-surface shadow-md transition-opacity ${
+                isCollapsed
+                  ? "mx-auto mt-1 opacity-100"
+                  : `absolute left-1/2 -translate-x-1/2 top-1 z-30 max-w-[92%] ${
+                      shapedToolbarInteractive
+                        ? "opacity-100 pointer-events-auto"
+                        : "opacity-0 pointer-events-none"
+                    }`
+              } ${layoutLocked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`
+            : `flex items-center justify-between gap-2 px-3.5 shrink-0 ${
+                isCollapsed ? "py-2.5" : "pt-3 pb-2"
+              } ${
+                layoutLocked || isDrawer
+                  ? "cursor-default"
+                  : "cursor-grab active:cursor-grabbing"
+              }`
+        }
       >
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {renaming ? (
@@ -643,12 +688,19 @@ export function CardShell({
       </header>
 
       {!isCollapsed && (
-        <div className="flex-1 min-h-0 px-3 pb-3 overflow-y-auto">
+        <div
+          onMouseDown={
+            effectiveDragMode === "body" ? handleHeaderMouseDown : undefined
+          }
+          className={`flex-1 min-h-0 ${
+            isShaped ? "p-0 overflow-visible" : "px-3 pb-3 overflow-y-auto"
+          }`}
+        >
           {children}
         </div>
       )}
 
-      {!isCollapsed && !layoutLocked && !isDrawer && (
+      {!isCollapsed && !layoutLocked && !isDrawer && resizable && (
         <div
           role="separator"
           title="拖拽调整卡片尺寸"

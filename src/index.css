@@ -1190,3 +1190,27 @@ input[type="range"] {
 :root[data-td-tile-style="icon-only"] [data-window="desktop"] .td-metro-tile-file::after {
   display: none !important;
 }
+
+/* ---------- 异形卡片（Card Shell Override：单卡级无框与任意几何形态） ---------- */
+[data-window="desktop"] [data-td-card-shell="frameless"],
+[data-window="desktop"] [data-td-card-shell="shaped"] {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  text-shadow: var(--td-text-shadow);
+}
+
+[data-window="desktop"] [data-td-card-shell="frameless"]:hover,
+[data-window="desktop"] [data-td-card-shell="frameless"]:focus-within {
+  background-color: var(--td-hover-card-bg) !important;
+  border-color: var(--td-hover-card-border) !important;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.22) !important;
+}
+
+[data-window="desktop"] [data-td-card-shell="shaped"] {
+  overflow: visible;
+}
+
+[data-window="desktop"] [data-td-card-shell="shaped"][data-td-hit-shape="circle"] {
+  border-radius: 9999px !important;
+}

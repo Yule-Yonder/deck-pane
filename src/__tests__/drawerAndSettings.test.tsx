@@ -486,6 +486,55 @@ describe("DrawerApp 与 EdgeDrawerBar 行为验证", () => {
     expect(savedB.desktopLayout).toEqual(sampleCards[1].desktopLayout);
   });
 
+  it("声明 drawerBehavior=desktopOnly 的异形卡片在抽屉中自动隐藏，标准与 compact 卡片正常显示", async () => {
+    const shapedPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "demo.shaped",
+        name: "异形微件",
+        version: "1.0.0",
+        permissions: [],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "desktop-pet",
+              title: "桌面桌宠",
+              entry: "pet.html",
+              rendering: "sandbox",
+              shell: "shaped",
+              hitShape: "custom",
+              drawerBehavior: "desktopOnly",
+              defaultSize: { width: 240, height: 240 },
+            },
+          ],
+        },
+      },
+      pluginDir: "D:/Plugins/demo.shaped",
+      themes: [],
+    };
+    const petCard: CardInstance = {
+      ...sampleCards[0],
+      id: "card-pet",
+      kind: "plugin",
+      pluginTypeId: "desktop-pet",
+      title: "桌宠小挂件",
+      drawerOrder: 3,
+    };
+    render(
+      <DrawerApp
+        initialCards={[sampleCards[0], petCard]}
+        initialSettings={{
+          ...baseSettings,
+          enabledPlugins: ["demo.shaped"],
+        }}
+        initialPlugins={[shapedPlugin]}
+      />,
+    );
+
+    expect(await screen.findByText("开发工具箱")).toBeInTheDocument();
+    expect(screen.queryByText("桌宠小挂件")).toBeNull();
+  });
+
   it("搜索过滤后按 ↑/↓ 重排基于当前可见过滤列表 orderedCards 计算目标，且容器卡片内文件/URL 拖放不冒泡触发抽屉重排", async () => {
     const threeCards: CardInstance[] = [
       { ...sampleCards[0], id: "card-1", title: "Alpha 工具", drawerOrder: 0 },

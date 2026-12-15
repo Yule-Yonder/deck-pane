@@ -16,13 +16,22 @@ import { syncSystemClipboard } from "../shared/ipc";
 import { toggleClipboardPin } from "../shared/ipc";
 import { writeSystemClipboard } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
+import { useCardLayer } from "../shared/cardLayer";
+import {
+  relativeShapesEqual,
+  type RelativeHitShape,
+} from "../shared/hitShapes";
 import { buildPluginContextPayload } from "../shared/pluginBridge";
-import { PluginBridgeHost } from "../shared/pluginBridge";
+import {
+  PluginBridgeHost,
+  sanitizeRelativeHitShapes,
+} from "../shared/pluginBridge";
 import { SchemaForm } from "../shared/schemaForm";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { DockEdge } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { DeclarativeCardHost } from "./DeclarativeCardHost";
 import { ModalPortal } from "./ModalPortal";
 
 interface ErrorBoundaryProps {
@@ -92,9 +101,11 @@ interface SandboxFrameProps {
   plugin?: LoadedPlugin;
   dockEdge: DockEdge;
   mode: "desktop" | "drawer";
+  layoutLocked: boolean;
   themeTokens: Record<string, string>;
   forceThrowForTest?: boolean;
   onUpdateCard: (next: CardInstance) => void;
+  onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
 }
 
 /**
@@ -105,9 +116,11 @@ function PluginSandboxFrame({
   plugin,
   dockEdge,
   mode,
+  layoutLocked,
   themeTokens,
   forceThrowForTest,
   onUpdateCard,
+  onUpdateLayout,
 }: SandboxFrameProps) {
   if (forceThrowForTest) {
     throw new Error("模拟插件运行时渲染异常");
@@ -116,8 +129,35 @@ function PluginSandboxFrame({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const cardRef = useRef<CardInstance>(card);
   cardRef.current = card;
+  const layoutLockedRef = useRef(layoutLocked);
+  layoutLockedRef.current = layoutLocked;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const onUpdateCardRef = useRef(onUpdateCard);
   onUpdateCardRef.current = onUpdateCard;
+  const onUpdateLayoutRef = useRef(onUpdateLayout);
+  onUpdateLayoutRef.current = onUpdateLayout;
+
+  const { bringToFront, onShapedHitChange } = useCardLayer(card.id);
+  const bringToFrontRef = useRef(bringToFront);
+  bringToFrontRef.current = bringToFront;
+  const onShapedHitChangeRef = useRef(onShapedHitChange);
+  onShapedHitChangeRef.current = onShapedHitChange;
+
+  const lastShapesRef = useRef<RelativeHitShape[] | undefined>(undefined);
+  const throttleTimerRef = useRef<number | null>(null);
+  const lastReportTsRef = useRef(0);
+  const pendingShapesRef = useRef<RelativeHitShape[] | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      onShapedHitChangeRef.current?.([]);
+    };
+  }, []);
 
   const [entryHtml, setEntryHtml] = useState<string | null>(null);
   const [entryError, setEntryError] = useState<string | null>(null);
@@ -285,6 +325,84 @@ function PluginSandboxFrame({
           });
           return { ok: true };
         },
+        hitRegionSetShapes: async (params) => {
+          const latest = cardRef.current;
+          const sanitized = sanitizeRelativeHitShapes(
+            params.shapes,
+            latest.desktopLayout.width,
+            latest.desktopLayout.height,
+          );
+          if (relativeShapesEqual(lastShapesRef.current, sanitized)) {
+            return { ok: true, count: sanitized.length };
+          }
+          lastShapesRef.current = sanitized;
+          const now = Date.now();
+          const flush = (nextShapes: RelativeHitShape[]) => {
+            lastReportTsRef.current = Date.now();
+            onShapedHitChangeRef.current?.(nextShapes);
+          };
+          const elapsed = now - lastReportTsRef.current;
+          if (elapsed >= 100) {
+            if (throttleTimerRef.current !== null) {
+              window.clearTimeout(throttleTimerRef.current);
+              throttleTimerRef.current = null;
+            }
+            pendingShapesRef.current = null;
+            flush(sanitized);
+          } else {
+            pendingShapesRef.current = sanitized;
+            if (throttleTimerRef.current === null) {
+              throttleTimerRef.current = window.setTimeout(() => {
+                throttleTimerRef.current = null;
+                if (pendingShapesRef.current) {
+                  const target = pendingShapesRef.current;
+                  pendingShapesRef.current = null;
+                  flush(target);
+                }
+              }, 100 - elapsed);
+            }
+          }
+          return { ok: true, count: sanitized.length };
+        },
+        cardRequestDrag: async (params) => {
+          if (layoutLockedRef.current || modeRef.current !== "desktop") {
+            return { moved: false };
+          }
+          const latest = cardRef.current;
+          const vpW = Math.max(window.innerWidth || 1280, 320);
+          const vpH = Math.max(window.innerHeight || 720, 240);
+          const dx = typeof params.dx === "number" && Number.isFinite(params.dx) ? params.dx : 0;
+          const dy = typeof params.dy === "number" && Number.isFinite(params.dy) ? params.dy : 0;
+          const rawX =
+            typeof params.xPct === "number" && Number.isFinite(params.xPct)
+              ? params.xPct * vpW
+              : latest.desktopLayout.xPct * vpW + dx;
+          const rawY =
+            typeof params.yPct === "number" && Number.isFinite(params.yPct)
+              ? params.yPct * vpH
+              : (latest.desktopLayout.canvasY ?? latest.desktopLayout.yPct * vpH) + dy;
+          const snappedX = Math.max(
+            0,
+            Math.min(vpW - latest.desktopLayout.width - 8, Math.round(rawX / 16) * 16),
+          );
+          const snappedY = Math.max(
+            8,
+            Math.min(vpH - 40, Math.round(rawY / 16) * 16),
+          );
+          const persist = params.persist === undefined ? true : Boolean(params.persist);
+          bringToFrontRef.current();
+          onUpdateLayoutRef.current(
+            latest.id,
+            {
+              ...latest.desktopLayout,
+              xPct: Number((snappedX / vpW).toFixed(4)),
+              yPct: Number((snappedY / vpH).toFixed(4)),
+              canvasY: snappedY,
+            },
+            persist,
+          );
+          return { moved: true };
+        },
       },
       "null",
     );
@@ -429,6 +547,14 @@ export function PluginCardHost({
     onModalOpenChange?.(configOpen);
   }, [configOpen, onModalOpenChange]);
 
+  const shellMode =
+    variant === "drawer" ? "standard" : (cardType?.shell ?? "standard");
+  const hitShapeMode =
+    variant === "drawer" ? "rect" : (cardType?.hitShape ?? "rect");
+  const dragMode =
+    variant === "drawer" ? "header" : (cardType?.dragMode ?? "header");
+  const resizable = cardType?.resizable ?? true;
+
   return (
     <>
       <CardShell
@@ -436,6 +562,10 @@ export function PluginCardHost({
         layoutLocked={layoutLocked}
         variant={variant}
         drawerAxis={drawerAxis}
+        shell={shellMode}
+        hitShape={hitShapeMode}
+        dragMode={dragMode}
+        resizable={resizable}
         onMoveInDrawer={onMoveInDrawer}
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
@@ -458,15 +588,26 @@ export function PluginCardHost({
       >
         <div className="h-full min-h-[120px]">
           <PluginErrorBoundary>
-            <PluginSandboxFrame
-              card={card}
-              plugin={plugin}
-              dockEdge={dockEdge}
-              mode={variant}
-              themeTokens={themeTokens}
-              forceThrowForTest={forceThrowForTest}
-              onUpdateCard={onUpdateCard}
-            />
+            {plugin && cardType?.rendering === "declarative" ? (
+              <DeclarativeCardHost
+                card={card}
+                plugin={plugin}
+                cardType={cardType}
+                themeTokens={themeTokens}
+              />
+            ) : (
+              <PluginSandboxFrame
+                card={card}
+                plugin={plugin}
+                dockEdge={dockEdge}
+                mode={variant}
+                layoutLocked={layoutLocked}
+                themeTokens={themeTokens}
+                forceThrowForTest={forceThrowForTest}
+                onUpdateCard={onUpdateCard}
+                onUpdateLayout={onUpdateLayout}
+              />
+            )}
           </PluginErrorBoundary>
         </div>
       </CardShell>
