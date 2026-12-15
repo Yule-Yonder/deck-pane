@@ -236,7 +236,7 @@ export function FloatingOrb({
     },
     {
       id: "align-desktop",
-      label: "重排紧凑布局",
+      label: "重置布局",
       ...coords["align-desktop"],
       onClick: onAlignDesktop,
       icon: (

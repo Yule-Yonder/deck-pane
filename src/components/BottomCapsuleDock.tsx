@@ -210,7 +210,7 @@ export function BottomCapsuleDock({
             className="px-2.5 py-1.5 rounded-xl hover:td-surface-hover flex items-center gap-1 cursor-pointer"
           >
             <Grid size={13} />
-            <span>重排布局</span>
+            <span>重置布局</span>
           </button>
           <button
             type="button"

@@ -82,7 +82,43 @@ pub struct ThemeLayoutPresetSpec {
     pub kind: String,
 }
 
-/// 主题插件贡献项（兼容 v1 tokens + css，并支持 v2 Theme Pack 形态扩展）
+/// 主题空间结构规格（由主题包自行声明：默认主题保留 organizer-left 左右分界，新主题可声明 none 取消分界）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeWorkspaceSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_mode: Option<String>,
+}
+
+/// 主题包开放的新增卡片落位策略规格
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemePlacementSpec {
+    /// "flow-top-left"（经典右栏左上向下） | "perimeter-spine"（贴边视觉脊线优先，留白中央视野）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
+    /// 贴边视觉脊线参考宽度（逻辑 px，仅 perimeter-spine 参考）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spine_width: Option<u32>,
+}
+
+/// 主题预设给各卡片类型的桌面形态规格（未设定时保持标准卡片，抽屉态自动回退 standard）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThemeCardAppearanceSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_shape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
+}
+
+/// 主题插件贡献项（兼容 v1 tokens + css，并支持 v2/v3 Theme Pack 形态扩展）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeContribution {
@@ -98,6 +134,12 @@ pub struct ThemeContribution {
     pub ambient: Option<ThemeAmbientSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_preset: Option<ThemeLayoutPresetSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<ThemeWorkspaceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<ThemePlacementSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_presets: Option<HashMap<String, ThemeCardAppearanceSpec>>,
 }
 
 /// 卡片类型插件贡献项
@@ -286,6 +328,64 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
                     "卡片 {} 的 drawerBehavior 非法: {drawer_behavior}",
                     card_type.type_id
                 ));
+            }
+        }
+    }
+    for theme in &manifest.contributes.themes {
+        if let Some(workspace) = &theme.workspace {
+            if let Some(split_mode) = workspace.split_mode.as_deref() {
+                if !matches!(split_mode, "organizer-left" | "none") {
+                    return Err(format!(
+                        "主题 {} 的 workspace.splitMode 非法: {split_mode}",
+                        theme.id
+                    ));
+                }
+            }
+        }
+        if let Some(placement) = &theme.placement {
+            if let Some(strategy) = placement.strategy.as_deref() {
+                if !matches!(strategy, "flow-top-left" | "perimeter-spine") {
+                    return Err(format!(
+                        "主题 {} 的 placement.strategy 非法: {strategy}",
+                        theme.id
+                    ));
+                }
+            }
+        }
+        if let Some(presets) = &theme.card_presets {
+            for (card_key, spec) in presets {
+                if let Some(variant) = spec.variant.as_deref() {
+                    if !matches!(variant, "standard" | "compact") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 variant 非法: {variant}",
+                            theme.id
+                        ));
+                    }
+                }
+                if let Some(shell) = spec.shell.as_deref() {
+                    if !matches!(shell, "standard" | "frameless" | "shaped") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 shell 非法: {shell}",
+                            theme.id
+                        ));
+                    }
+                }
+                if let Some(hit_shape) = spec.hit_shape.as_deref() {
+                    if !matches!(hit_shape, "rect" | "circle" | "ellipse" | "custom") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 hitShape 非法: {hit_shape}",
+                            theme.id
+                        ));
+                    }
+                }
+                if let Some(drag_mode) = spec.drag_mode.as_deref() {
+                    if !matches!(drag_mode, "header" | "body" | "handle") {
+                        return Err(format!(
+                            "主题 {} 中卡片 {card_key} 的 dragMode 非法: {drag_mode}",
+                            theme.id
+                        ));
+                    }
+                }
             }
         }
     }
@@ -557,6 +657,10 @@ mod tests {
                         },
                         "layoutPreset": {
                             "kind": "minimal-symmetric"
+                        },
+                        "placement": {
+                            "strategy": "perimeter-spine",
+                            "spineWidth": 396
                         }
                     },
                     {
@@ -572,6 +676,32 @@ mod tests {
             parse_and_validate_manifest(manifest_v2).expect("Theme Pack v2 与 v1 混合清单应通过");
         assert_eq!(parsed.contributes.themes.len(), 2);
         let v2 = &parsed.contributes.themes[0];
+        assert_eq!(
+            v2.placement.as_ref().and_then(|p| p.strategy.as_deref()),
+            Some("perimeter-spine")
+        );
+        assert_eq!(
+            v2.placement.as_ref().and_then(|p| p.spine_width),
+            Some(396)
+        );
+
+        let bad_placement = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.bad",
+            "name": "非法落位",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "themes": [{
+                    "id": "t1",
+                    "name": "t1",
+                    "tokens": "t.json",
+                    "css": "t.css",
+                    "placement": { "strategy": "random-invalid" }
+                }]
+            }
+        }"#;
+        assert!(parse_and_validate_manifest(bad_placement).is_err());
         assert_eq!(
             v2.surface.as_ref().and_then(|s| s.mode.as_deref()),
             Some("frameless")
@@ -656,5 +786,46 @@ mod tests {
             }
         }"##;
         assert!(parse_and_validate_manifest(bad_shell).is_err());
+    }
+
+    #[test]
+    fn validates_theme_card_presets_manifest() {
+        let raw = r##"{
+            "apiVersion": "1.0",
+            "id": "demo.theme",
+            "name": "theme",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "themes": [{
+                    "id": "sticker-frost",
+                    "name": "雪镜贴纸",
+                    "tokens": "tokens.json",
+                    "css": "theme.css",
+                    "workspace": { "splitMode": "none" },
+                    "cardPresets": {
+                        "mail": {
+                            "variant": "compact",
+                            "shell": "shaped",
+                            "hitShape": "rect",
+                            "dragMode": "body",
+                            "resizable": false
+                        }
+                    }
+                }]
+            }
+        }"##;
+        let parsed = parse_and_validate_manifest(raw).expect("合法的 theme cardPresets 应通过校验");
+        let presets = parsed.contributes.themes[0]
+            .card_presets
+            .as_ref()
+            .expect("应保留 cardPresets");
+        let mail = presets.get("mail").expect("应包含 mail preset");
+        assert_eq!(mail.variant.as_deref(), Some("compact"));
+        assert_eq!(mail.shell.as_deref(), Some("shaped"));
+        assert_eq!(mail.resizable, Some(false));
+
+        let bad_variant = raw.replace("\"compact\"", "\"giant\"");
+        assert!(parse_and_validate_manifest(&bad_variant).is_err());
     }
 }

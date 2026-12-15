@@ -189,12 +189,36 @@ describe("CardShell 与 PluginCardHost 异形外壳行为", () => {
     expect(sec.dataset.tdCardShell).toBe("shaped");
     expect(sec.dataset.tdHitShape).toBe("circle");
     expect(sec.getAttribute("data-hit-region")).toBe("shaped-card");
+    expect(sec.style.backgroundColor).toBe("transparent");
     expect(screen.queryByRole("separator", { name: "调整卡片尺寸" })).toBeNull();
 
     fireEvent.mouseEnter(sec);
-    expect(
-      screen.getByTestId("shaped-hover-toolbar").getAttribute("data-hit-region"),
-    ).toBe("card");
+    const hoverToolbar = screen.getByTestId("shaped-hover-toolbar");
+    expect(hoverToolbar.getAttribute("data-hit-region")).toBe("card");
+    // 默认锚定在卡片外侧上方（bottom-full），绝不压住卡片内部交互按钮
+    expect(hoverToolbar.className).toContain("bottom-full");
+    expect(hoverToolbar.className).toContain("pb-1.5");
+
+    // 卡片贴近屏幕上边缘时自动翻转到卡片外侧下方（top-full），防止裁切
+    rerender(
+      <CardShell
+        card={{
+          ...card,
+          desktopLayout: { ...card.desktopLayout, yPct: 0.01 },
+        }}
+        layoutLocked={false}
+        shell="shaped"
+        hitShape="circle"
+        resizable={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      >
+        <div>贴顶圆钟</div>
+      </CardShell>,
+    );
+    expect(screen.getByTestId("shaped-hover-toolbar").className).toContain("top-full");
+    expect(screen.getByTestId("shaped-hover-toolbar").className).toContain("pt-1.5");
 
     rerender(
       <CardShell
@@ -213,6 +237,40 @@ describe("CardShell 与 PluginCardHost 异形外壳行为", () => {
     const drawerSec = container.querySelector("section") as HTMLElement;
     expect(drawerSec.dataset.tdCardShell).toBe("standard");
     expect(drawerSec.dataset.tdHitShape).toBe("rect");
+  });
+
+  it("悬停异形卡片或展开选项菜单时临时抬升 z-index 高于邻近卡片且低于悬浮球(70)，离开后回落", () => {
+    const card = makeCard();
+    const { container } = render(
+      <CardLayerProvider
+        value={{
+          getCardZIndex: () => 21,
+          bringToFront: vi.fn(),
+        }}
+      >
+        <CardShell
+          card={card}
+          layoutLocked={false}
+          shell="shaped"
+          hitShape="rect"
+          resizable={false}
+          onUpdateCard={vi.fn()}
+          onUpdateLayout={vi.fn()}
+          onDeleteCard={vi.fn()}
+        >
+          <div>胶囊</div>
+        </CardShell>
+      </CardLayerProvider>,
+    );
+    const sec = container.querySelector("section") as HTMLElement;
+    expect(sec.style.zIndex).toBe("21");
+
+    fireEvent.mouseEnter(sec);
+    expect(Number(sec.style.zIndex)).toBeGreaterThanOrEqual(68);
+    expect(Number(sec.style.zIndex)).toBeLessThan(70);
+
+    fireEvent.mouseLeave(sec);
+    expect(sec.style.zIndex).toBe("21");
   });
 
   it("PluginCardHost 将 hitRegion.setShapes 上报转发到 CardLayerProvider.onShapedHitChange", async () => {

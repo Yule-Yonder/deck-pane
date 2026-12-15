@@ -34,6 +34,8 @@ interface CardContentProps {
   onDeleteCard: (cardId: string) => void;
   /** 跨卡写回待办（提醒卡编辑来源卡片时使用） */
   onPatchCard?: (cardId: string, todos: TodoEntry[]) => void;
+  /** 按用途分类将整理卡拆分为独立可折叠分区卡 */
+  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
 }
 
 /**
@@ -70,6 +72,7 @@ export function CardContent({
   onUpdateLayout,
   onDeleteCard,
   onPatchCard,
+  onSplitOrganizer,
 }: CardContentProps) {
   if (card.kind === "container") {
     return (
@@ -224,6 +227,7 @@ export function CardContent({
         card={card}
         plugin={plugin}
         onPatchCard={onPatchCard}
+        onSplitOrganizer={onSplitOrganizer}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}
         variant={variant}

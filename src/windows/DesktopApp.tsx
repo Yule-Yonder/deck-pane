@@ -10,12 +10,14 @@ import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
 
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
+import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { AmbientClock } from "../components/AmbientClock";
 import { BottomCapsuleDock } from "../components/BottomCapsuleDock";
 import { FloatingStack } from "../components/FloatingStack";
 import { OrbPluginSkin } from "../components/orb/OrbPluginSkin";
 import { pageThumbnails } from "../shared/pageThumbs";
 import {
+  AUTO_ORB_SKIN_ID,
   BUILTIN_ORB_SKIN_ID,
   resolveOrbSkinId,
   type OrbSkinAssets,
@@ -69,6 +71,7 @@ import {
   resolveEffectiveDesktopChrome,
   resolveThemeAppearance,
 } from "../shared/themeEngine";
+import type { LoadedTheme } from "../shared/ipc";
 
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 
@@ -204,6 +207,8 @@ export function DesktopApp() {
 
     plugins,
 
+    workspaceReady,
+
     activeTheme,
 
     galleryOpen,
@@ -231,6 +236,8 @@ export function DesktopApp() {
     handleAddStarterCards,
 
     handleApplyRecommendedLayout,
+
+    handleSwitchThemeLayout,
 
     handleCreateCard,
 
@@ -442,8 +449,9 @@ export function DesktopApp() {
       const relevant = mutations.some((mutation) => {
         if (mutation.type === "attributes") {
           return (
-            mutation.target instanceof Element &&
-            mutation.target.hasAttribute("data-hit-region")
+            mutation.attributeName === "data-hit-region" ||
+            (mutation.target instanceof Element &&
+              mutation.target.hasAttribute("data-hit-region"))
           );
         }
         if (mutation.type === "childList") {
@@ -582,20 +590,22 @@ export function DesktopApp() {
     [orbSkins, settings.orbStyle],
   );
   const effectiveOrbSkinId = useMemo(() => {
-    const themeOrb = themeAppearance.chrome.orbId;
-    if (
-      settings.orbStyle === BUILTIN_ORB_SKIN_ID &&
-      themeOrb &&
-      orbSkins.some(
-        (skin) =>
-          skin.id === themeOrb &&
-          (settings.enabledPlugins ?? []).includes(skin.pluginId),
-      )
-    ) {
-      return themeOrb;
+    if (persistedOrbSkinId === AUTO_ORB_SKIN_ID) {
+      const themeOrb = themeAppearance.chrome.orbId;
+      if (
+        themeOrb &&
+        orbSkins.some(
+          (skin) =>
+            skin.id === themeOrb &&
+            (settings.enabledPlugins ?? []).includes(skin.pluginId),
+        )
+      ) {
+        return themeOrb;
+      }
+      return BUILTIN_ORB_SKIN_ID;
     }
     return persistedOrbSkinId;
-  }, [orbSkins, persistedOrbSkinId, settings.enabledPlugins, settings.orbStyle, themeAppearance.chrome.orbId]);
+  }, [orbSkins, persistedOrbSkinId, settings.enabledPlugins, themeAppearance.chrome.orbId]);
   // 禁用插件不参与渲染：已安装但被禁用的皮肤保留存储值，渲染回退内置（不覆写选择）
   const activeOrbSkin = useMemo(
     () =>
@@ -646,13 +656,15 @@ export function DesktopApp() {
 
 
 
-  // 翻页几何：桌面整理卡占据左栏固定区，其右侧按页宽平移（卡片坐标零迁移）
+  // 翻页几何：是否锁定左侧整理区与左右分界，由当前主题包的 workspace.splitMode 决定；
+  // 默认经典主题（organizer-left）保留左栏固定区 + 右侧分页，自由画布/新主题（none）彻底取消分界线
+  const splitOrganizerEnabled = themeAppearance.workspace.splitMode !== "none";
 
-  const organizerCandidate = visibleCards.find(
-
-    (card) => card.pluginTypeId === "desktop-organizer",
-
-  );
+  const organizerCandidate = splitOrganizerEnabled
+    ? visibleCards.find(
+        (card) => card.pluginTypeId === "desktop-organizer",
+      )
+    : undefined;
 
   const organizerCard = organizerCandidate &&
     viewportWidth >= organizerCandidate.desktopLayout.xPct * viewportWidth + organizerCandidate.desktopLayout.width + 14 + 224 + 40
@@ -1593,12 +1605,20 @@ export function DesktopApp() {
     ],
   );
 
-  // 一键重排紧凑布局：归位左栏、按当前主题与微件安全区重排，并同步收紧多余空尾页
+  // 一键重置布局：归位左栏、重置回当前主题推荐的最佳布局与标准尺寸，并收紧多余空尾页
   const handleAlignDesktopCompact = useCallback(() => {
     setLeftPaneWidth(0);
+    const hasClockTemplate = plugins.some(
+      (plugin) =>
+        settings.enabledPlugins.includes(plugin.manifest.id) &&
+        plugin.manifest.contributes.cardTypes?.some(
+          (ct) => ct.typeId === "desktop-clock",
+        ),
+    );
     const arrangedCount = handleApplyRecommendedLayout({
       preset: themeAppearance.layoutPreset,
       safeInsets: desktopSafeInsets,
+      ensureClockCard: hasClockTemplate,
     });
     if (arrangedCount !== null) {
       setExplicitPages(arrangedCount);
@@ -1606,29 +1626,61 @@ export function DesktopApp() {
         goToPage(arrangedCount - 1, arrangedCount);
       }
     }
-  }, [desktopSafeInsets, goToPage, handleApplyRecommendedLayout, themeAppearance.layoutPreset]);
+  }, [
+    desktopSafeInsets,
+    goToPage,
+    handleApplyRecommendedLayout,
+    plugins,
+    settings.enabledPlugins,
+    themeAppearance.layoutPreset,
+  ]);
 
-  const prevThemeIdForPromptRef = useRef<string | null>(null);
-  const [layoutPresetPromptTheme, setLayoutPresetPromptTheme] = useState<{
-    themeId: string;
-    themeName: string;
-  } | null>(null);
+  const hasArmedThemeSwitchRef = useRef(false);
+  const prevThemeForSwitchRef = useRef<LoadedTheme | null>(null);
 
   useEffect(() => {
-    const prevThemeId = prevThemeIdForPromptRef.current;
-    prevThemeIdForPromptRef.current = activeTheme.id;
-    if (prevThemeId === null || prevThemeId === activeTheme.id) {
+    if (!workspaceReady) {
       return;
     }
-    if (themeAppearance.layoutPreset?.kind) {
-      setLayoutPresetPromptTheme({
-        themeId: activeTheme.id,
-        themeName: activeTheme.name,
-      });
-    } else {
-      setLayoutPresetPromptTheme(null);
+    if (!hasArmedThemeSwitchRef.current) {
+      hasArmedThemeSwitchRef.current = true;
+      prevThemeForSwitchRef.current = activeTheme;
+      return;
     }
-  }, [activeTheme.id, activeTheme.name, themeAppearance.layoutPreset?.kind]);
+    const prevTheme = prevThemeForSwitchRef.current;
+    prevThemeForSwitchRef.current = activeTheme;
+    if (!prevTheme || prevTheme.id === activeTheme.id) {
+      return;
+    }
+    setLeftPaneWidth(0);
+    const hasClockTemplate = plugins.some(
+      (plugin) =>
+        settings.enabledPlugins.includes(plugin.manifest.id) &&
+        plugin.manifest.contributes.cardTypes?.some(
+          (ct) => ct.typeId === "desktop-clock",
+        ),
+    );
+    const arrangedCount = handleSwitchThemeLayout({
+      prevTheme: { id: prevTheme.id, name: prevTheme.name },
+      nextTheme: activeTheme,
+      safeInsets: desktopSafeInsets,
+      ensureClockCard: hasClockTemplate,
+    });
+    if (arrangedCount !== null) {
+      setExplicitPages(arrangedCount);
+      if (currentPageRef.current >= arrangedCount) {
+        goToPage(arrangedCount - 1, arrangedCount);
+      }
+    }
+  }, [
+    workspaceReady,
+    activeTheme,
+    desktopSafeInsets,
+    goToPage,
+    handleSwitchThemeLayout,
+    plugins,
+    settings.enabledPlugins,
+  ]);
 
   const allCardsCollapsed = useMemo(
     () => visibleCards.length > 0 && visibleCards.every((card) => Boolean(card.collapsed)),
@@ -1679,6 +1731,86 @@ export function DesktopApp() {
     [activeTheme, settings.fontFamily, settings.fontScale],
   );
 
+  // 按分类拆分桌面整理卡：保留主卡为第一分类，其余非空分类就近纵向堆叠并写入撤销快照
+  const handleSplitOrganizer = useCallback(
+    (sourceCard: CardInstance, kinds: string[]) => {
+      const uniqueKinds = kinds.filter((k, idx) => kinds.indexOf(k) === idx);
+      if (uniqueKinds.length < 2) return;
+      const PARTITION_TITLES: Record<string, string> = {
+        app: "常用应用",
+        folder: "常用目录",
+        url: "常用网页",
+        file: "桌面文件",
+      };
+      const vpW = Math.max(320, viewportWidth);
+      const vpH = Math.max(240, viewportHeight);
+      const startX = Math.max(20, Math.round(sourceCard.desktopLayout.xPct * vpW));
+      const baseW = Math.min(380, Math.max(300, sourceCard.desktopLayout.width || 360));
+      const partH = 248;
+      let cursorY = sourceCard.desktopLayout.canvasY ?? Math.round(sourceCard.desktopLayout.yPct * vpH);
+      let cursorPage = sourceCard.desktopLayout.page ?? currentPageRef.current;
+
+      const nextCards = cards.map((item) => {
+        if (item.id !== sourceCard.id) return item;
+        const firstKind = uniqueKinds[0];
+        const nextLayout = {
+          ...item.desktopLayout,
+          width: baseW,
+          height: partH,
+          canvasY: cursorY,
+          yPct: Number((cursorY / vpH).toFixed(4)),
+        };
+        cursorY += partH + 14;
+        return {
+          ...item,
+          title: PARTITION_TITLES[firstKind] ?? item.title,
+          pluginConfig: {
+            ...(item.pluginConfig ?? {}),
+            categoryFilter: firstKind,
+          },
+          desktopLayout: nextLayout,
+        };
+      });
+
+      const created: CardInstance[] = uniqueKinds.slice(1).map((kind, i) => {
+        if (cursorY + partH > vpH - desktopSafeInsets.bottom) {
+          cursorPage = Math.min(MAX_DESKTOP_PAGES - 1, cursorPage + 1);
+          cursorY = desktopSafeInsets.top;
+        }
+        const y = cursorY;
+        cursorY += partH + 14;
+        return {
+          id: `organizer-${kind}-${Date.now().toString(36)}-${i}`,
+          kind: "plugin",
+          pluginTypeId: "desktop-organizer",
+          title: PARTITION_TITLES[kind] ?? "桌面分区",
+          items: [],
+          hidden: false,
+          hiddenInDrawer: sourceCard.hiddenInDrawer,
+          pinnedInDrawer: false,
+          appearanceVariant: sourceCard.appearanceVariant,
+          pluginConfig: {
+            ...(sourceCard.pluginConfig ?? {}),
+            categoryFilter: kind,
+          },
+          desktopLayout: {
+            xPct: Number((startX / vpW).toFixed(4)),
+            yPct: Number((y / vpH).toFixed(4)),
+            canvasY: y,
+            width: baseW,
+            height: partH,
+            page: cursorPage,
+          },
+          drawerOrder: cards.length + i,
+        };
+      });
+
+      handleBatchUpdateCards([...nextCards, ...created], "card_change");
+      setLeftPaneWidth(0);
+    },
+    [cards, desktopSafeInsets.bottom, desktopSafeInsets.top, handleBatchUpdateCards, setLeftPaneWidth, viewportHeight, viewportWidth],
+  );
+
   const renderDesktopCard = (card: CardInstance) => (
 
     <CardContent
@@ -1698,6 +1830,8 @@ export function DesktopApp() {
       layoutLocked={settings.layoutLocked}
 
       singleClickOpen={Boolean(settings.singleClickOpen)}
+
+      onSplitOrganizer={handleSplitOrganizer}
 
       onUpdateCard={(updated) => {
         const source = cards.find((item) => item.id === updated.id);
@@ -2021,43 +2155,6 @@ export function DesktopApp() {
 
 
 
-      {layoutPresetPromptTheme && !layoutNotice && (
-        <div
-          data-testid="theme-layout-preset-toast"
-          data-hit-region="modal"
-          style={{
-            borderColor: "var(--td-card-border)",
-            color: "var(--td-text-primary)",
-          }}
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-[78] flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-2xl border td-modal-surface shadow-xl text-xs max-w-[92vw]"
-        >
-          <span className="font-medium">
-            「{layoutPresetPromptTheme.themeName}」提供极简对称留白排版，是否一键应用？（旧布局将自动备份）
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="theme-preset-apply"
-              onClick={() => {
-                setLayoutPresetPromptTheme(null);
-                handleAlignDesktopCompact();
-              }}
-              className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-[var(--td-on-accent)] text-[0.6875rem] font-medium hover:brightness-110"
-            >
-              应用推荐排版
-            </button>
-            <button
-              type="button"
-              data-testid="theme-preset-dismiss"
-              onClick={() => setLayoutPresetPromptTheme(null)}
-              className="px-2.5 py-1 rounded-lg border td-border-soft td-surface-hover text-[0.6875rem] font-medium"
-            >
-              保持当前布局
-            </button>
-          </div>
-        </div>
-      )}
-
       {layoutNotice && (
 
         <div
@@ -2084,7 +2181,9 @@ export function DesktopApp() {
 
           <span className="font-medium">
 
-            已备份「{layoutNotice.entry.label}」，可在 设置 → 主题与外观 → 桌面布局记录 中恢复
+            {layoutNotice.reason === "theme_switch"
+              ? `已自动切换至「${activeTheme.name}」对应布局（已备份「${layoutNotice.entry.label}」）`
+              : `已备份「${layoutNotice.entry.label}」，可在 设置 → 主题与外观 → 桌面布局记录 中恢复`}
 
           </span>
 
@@ -2288,6 +2387,8 @@ export function DesktopApp() {
       />
 
       <DeckContextMenuHost />
+
+      <DeckTooltipHost />
 
     </main>
 

@@ -3,15 +3,27 @@ import type {
   LoadedPlugin,
   LoadedTheme,
   ThemeAmbientSpec,
+  ThemeCardAppearanceSpec,
   ThemeChromeKind,
   ThemeChromeVisibility,
   ThemeItemSurface,
   ThemeLayoutPresetSpec,
+  ThemePlacementStrategy,
+  ThemeSplitMode,
   ThemeSurfaceMode,
   ThemeSurfaceSpec,
   ThemeTileStyle,
 } from "./ipc";
-import type { AmbientClockMode, DesktopChromeMode, DockSettings } from "./types";
+import type {
+  AmbientClockMode,
+  CardDragMode,
+  CardHitShape,
+  CardInstance,
+  CardShellMode,
+  CardTypeContribution,
+  DesktopChromeMode,
+  DockSettings,
+} from "./types";
 
 /** 归一化后的主题包完整外观规格（所有字段均已兜底到默认值） */
 export interface ResolvedThemeAppearance {
@@ -22,45 +34,73 @@ export interface ResolvedThemeAppearance {
   };
   ambient: Required<ThemeAmbientSpec>;
   layoutPreset?: ThemeLayoutPresetSpec;
+  workspace: {
+    splitMode: ThemeSplitMode;
+  };
+  placement: {
+    strategy: ThemePlacementStrategy;
+    spineWidth?: number;
+  };
+  cardPresets?: Record<string, ThemeCardAppearanceSpec>;
 }
 
-/** 内置 3 套高颜主题兜底定义 */
-export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
-  {
-    id: "light-frosted",
-    name: "风格 A · 清爽浅色磨砂",
-    tokens: {
-      "--td-card-bg": "rgba(255, 255, 255, 0.66)",
-      "--td-card-border": "rgba(255, 255, 255, 0.78)",
-      "--td-card-radius": "14px",
-      "--td-text-primary": "#0f172a",
-      "--td-text-muted": "#475569",
-      "--td-text-secondary": "#1e293b",
-      "--td-warning": "#b45309",
-      "--td-on-accent": "#ffffff",
-      "--td-item-bg": "rgba(255, 255, 255, 0.56)",
-      "--td-scrim-rgb": "15 23 42",
-      "--td-scrim-base-alpha": "0.1",
-      "--td-accent": "#2563eb",
-      "--td-avatar-1": "#4f7cf0",
-      "--td-avatar-2": "#d98a3d",
-      "--td-avatar-3": "#2f8d83",
-      "--td-avatar-4": "#8b5cf6",
-      "--td-avatar-5": "#db2777",
-      "--td-avatar-6": "#64748b",
-      "--td-danger": "#e11d48",
-      "--td-success": "#0f766e",
-    },
-    css: "",
-    surface: {
-      mode: "card",
-      itemSurface: "pill",
-      tileStyle: "badge",
-      chromeVisibility: "always",
-    },
-    chrome: { kind: "orb" },
-    ambient: { clock: false, clockStyle: "regular", scrim: false },
+/** 单张卡片解析后的桌面/抽屉渲染形态 */
+export interface ResolvedCardPresentation {
+  variant: "standard" | "compact";
+  shell: CardShellMode;
+  hitShape: CardHitShape;
+  dragMode: CardDragMode;
+  resizable: boolean;
+}
+
+/** 方向 3「小智分区 + 异形微件贴纸」内置卡片默认形态映射 */
+export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceSpec> = {
+  "desktop-clock": {
+    variant: "compact",
+    shell: "shaped",
+    hitShape: "circle",
+    dragMode: "body",
+    resizable: false,
   },
+  mail: {
+    variant: "compact",
+    shell: "shaped",
+    hitShape: "rect",
+    dragMode: "body",
+    resizable: false,
+  },
+  "quick-commands": {
+    variant: "compact",
+    shell: "shaped",
+    hitShape: "rect",
+    dragMode: "body",
+    resizable: false,
+  },
+  "todo-list": {
+    variant: "standard",
+    shell: "standard",
+    hitShape: "rect",
+    dragMode: "header",
+    resizable: true,
+  },
+  vault: {
+    variant: "compact",
+    shell: "standard",
+    hitShape: "rect",
+    dragMode: "header",
+    resizable: true,
+  },
+  "desktop-organizer": {
+    variant: "compact",
+    shell: "standard",
+    hitShape: "rect",
+    dragMode: "header",
+    resizable: true,
+  },
+};
+
+/** 内置 2 套核心主题兜底定义（风格 B · 经典通透，风格 D · 极简无框雪镜） */
+export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
   {
     id: "adaptive-clear",
     name: "风格 B · 自适应通透玻璃",
@@ -95,98 +135,74 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
     },
     chrome: { kind: "orb" },
     ambient: { clock: false, clockStyle: "regular", scrim: false },
-  },
-  {
-    id: "soft-mica",
-    name: "风格 C · 温和深灰云母",
-    tokens: {
-      "--td-card-bg": "rgba(34, 40, 52, 0.72)",
-      "--td-card-border": "rgba(255, 255, 255, 0.14)",
-      "--td-card-radius": "14px",
-      "--td-text-primary": "#f1f5f9",
-      "--td-text-muted": "#94a3b8",
-      "--td-text-secondary": "#cbd5e1",
-      "--td-warning": "#fbbf24",
-      "--td-on-accent": "#0b1220",
-      "--td-item-bg": "rgba(255, 255, 255, 0.06)",
-      "--td-scrim-rgb": "255 255 255",
-      "--td-scrim-base-alpha": "0.12",
-      "--td-accent": "#38bdf8",
-      "--td-avatar-1": "#7aa2ff",
-      "--td-avatar-2": "#ffb27a",
-      "--td-avatar-3": "#6fd3c7",
-      "--td-avatar-4": "#c4b5fd",
-      "--td-avatar-5": "#f9a8d4",
-      "--td-avatar-6": "#94a3b8",
-      "--td-danger": "#fb7185",
-      "--td-success": "#2dd4bf",
-    },
-    css: "",
-    surface: {
-      mode: "card",
-      itemSurface: "pill",
-      tileStyle: "badge",
-      chromeVisibility: "always",
-    },
-    chrome: { kind: "orb" },
-    ambient: { clock: false, clockStyle: "regular", scrim: false },
+    layoutPreset: { kind: "classic-bento" },
+    workspace: { splitMode: "organizer-left" },
+    placement: { strategy: "flow-top-left" },
   },
   {
     id: "minimal-frameless",
     name: "风格 D · 极简无框雪镜",
     tokens: {
-      "--td-card-bg": "rgba(15, 23, 42, 0.72)",
-      "--td-card-border": "rgba(255, 255, 255, 0.16)",
-      "--td-card-radius": "18px",
-      "--td-card-shadow": "none",
-      "--td-hover-card-bg": "rgba(15, 23, 42, 0.44)",
-      "--td-hover-card-border": "rgba(255, 255, 255, 0.18)",
-      "--td-text-shadow": "0 2px 8px rgba(15, 23, 42, 0.62)",
-      "--td-text-primary": "#ffffff",
-      "--td-text-secondary": "#e2e8f0",
-      "--td-text-muted": "#cbd5e1",
-      "--td-item-bg": "rgba(255, 255, 255, 0.08)",
-      "--td-item-border": "transparent",
+      "--td-card-bg": "rgba(246, 250, 255, 0.84)",
+      "--td-card-border": "rgba(255, 255, 255, 0.92)",
+      "--td-card-radius": "20px",
+      "--td-card-shadow": "0 14px 34px rgba(15, 32, 58, 0.14)",
+      "--td-hover-card-bg": "rgba(255, 255, 255, 0.92)",
+      "--td-hover-card-border": "rgba(2, 132, 199, 0.45)",
+      "--td-text-shadow": "none",
+      "--td-text-primary": "#0f172a",
+      "--td-text-secondary": "#334155",
+      "--td-text-muted": "#64748b",
+      "--td-item-bg": "rgba(255, 255, 255, 0.68)",
+      "--td-item-border": "rgba(15, 23, 42, 0.08)",
       "--td-item-radius": "12px",
-      "--td-scrim-rgb": "255 255 255",
-      "--td-scrim-base-alpha": "0.14",
-      "--td-accent": "#38bdf8",
-      "--td-warning": "#fbbf24",
-      "--td-on-accent": "#0b1220",
-      "--td-avatar-1": "#7aa2ff",
-      "--td-avatar-2": "#ffb27a",
-      "--td-avatar-3": "#6fd3c7",
-      "--td-avatar-4": "#c4b5fd",
-      "--td-avatar-5": "#f9a8d4",
-      "--td-avatar-6": "#94a3b8",
-      "--td-danger": "#fb7185",
-      "--td-success": "#2dd4bf",
+      "--td-scrim-rgb": "15 23 42",
+      "--td-scrim-base-alpha": "0.08",
+      "--td-accent": "#0284c7",
+      "--td-warning": "#b45309",
+      "--td-on-accent": "#ffffff",
+      "--td-avatar-1": "#0284c7",
+      "--td-avatar-2": "#c2410c",
+      "--td-avatar-3": "#0f766e",
+      "--td-avatar-4": "#7c3aed",
+      "--td-avatar-5": "#be185d",
+      "--td-avatar-6": "#475569",
+      "--td-danger": "#e11d48",
+      "--td-success": "#0f766e",
     },
     css: "",
     surface: {
-      mode: "frameless",
+      mode: "minimal",
       itemSurface: "bare",
       tileStyle: "icon-only",
       chromeVisibility: "hover",
     },
     chrome: {
-      kind: "bottom-dock",
+      kind: "orb",
       orbId: "builtin.orb-halo",
     },
     ambient: {
-      clock: true,
-      clockStyle: "thin",
+      clock: false,
+      clockStyle: "regular",
       scrim: false,
     },
     layoutPreset: {
       kind: "minimal-symmetric",
     },
+    workspace: {
+      splitMode: "none",
+    },
+    placement: {
+      strategy: "perimeter-spine",
+      spineWidth: 396,
+    },
+    cardPresets: MINIMAL_FRAMELESS_CARD_PRESETS,
   },
 ];
 
 /** 全局设置默认对象（供桌面、抽屉与设置窗口统一复用） */
 export const DEFAULT_DOCK_SETTINGS: DockSettings = {
-  themeId: "light-frosted",
+  themeId: "adaptive-clear",
   dockEdge: "right",
   drawerTrigger: "both",
   hoverDebounceMs: 120,
@@ -195,13 +211,13 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   layoutLocked: false,
   autostart: false,
   singleClickOpen: false,
-  cardOpacity: 0.66,
+  cardOpacity: 0.34,
   privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
   orbPosition: {
     xPct: 0.94,
     yPct: 0.85,
   },
-  orbStyle: "builtin.orb-stack",
+  orbStyle: "auto",
   desktopChromeMode: "auto",
   ambientClock: "auto",
   hotkeys: {
@@ -606,6 +622,145 @@ export function resolveThemeAppearance(theme?: LoadedTheme | null): ResolvedThem
       scrim: Boolean(theme?.ambient?.scrim),
     },
     layoutPreset: theme?.layoutPreset,
+    workspace: {
+      splitMode:
+        theme?.workspace?.splitMode === "none" ? "none" : "organizer-left",
+    },
+    placement: {
+      strategy:
+        theme?.placement?.strategy === "perimeter-spine"
+          ? "perimeter-spine"
+          : "flow-top-left",
+      spineWidth: theme?.placement?.spineWidth,
+    },
+    cardPresets: theme?.cardPresets,
+  };
+}
+
+/**
+ * 结合当前主题包 `cardPresets` 与 `placement.spineWidth` 计算新建卡片在当前主题下的初始宽高。
+ */
+export function resolveNewCardSizeForTheme(
+  draft: { kind: string; pluginTypeId?: string; defaultSize: { width: number; height: number } },
+  appearance?: ResolvedThemeAppearance | null,
+): { width: number; height: number } {
+  const key = draft.pluginTypeId ?? draft.kind;
+  const preset = appearance?.cardPresets?.[key];
+  if (preset?.variant === "compact") {
+    const compactSize = recommendedSizeForCardVariant(
+      {
+        kind: draft.kind as CardInstance["kind"],
+        pluginTypeId: draft.pluginTypeId,
+        desktopLayout: { xPct: 0, yPct: 0, width: draft.defaultSize.width, height: draft.defaultSize.height },
+      },
+      "compact",
+    );
+    if (compactSize) {
+      return compactSize;
+    }
+  }
+  const spineW =
+    appearance?.placement.strategy === "perimeter-spine"
+      ? appearance.placement.spineWidth
+      : undefined;
+  if (spineW && key !== "desktop-organizer") {
+    return {
+      width: spineW,
+      height: Math.min(draft.defaultSize.height, 220),
+    };
+  }
+  return draft.defaultSize;
+}
+
+const COMPACT_CAPABLE_KEYS = new Set<string>(Object.keys(MINIMAL_FRAMELESS_CARD_PRESETS));
+
+/** 是否支持「贴纸紧凑 / 完整卡片」单卡外观切换 */
+export function supportsCompactCardVariant(card: Pick<CardInstance, "kind" | "pluginTypeId">): boolean {
+  const key = card.pluginTypeId ?? card.kind;
+  return COMPACT_CAPABLE_KEYS.has(key);
+}
+
+/** 切换单卡「贴纸紧凑 / 完整卡片」时的推荐尺寸（避免 52px 胶囊切回完整态后高度不够） */
+export function recommendedSizeForCardVariant(
+  card: Pick<CardInstance, "kind" | "pluginTypeId" | "desktopLayout">,
+  targetVariant: "standard" | "compact",
+): { width: number; height: number } | null {
+  const key = card.pluginTypeId ?? card.kind;
+  if (targetVariant === "compact") {
+    if (key === "desktop-clock") return { width: 192, height: 192 };
+    if (key === "vault") return { width: 192, height: 192 };
+    if (key === "mail") return { width: 396, height: 56 };
+    if (key === "quick-commands") return { width: 396, height: 56 };
+    if (key === "todo-list") return { width: 396, height: 220 };
+    if (key === "desktop-organizer") return { width: 440, height: 408 };
+    return null;
+  }
+  if (key === "mail") return { width: 340, height: 340 };
+  if (key === "quick-commands") return { width: 320, height: 280 };
+  if (key === "todo-list") return { width: 340, height: 360 };
+  if (key === "vault") return { width: 320, height: 260 };
+  return null;
+}
+
+/** 解析单卡当前实际生效的形态、壳体、命中轮廓与拖拽交互 */
+export function resolveCardPresentation(
+  card: Pick<CardInstance, "kind" | "pluginTypeId" | "appearanceVariant">,
+  appearance?: ResolvedThemeAppearance | null,
+  containerVariant: "desktop" | "drawer" = "desktop",
+  cardType?: Pick<CardTypeContribution, "shell" | "hitShape" | "dragMode" | "resizable">,
+): ResolvedCardPresentation {
+  if (containerVariant === "drawer") {
+    return {
+      variant: "standard",
+      shell: "standard",
+      hitShape: "rect",
+      dragMode: "header",
+      resizable: true,
+    };
+  }
+
+  const key = card.pluginTypeId ?? card.kind;
+  const themePreset = appearance?.cardPresets?.[key];
+  const compactFallback = MINIMAL_FRAMELESS_CARD_PRESETS[key];
+
+  if (card.appearanceVariant === "standard") {
+    return {
+      variant: "standard",
+      shell: cardType?.shell === "shaped" && !compactFallback ? "shaped" : "standard",
+      hitShape: cardType?.shell === "shaped" && !compactFallback ? (cardType.hitShape ?? "rect") : "rect",
+      dragMode: cardType?.shell === "shaped" && !compactFallback ? (cardType.dragMode ?? "header") : "header",
+      resizable: cardType?.resizable ?? true,
+    };
+  }
+
+  if (card.appearanceVariant === "compact") {
+    const spec = themePreset?.variant === "compact" ? themePreset : compactFallback;
+    return {
+      variant: compactFallback || themePreset ? "compact" : "standard",
+      shell: spec?.shell ?? cardType?.shell ?? "standard",
+      hitShape: spec?.hitShape ?? cardType?.hitShape ?? "rect",
+      dragMode: spec?.dragMode ?? cardType?.dragMode ?? "header",
+      resizable: spec?.resizable ?? cardType?.resizable ?? true,
+    };
+  }
+
+  // auto：跟随主题预设，缺省沿用卡片/插件自身声明
+  if (themePreset) {
+    return {
+      variant: themePreset.variant === "compact" ? "compact" : "standard",
+      shell: themePreset.shell ?? cardType?.shell ?? "standard",
+      hitShape: themePreset.hitShape ?? cardType?.hitShape ?? "rect",
+      dragMode: themePreset.dragMode ?? cardType?.dragMode ?? "header",
+      resizable: themePreset.resizable ?? cardType?.resizable ?? true,
+    };
+  }
+
+  return {
+    variant: "standard",
+    shell: cardType?.shell ?? "standard",
+    hitShape: cardType?.hitShape ?? "rect",
+    dragMode: cardType?.dragMode ?? "header",
+    resizable: cardType?.resizable ?? true,
   };
 }
 

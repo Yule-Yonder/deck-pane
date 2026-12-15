@@ -1,6 +1,7 @@
 // 视口翻页几何：页数 / 整页平移偏移 / 骑缝吸附 / 抽屉分页切片 / 多页自动落位与删空页重排
 import { resolveSafeInsets, type SafeInsets } from "./layoutEngine";
 import { findSmartSlot, type SmartRect } from "./smartSlot";
+import type { ThemePlacementSpec } from "./ipc";
 import type { CardInstance } from "./types";
 
 /** 桌面最大页数上限 */
@@ -126,13 +127,62 @@ export interface CrossPageSlotInput {
   getOccupied: (page: number) => SmartRect[];
   /** 期望放置的卡片尺寸 */
   desired: { width: number; height: number };
+  /** 主题开放的新建卡片落位策略（默认 flow-top-left） */
+  placement?: ThemePlacementSpec;
   /** 最大允许页数上限，默认 MAX_DESKTOP_PAGES */
   maxPages?: number;
 }
 
 /**
- * 纯横向多页智能选位：优先放当前页一屏内；放不下自动顺序流转到后续页（自动开新页），
- * 后续页全满再回溯更早的空页，避免无限纵向拉长页面。
+ * 贴边视觉脊线落位（perimeter-spine）：先沿右侧脊线垂直向下查找空位，其次左侧边带，最后才考虑其它空区，保护中央壁纸视野。
+ */
+function findPerimeterEdgeSlot(
+  pageWidth: number,
+  pageHeight: number,
+  occupied: SmartRect[],
+  desired: { width: number; height: number },
+  spineWidth = 396,
+): SmartRect | null {
+  const marginX = 28;
+  const marginY = 24;
+  const gap = 14;
+  const step = 16;
+  const w = Math.min(desired.width, Math.max(120, pageWidth - marginX * 2));
+  const h = Math.min(desired.height, Math.max(48, pageHeight - marginY * 2));
+  const maxY = pageHeight - marginY - h;
+  if (maxY < marginY) {
+    return null;
+  }
+
+  const hitsOccupied = (cand: SmartRect) =>
+    occupied.some(
+      (r) =>
+        cand.x < r.x + r.width + gap &&
+        cand.x + cand.width + gap > r.x &&
+        cand.y < r.y + r.height + gap &&
+        cand.y + cand.height + gap > r.y,
+    );
+
+  // 1) 右侧脊线列（对齐右边距，或对齐脊线起点）
+  const rightSpineLeft = Math.max(marginX, pageWidth - marginX - Math.max(w, Math.min(spineWidth, w)));
+  const candidateXs = [rightSpineLeft, marginX].filter(
+    (x, idx, arr) => x >= marginX && x + w <= pageWidth - marginX && arr.indexOf(x) === idx,
+  );
+
+  for (const x of candidateXs) {
+    for (let y = marginY; y <= maxY; y += step) {
+      const cand: SmartRect = { x, y, width: w, height: h };
+      if (!hitsOccupied(cand)) {
+        return cand;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 纯横向多页智能选位：默认按当前页左上向下寻找空位，支持主题包声明 `perimeter-spine` 贴边脊线落位；
+ * 放不下自动流转到后续页（最多 MAX_DESKTOP_PAGES），保护中央视野与已有卡片。
  */
 export function findCrossPageSlot(
   input: CrossPageSlotInput,
@@ -148,6 +198,21 @@ export function findCrossPageSlot(
   }
 
   const usableHeight = Math.max(200, input.pageHeight);
+  if (input.placement?.strategy === "perimeter-spine") {
+    for (const page of order) {
+      const slot = findPerimeterEdgeSlot(
+        input.pageWidth,
+        usableHeight,
+        input.getOccupied(page),
+        input.desired,
+        input.placement.spineWidth,
+      );
+      if (slot) {
+        return { page, slot };
+      }
+    }
+  }
+
   for (const page of order) {
     const slot = findSmartSlot(
       { width: input.pageWidth, height: usableHeight },
@@ -318,6 +383,7 @@ export function arrangeCompactPagedLayout(
   cards: readonly CardInstance[],
   vp: { width: number; height: number },
   safeInsets?: SafeInsets,
+  options?: { disableSplitPane?: boolean },
 ): { cards: CardInstance[]; pageCount: number } | null {
   const vpW = Math.max(320, Math.round(vp.width));
   const vpH = Math.max(240, Math.round(vp.height));
@@ -334,7 +400,7 @@ export function arrangeCompactPagedLayout(
   const organizer = cards.find(
     (c) => !c.hidden && c.pluginTypeId === "desktop-organizer",
   );
-  const useFixedLeftPane = Boolean(organizer && vpW >= 960);
+  const useFixedLeftPane = !options?.disableSplitPane && Boolean(organizer && vpW >= 960);
 
   let organizerLayout: CardInstance["desktopLayout"] | null = null;
   let rightLeft = leftInset;
@@ -430,15 +496,13 @@ export function arrangeCompactPagedLayout(
     }
 
     for (const card of bucket) {
-      // 严格保留用户自定义宽高，仅当超出当前视口单页可用空间时才做边界夹取
-      const cardW = Math.max(
-        COMPACT_MIN_CARD_W,
-        Math.min(rightWidth, Math.round(card.desktopLayout.width || 320)),
-      );
-      const cardH = Math.max(
-        COMPACT_MIN_CARD_H,
-        Math.min(usableHeight, Math.round(card.desktopLayout.height || 240)),
-      );
+      // 保留用户自定义宽高；对圆形/胶囊贴纸类超紧凑尺寸（148×148 / 52px 高）免除 224×176 强制拉伸
+      const rawW = Math.round(card.desktopLayout.width || 320);
+      const rawH = Math.round(card.desktopLayout.height || 240);
+      const minW = rawW >= 120 && rawW < COMPACT_MIN_CARD_W ? rawW : COMPACT_MIN_CARD_W;
+      const minH = rawH >= 44 && rawH < COMPACT_MIN_CARD_H ? rawH : COMPACT_MIN_CARD_H;
+      const cardW = Math.max(minW, Math.min(rightWidth, rawW));
+      const cardH = Math.max(minH, Math.min(usableHeight, rawH));
 
       let placedPage = -1;
       let placedRect: CompactRect | null = null;
@@ -510,8 +574,94 @@ export function arrangeCompactPagedLayout(
 }
 
 /**
- * 极简留白对称布局（Theme Pack v2 `minimal-symmetric` 预设）：
- * 左侧整理卡收拢为精致图标栏、顶部留出居中环境时钟区、底部预留控制岛，其余卡片优先靠右列齐整垂落，留白中央视景。
+ * 经典主题（A/B/C 等 `classic-bento`）推荐布局与标准尺寸恢复纯函数：
+ * 1. 保留并放大左侧桌面整理区（约 46% 宽），右侧双列标准尺寸展示工具/待办/随笔/剪贴板/命令台；
+ * 2. 将极简雪镜主题留下的超窄贴纸尺寸恢复为标准可读尺寸；
+ * 3. 自动暂时隐藏仅用于雪镜主题的 `desktop-clock` 时钟卡片（保留数据，切回 D 时可自动恢复）。
+ */
+export function arrangeClassicBentoLayout(
+  cards: readonly CardInstance[],
+  vp: { width: number; height: number },
+  safeInsets?: SafeInsets,
+): { cards: CardInstance[]; pageCount: number } | null {
+  const insets = resolveSafeInsets(safeInsets);
+  const vpW = Math.max(320, Math.round(vp.width));
+  const vpH = Math.max(240, Math.round(vp.height));
+  const usableH = Math.max(COMPACT_MIN_CARD_H, vpH - insets.top - insets.bottom);
+  const snap16 = (val: number) => Math.max(16, Math.round(val / 16) * 16);
+  const clamp = (val: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, val));
+
+  const hasOrganizer = cards.some(
+    (c) => !c.hidden && c.pluginTypeId === "desktop-organizer",
+  );
+  const useLeftPane = hasOrganizer && vpW >= 960;
+  const leftW = snap16(clamp(vpW * 0.46, 448, Math.max(448, vpW - 560)));
+  const leftH = snap16(clamp(usableH, 480, usableH));
+  const rightAvailW = Math.max(
+    COMPACT_MIN_CARD_W,
+    vpW - (useLeftPane ? insets.left + leftW + COMPACT_GAP : insets.left) - insets.right,
+  );
+  const colW = snap16(clamp((rightAvailW - COMPACT_GAP) / 2, 240, 380));
+
+  const normalized = cards.map((card) => {
+    const key = card.pluginTypeId ?? card.kind;
+    if (key === "desktop-clock") {
+      return card.hidden ? card : { ...card, hidden: true };
+    }
+    if (card.hidden || card.appearanceVariant === "compact") {
+      return card;
+    }
+
+    let nextW = card.desktopLayout.width;
+    let nextH = card.desktopLayout.height;
+    if (key === "desktop-organizer") {
+      nextW = leftW;
+      nextH = leftH;
+    } else if (key === "todo-list") {
+      nextW = colW;
+      nextH = snap16(clamp(vpH * 0.37, 256, 336));
+    } else if (key === "container") {
+      nextW = colW;
+      nextH = snap16(clamp(vpH * 0.48, 288, 416));
+    } else if (key === "notes") {
+      nextW = colW;
+      nextH = snap16(clamp(vpH * 0.27, 224, 304));
+    } else if (key === "clipboard-history") {
+      nextW = colW;
+      nextH = snap16(clamp(vpH * 0.27, 224, 304));
+    } else if (key === "quick-commands") {
+      nextW = Math.min(rightAvailW, Math.max(colW, 304));
+      nextH = 272;
+    } else if (key === "mail") {
+      nextW = Math.min(rightAvailW, Math.max(colW, 336));
+      nextH = 352;
+    } else {
+      nextW = Math.min(
+        rightAvailW,
+        Math.max(colW, card.desktopLayout.width < 240 ? colW : card.desktopLayout.width),
+      );
+      nextH = Math.min(
+        usableH,
+        Math.max(224, card.desktopLayout.height < 180 ? 240 : card.desktopLayout.height),
+      );
+    }
+
+    if (nextW === card.desktopLayout.width && nextH === card.desktopLayout.height) {
+      return card;
+    }
+    return {
+      ...card,
+      desktopLayout: { ...card.desktopLayout, width: nextW, height: nextH },
+    };
+  });
+
+  return arrangeCompactPagedLayout(normalized, vp, insets);
+}
+
+/**
+ * 极简贴纸环绕布局（Theme Pack v3 `minimal-symmetric` 预设）：
+ * 左侧整理卡收紧高度消除大面积留白；右侧对齐圆形时钟、轻量化待办、邮箱胶囊条与命令胶囊带，留白中央视景。
  */
 export function arrangeMinimalSymmetricLayout(
   cards: readonly CardInstance[],
@@ -524,64 +674,206 @@ export function arrangeMinimalSymmetricLayout(
     left: safeInsets?.left ?? 28,
     right: safeInsets?.right ?? 28,
   });
-  const compact = arrangeCompactPagedLayout(cards, vp, insets);
-  if (!compact) return null;
-
   const vpW = Math.max(320, Math.round(vp.width));
   const vpH = Math.max(240, Math.round(vp.height));
   const usableH = Math.max(COMPACT_MIN_CARD_H, vpH - insets.top - insets.bottom);
   const viewportKey = `${vpW}x${vpH}`;
 
-  // 只对单右列场景做右对齐靠边精修（中景留白），多列高密度页保持紧凑不重叠
-  const organizer = compact.cards.find(
-    (c) => !c.hidden && c.pluginTypeId === "desktop-organizer",
+  // 对非强制 standard 的卡片应用统一和谐的右脊（396px）与左整理区（440×408，窄屏自适夹取）建议尺寸
+  const RIGHT_SPINE_W = 396;
+  const ORG_TARGET_W = Math.min(
+    440,
+    Math.max(340, vpW - insets.left - insets.right - RIGHT_SPINE_W - 64),
   );
-  const adjusted = compact.cards.map((card) => {
-    if (card.hidden || card.id === organizer?.id) return card;
-    const p = card.desktopLayout.page ?? 0;
-    const samePage = compact.cards.filter(
-      (c) => !c.hidden && c.id !== organizer?.id && (c.desktopLayout.page ?? 0) === p,
-    );
-    const totalH = samePage.reduce(
-      (sum, c, idx) => sum + c.desktopLayout.height + (idx > 0 ? COMPACT_GAP : 0),
-      0,
-    );
-    if (totalH > usableH || samePage.length > 3) {
+  const normalized = cards.map((card) => {
+    if (card.hidden || card.appearanceVariant === "standard") return card;
+    const key = card.pluginTypeId ?? card.kind;
+    let nextW = card.desktopLayout.width;
+    let nextH = card.desktopLayout.height;
+    if (key === "desktop-clock") {
+      nextW = 192;
+      nextH = 192;
+    } else if (key === "vault") {
+      nextW = 192;
+      nextH = 192;
+    } else if (key === "mail") {
+      nextW = RIGHT_SPINE_W;
+      nextH = 56;
+    } else if (key === "quick-commands") {
+      nextW = RIGHT_SPINE_W;
+      nextH = 56;
+    } else if (key === "todo-list") {
+      nextW = RIGHT_SPINE_W;
+      nextH = 220;
+    } else if (key === "desktop-organizer") {
+      nextW = ORG_TARGET_W;
+      nextH = Math.min(408, usableH);
+    } else {
+      nextW = RIGHT_SPINE_W;
+      nextH = Math.min(220, Math.max(196, nextH || 196));
+    }
+    if (nextW === card.desktopLayout.width && nextH === card.desktopLayout.height) {
       return card;
     }
-    const ordered = [...samePage].sort(
-      (a, b) =>
-        (a.desktopLayout.canvasY ?? a.desktopLayout.yPct * vpH) -
-        (b.desktopLayout.canvasY ?? b.desktopLayout.yPct * vpH),
-    );
-    let cursorY = insets.top;
-    for (const item of ordered) {
-      if (item.id === card.id) {
-        const rightW = Math.min(340, Math.max(COMPACT_MIN_CARD_W, card.desktopLayout.width));
-        const rightX = Math.max(insets.left, vpW - rightW - insets.right);
-        const layout: CardInstance["desktopLayout"] = {
-          ...card.desktopLayout,
-          xPct: Number((rightX / vpW).toFixed(4)),
-          yPct: Number((cursorY / vpH).toFixed(4)),
-          canvasY: cursorY,
-          width: rightW,
-        };
-        return {
-          ...card,
-          desktopLayout: layout,
-          desktopLayoutsByViewport: {
-            ...(card.desktopLayoutsByViewport ?? {}),
-            [viewportKey]: { ...layout },
-          },
-        };
-      }
-      cursorY += item.desktopLayout.height + COMPACT_GAP;
-    }
-    return card;
+    return {
+      ...card,
+      desktopLayout: { ...card.desktopLayout, width: nextW, height: nextH },
+    };
   });
 
-  return {
-    cards: adjusted,
-    pageCount: compact.pageCount,
-  };
+  const compact = arrangeCompactPagedLayout(normalized, vp, insets, {
+    disableSplitPane: true,
+  });
+  if (!compact) return null;
+
+  const organizerCards = compact.cards.filter(
+    (c) => !c.hidden && c.pluginTypeId === "desktop-organizer",
+  );
+  const organizerIds = new Set(organizerCards.map((c) => c.id));
+  const adjusted = [...compact.cards];
+  const rightAreaCards = adjusted.filter((c) => !c.hidden && !organizerIds.has(c.id));
+
+  // Page 0 左区整理卡（非锁定分界，可自由移动/翻页）+ 右侧 396px 对齐视觉脊线
+  const page0Cards = rightAreaCards.filter((c) => (c.desktopLayout.page ?? 0) === 0);
+  const firstOrganizer = organizerCards[0];
+  const leftAnchorW = firstOrganizer ? Math.min(ORG_TARGET_W, vpW - insets.left - insets.right) : 0;
+  const organizerRight = firstOrganizer ? insets.left + leftAnchorW : insets.left;
+  const rightAvailW = vpW - organizerRight - COMPACT_GAP - insets.right;
+
+  const updates = new Map<string, CardInstance["desktopLayout"]>();
+  if (organizerCards.length > 0 && vpW >= 960) {
+    let leftY = insets.top;
+    let leftPage = 0;
+    for (const orgCard of organizerCards) {
+      const h = orgCard.desktopLayout.height;
+      if (leftY + h > vpH - insets.bottom && leftPage < MAX_DESKTOP_PAGES - 1) {
+        leftPage += 1;
+        leftY = insets.top;
+      }
+      updates.set(orgCard.id, {
+        ...orgCard.desktopLayout,
+        page: leftPage,
+        xPct: Number((insets.left / vpW).toFixed(4)),
+        yPct: Number((leftY / vpH).toFixed(4)),
+        canvasY: leftY,
+        width: leftAnchorW,
+      });
+      leftY += h + 12;
+    }
+  }
+
+  if (page0Cards.length > 0 && rightAvailW >= RIGHT_SPINE_W) {
+    const clockCard = page0Cards.find((c) => (c.pluginTypeId ?? c.kind) === "desktop-clock");
+    const vaultCard = page0Cards.find(
+      (c) => (c.pluginTypeId ?? c.kind) === "vault" && c.appearanceVariant !== "standard",
+    );
+    const pairSideBySide = Boolean(
+      clockCard &&
+        vaultCard &&
+        rightAvailW >= clockCard.desktopLayout.width + 12 + vaultCard.desktopLayout.width,
+    );
+
+    let cursorY = insets.top;
+
+    if (pairSideBySide && clockCard && vaultCard) {
+      const spineX = Math.max(organizerRight + COMPACT_GAP, vpW - RIGHT_SPINE_W - insets.right);
+      const vaultSide = clockCard.desktopLayout.height;
+      const vaultX = spineX + clockCard.desktopLayout.width + 12;
+      updates.set(clockCard.id, {
+        ...clockCard.desktopLayout,
+        page: 0,
+        xPct: Number((spineX / vpW).toFixed(4)),
+        yPct: Number((cursorY / vpH).toFixed(4)),
+        canvasY: cursorY,
+      });
+      updates.set(vaultCard.id, {
+        ...vaultCard.desktopLayout,
+        page: 0,
+        xPct: Number((vaultX / vpW).toFixed(4)),
+        yPct: Number((cursorY / vpH).toFixed(4)),
+        canvasY: cursorY,
+        width: vaultSide,
+        height: vaultSide,
+      });
+      cursorY += clockCard.desktopLayout.height + 12;
+    }
+
+    const remainingPage0 = page0Cards
+      .filter((c) => !(pairSideBySide && (c.id === clockCard?.id || c.id === vaultCard?.id)))
+      .sort((a, b) => {
+        const order = (c: CardInstance) => {
+          const k = c.pluginTypeId ?? c.kind;
+          if (k === "desktop-clock") return 0;
+          if (k === "vault") return 1;
+          if (k === "mail") return 2;
+          if (k === "quick-commands") return 3;
+          if (k === "todo-list") return 4;
+          return 5;
+        };
+        return order(a) - order(b);
+      });
+
+    let overflowPage = Math.max(1, compact.pageCount - 1);
+    let overflowCursorY = insets.top;
+
+    for (const card of remainingPage0) {
+      const key = card.pluginTypeId ?? card.kind;
+      const w =
+        key === "desktop-clock" ||
+        (key === "vault" && card.appearanceVariant !== "standard")
+          ? card.desktopLayout.width
+          : RIGHT_SPINE_W;
+      const h = card.desktopLayout.height;
+      const spineX = Math.max(organizerRight + COMPACT_GAP, vpW - w - insets.right);
+      if (cursorY + h <= vpH - insets.bottom) {
+        updates.set(card.id, {
+          ...card.desktopLayout,
+          page: 0,
+          xPct: Number((spineX / vpW).toFixed(4)),
+          yPct: Number((cursorY / vpH).toFixed(4)),
+          canvasY: cursorY,
+          width: w,
+        });
+        cursorY += h + 12;
+      } else {
+        // 第 1 页右侧放不下，安全溢出到下一页靠右对齐同一视觉脊线
+        if (overflowCursorY + h > vpH - insets.bottom && overflowPage < MAX_DESKTOP_PAGES - 1) {
+          overflowPage += 1;
+          overflowCursorY = insets.top;
+        }
+        updates.set(card.id, {
+          ...card.desktopLayout,
+          page: Math.min(MAX_DESKTOP_PAGES - 1, overflowPage),
+          xPct: Number((spineX / vpW).toFixed(4)),
+          yPct: Number((overflowCursorY / vpH).toFixed(4)),
+          canvasY: overflowCursorY,
+          width: w,
+        });
+        overflowCursorY += h + 12;
+      }
+    }
+
+    const finalCards = adjusted.map((card) => {
+      const next = updates.get(card.id);
+      if (!next) return card;
+      return {
+        ...card,
+        desktopLayout: next,
+        desktopLayoutsByViewport: {
+          ...(card.desktopLayoutsByViewport ?? {}),
+          [viewportKey]: { ...next },
+        },
+      };
+    });
+
+    const maxPage = finalCards
+      .filter((c) => !c.hidden)
+      .reduce((m, c) => Math.max(m, c.desktopLayout.page ?? 0), 0);
+    return {
+      cards: finalCards,
+      pageCount: Math.max(1, maxPage + 1),
+    };
+  }
+
+  return compact;
 }

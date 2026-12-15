@@ -40,7 +40,28 @@ export interface ThemeLayoutPresetSpec {
   kind: "compact-bento" | "minimal-symmetric" | string;
 }
 
-/** 已加载的主题插件资产（兼容 v1 配色包与 v2 Theme Pack 套件） */
+export type ThemeSplitMode = "organizer-left" | "none";
+
+export interface ThemeWorkspaceSpec {
+  splitMode?: ThemeSplitMode;
+}
+
+export type ThemePlacementStrategy = "flow-top-left" | "perimeter-spine";
+
+export interface ThemePlacementSpec {
+  strategy?: ThemePlacementStrategy;
+  spineWidth?: number;
+}
+
+export interface ThemeCardAppearanceSpec {
+  variant?: "standard" | "compact";
+  shell?: import("./types").CardShellMode;
+  hitShape?: import("./types").CardHitShape;
+  dragMode?: import("./types").CardDragMode;
+  resizable?: boolean;
+}
+
+/** 已加载的主题插件资产（兼容 v1 配色包与 v2/v3 Theme Pack 套件） */
 export interface LoadedTheme {
   id: string;
   name: string;
@@ -50,6 +71,9 @@ export interface LoadedTheme {
   chrome?: ThemeChromeSpec;
   ambient?: ThemeAmbientSpec;
   layoutPreset?: ThemeLayoutPresetSpec;
+  workspace?: ThemeWorkspaceSpec;
+  placement?: ThemePlacementSpec;
+  cardPresets?: Record<string, ThemeCardAppearanceSpec>;
 }
 
 /** 后端扫描并校验通过的已加载插件 */
@@ -803,11 +827,11 @@ export function listDesktopShortcuts(): Promise<DesktopShortcut[]> {
   return safeInvoke("list_desktop_shortcuts", undefined, () => []);
 }
 
-/** 执行快捷命令（静默模式截取末尾 20 行，否则打开终端） */
+/** 执行快捷命令（默认在交互终端运行；silent=true 时无黑框静默执行并截取末尾 20 行） */
 export function runQuickCommand(
   command: string,
   workingDir?: string | null,
-  silent = true,
+  silent = false,
   shell: QuickCommandShell = "powershell",
 ): Promise<QuickCommandResult> {
   return safeInvoke(

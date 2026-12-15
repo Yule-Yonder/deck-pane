@@ -85,8 +85,11 @@ pub fn compute_edge_handle_rect(monitor: ScreenRect, edge: DockEdge) -> ScreenRe
     }
 }
 
-/// 边缘抽屉垂直停靠默认宽度（像素，支持紧凑双列拟真桌面排布）
+/// 边缘抽屉垂直停靠基准宽度（物理像素；超宽/高分屏按屏幕比例适度放大以保持可读宽度）
 const DRAWER_VERTICAL_WIDTH_PX: i32 = 560;
+
+/// 边缘抽屉垂直停靠在 2.5K/4K 高分屏下的上限宽度（物理像素）
+const DRAWER_VERTICAL_MAX_WIDTH_PX: i32 = 840;
 
 /// 边缘抽屉水平停靠默认高度（像素）
 const DRAWER_HORIZONTAL_HEIGHT_PX: i32 = 320;
@@ -107,16 +110,18 @@ pub fn compute_adjacent_edges(monitors: &[ScreenRect], primary_idx: usize) -> Ve
     .collect()
 }
 
-/// 根据工作区矩形与停靠边缘计算抽屉窗口的物理像素矩形（含小屏宽度/高度夹紧与 12px 边距）
+/// 根据工作区矩形与停靠边缘计算抽屉窗口的物理像素矩形（含高分屏比例自适应、小屏夹紧与 12px 边距）
 pub fn compute_drawer_bounds(work_area: ScreenRect, edge: DockEdge) -> ScreenRect {
     let area_w = (work_area.right - work_area.left).max(1);
     let area_h = (work_area.bottom - work_area.top).max(1);
     let margin_x = DRAWER_EDGE_MARGIN_PX.min(area_w / 2);
     let margin_y = DRAWER_EDGE_MARGIN_PX.min(area_h / 2);
+    let preferred_vertical_w = ((area_w * 28) / 100)
+        .clamp(DRAWER_VERTICAL_WIDTH_PX, DRAWER_VERTICAL_MAX_WIDTH_PX);
 
     match edge {
         DockEdge::Left => {
-            let width = DRAWER_VERTICAL_WIDTH_PX.min((area_w - margin_x * 2).max(1));
+            let width = preferred_vertical_w.min((area_w - margin_x * 2).max(1));
             let height = ((area_h * 82) / 100).max(1);
             let top = work_area.top + (area_h - height) / 2;
             let left = work_area.left + margin_x;
@@ -128,7 +133,7 @@ pub fn compute_drawer_bounds(work_area: ScreenRect, edge: DockEdge) -> ScreenRec
             }
         }
         DockEdge::Right => {
-            let width = DRAWER_VERTICAL_WIDTH_PX.min((area_w - margin_x * 2).max(1));
+            let width = preferred_vertical_w.min((area_w - margin_x * 2).max(1));
             let height = ((area_h * 82) / 100).max(1);
             let top = work_area.top + (area_h - height) / 2;
             let right = work_area.right - margin_x;
@@ -734,6 +739,16 @@ mod tests {
         assert_eq!(left_clamped.left, 60);
         assert!(left_clamped.right <= small_area.right - 12);
         assert!(left_clamped.right - left_clamped.left < 560);
+
+        // 验证 2.5K/高分屏下抽屉垂直宽度按工作区比例适度加宽，避免高 DPI 下抽屉卡片过窄
+        let hidpi_area = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1551,
+        };
+        let right_hidpi = compute_drawer_bounds(hidpi_area, DockEdge::Right);
+        assert_eq!(right_hidpi.right - right_hidpi.left, (2560 * 28) / 100);
 
         let adj = compute_adjacent_edges(
             &[

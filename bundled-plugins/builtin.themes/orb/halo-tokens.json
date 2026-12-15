@@ -1,8 +1,10 @@
 {
-  "--halo-ball-bg": "rgba(15, 23, 42, 0.82)",
-  "--halo-panel-bg": "rgba(15, 23, 42, 0.90)",
-  "--halo-ring-border": "rgba(224, 247, 250, 0.68)",
-  "--halo-accent": "#e0f7fa",
-  "--halo-text": "#ffffff",
-  "--halo-muted": "rgba(226, 232, 240, 0.72)"
+  "--halo-ball-bg": "var(--td-card-bg, rgba(246, 250, 255, 0.88))",
+  "--halo-panel-bg": "var(--td-card-bg, rgba(246, 250, 255, 0.90))",
+  "--halo-border": "var(--td-card-border, rgba(255, 255, 255, 0.92))",
+  "--halo-ring-border": "rgb(var(--td-accent-rgb, 2 132 199) / 0.56)",
+  "--halo-accent": "var(--td-accent, #0284c7)",
+  "--halo-text": "var(--td-text-primary, #0f172a)",
+  "--halo-muted": "var(--td-text-muted, #64748b)",
+  "--halo-shadow": "var(--td-card-shadow, 0 14px 34px rgba(15, 32, 58, 0.14))"
 }

@@ -3,7 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useCardLayer } from "../shared/cardLayer";
 import { MAX_DESKTOP_PAGES, PAGE_BAR_RESERVE_PX } from "../shared/pagination";
+import {
+  recommendedSizeForCardVariant,
+  supportsCompactCardVariant,
+} from "../shared/themeEngine";
+import { useThemeAppearance } from "../shared/useThemeFontScale";
 import type {
+  CardAppearanceVariant,
   CardDragMode,
   CardHitShape,
   CardInstance,
@@ -62,8 +68,10 @@ export function CardShell({
   background,
   children,
 }: Props) {
+  const themeAppearance = useThemeAppearance();
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
+  const canSwitchVariant = !isDrawer && supportsCompactCardVariant(card);
   const effectiveShell: CardShellMode = isDrawer ? "standard" : shell;
   const effectiveHitShape: CardHitShape = isDrawer ? "rect" : hitShape;
   const effectiveDragMode: CardDragMode = isDrawer ? "header" : dragMode;
@@ -284,9 +292,11 @@ export function CardShell({
     const baseH = card.desktopLayout.height;
     const leftPx = Math.round(card.desktopLayout.xPct * vpW);
     const topPx = card.desktopLayout.canvasY ?? Math.round(card.desktopLayout.yPct * vpH);
-    const maxW = Math.max(MIN_CARD_WIDTH, vpW - leftPx - 8);
+    const minResizeW = baseW >= 160 && baseW < MIN_CARD_WIDTH ? baseW : MIN_CARD_WIDTH;
+    const minResizeH = baseH >= 160 && baseH < MIN_CARD_HEIGHT ? baseH : MIN_CARD_HEIGHT;
+    const maxW = Math.max(minResizeW, vpW - leftPx - 8);
     const bottomReserve = inPagedSlot ? PAGE_BAR_RESERVE_PX : 8;
-    const maxH = Math.max(MIN_CARD_HEIGHT, vpH - topPx - bottomReserve);
+    const maxH = Math.max(minResizeH, vpH - topPx - bottomReserve);
     let latestLayout = card.desktopLayout;
 
     const computeResizedLayout = (clientX: number, clientY: number): DesktopRect => {
@@ -294,8 +304,8 @@ export function CardShell({
       const snappedH = Math.round((baseH + (clientY - startY)) / 16) * 16;
       return {
         ...card.desktopLayout,
-        width: Math.max(MIN_CARD_WIDTH, Math.min(maxW, snappedW)),
-        height: Math.max(MIN_CARD_HEIGHT, Math.min(maxH, snappedH)),
+        width: Math.max(minResizeW, Math.min(maxW, snappedW)),
+        height: Math.max(minResizeH, Math.min(maxH, snappedH)),
       };
     };
 
@@ -335,6 +345,42 @@ export function CardShell({
       ? Math.max(8, Math.min(card.desktopLayout.canvasY, Math.max(8, vpH - PAGE_BAR_RESERVE_PX - 80)))
       : undefined;
 
+  const isCompactRectCapsule =
+    isShaped && effectiveHitShape === "rect" && canSwitchVariant;
+  const renderedWidthPx = isCompactRectCapsule
+    ? Math.max(280, Math.min(420, card.desktopLayout.width || 396))
+    : card.desktopLayout.width;
+  const renderedHeightPx =
+    isCollapsed
+      ? 44
+      : isCompactRectCapsule
+        ? 56
+        : card.desktopLayout.height;
+
+  const framelessShapedDesktop = !isDrawer && isShaped && !isCollapsed;
+  const cardLeftPx = inPagedSlot
+    ? Math.max(0, Math.round(card.desktopLayout.xPct * vpW - paneLeftPx))
+    : Math.round(card.desktopLayout.xPct * vpW);
+  const cardTopPx = resolvedTopPx ?? Math.round(card.desktopLayout.yPct * vpH);
+  // 异形卡悬停工具条统一悬浮到卡片外侧（靠上边缘时自动翻转到下方），避免遮挡胶囊/圆钟内部交互按钮；
+  // pb-1.5 / pt-1.5 与卡片本体 0px 贴合，防止鼠标上移进入工具条时穿过桌面空白导致穿透失焦。
+  const shapedVerticalAnchor =
+    cardTopPx < 48 ? "top-full pt-1.5" : "bottom-full pb-1.5";
+  const shapedHorizontalAnchor =
+    cardLeftPx < 56
+      ? "left-0"
+      : cardLeftPx + renderedWidthPx > vpW - 56
+        ? "right-0"
+        : "left-1/2 -translate-x-1/2";
+
+  const shapedToolbarInteractive =
+    !isShaped || shapedHover || menuOpen || renaming || isCollapsed;
+  // 异形卡悬停交互或卡片「⋯」菜单/重命名展开时，临时抬升宿主卡片层级到普通卡片（20..65）之上、悬浮球/弹窗（≥70）之下，防止被相邻卡片遮盖
+  const elevatedOverlayZIndex =
+    !isDrawer && ((isShaped && (shapedHover || menuOpen || renaming)) || menuOpen)
+      ? Math.max(desktopZIndex ?? 20, 68)
+      : desktopZIndex;
+
   const sectionStyle = isDrawer
     ? {
         backgroundColor: "var(--td-card-bg)",
@@ -344,36 +390,368 @@ export function CardShell({
       }
     : {
         left: inPagedSlot
-          ? `${Math.max(0, Math.round(card.desktopLayout.xPct * vpW - paneLeftPx))}px`
+          ? `${cardLeftPx}px`
           : `${card.desktopLayout.xPct * 100}%`,
         top:
           resolvedTopPx !== undefined
             ? `${resolvedTopPx}px`
             : `${card.desktopLayout.yPct * 100}%`,
-        width: `${card.desktopLayout.width}px`,
-        height: isCollapsed ? "44px" : `${card.desktopLayout.height}px`,
-        zIndex: desktopZIndex,
-        backgroundColor: "var(--td-card-bg)",
-        borderColor: "var(--td-card-border)",
+        width: `${renderedWidthPx}px`,
+        height: `${renderedHeightPx}px`,
+        zIndex: elevatedOverlayZIndex,
+        backgroundColor: framelessShapedDesktop ? "transparent" : "var(--td-card-bg)",
+        borderColor: framelessShapedDesktop ? "transparent" : "var(--td-card-border)",
         borderRadius: "var(--td-card-radius)",
         color: "var(--td-text-primary)",
-        boxShadow: "var(--td-card-shadow)",
+        boxShadow: framelessShapedDesktop ? "none" : "var(--td-card-shadow)",
       };
 
   const sectionClassName = isDrawer
     ? `group/card relative flex flex-col border shadow-sm transition-shadow ${
         drawerAxis === "horizontal"
-          ? "w-[300px] shrink-0 h-full min-h-0"
+          ? "w-[360px] shrink-0 h-full min-h-0"
           : isCollapsed
             ? "w-full shrink-0"
-            : "w-full shrink-0 min-h-[240px] max-h-[340px]"
+            : "w-full shrink-0 min-h-[168px] max-h-[400px]"
       }`
-    : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col border transition-shadow`;
+    : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col ${
+        framelessShapedDesktop ? "" : "border transition-shadow"
+      }`;
 
   const shapedHitAttr =
     isShaped && effectiveHitShape !== "rect" ? "shaped-card" : "card";
-  const shapedToolbarInteractive =
-    !isShaped || shapedHover || menuOpen || renaming || isCollapsed;
+
+  const headerInner = (
+    <>
+      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+        {renaming ? (
+          <input
+            type="text"
+            value={titleDraft}
+            autoFocus
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitRename}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                commitRename();
+              } else if (e.key === "Escape") {
+                setTitleDraft(card.title);
+                setRenaming(false);
+              }
+            }}
+            className="w-full rounded-md px-1.5 py-0.5 text-xs font-semibold td-input-surface text-slate-900 border td-border-soft outline-none"
+          />
+        ) : (
+          <h2
+            data-td-chrome="title"
+            className="text-xs font-semibold truncate tracking-tight text-[var(--td-text-primary)]"
+          >
+            {card.title}
+          </h2>
+        )}
+        {card.pinnedInDrawer && (
+          <span
+            title="已固定到边缘抽屉"
+            className="text-[0.625rem] text-[var(--td-accent)] shrink-0"
+          >
+            📌
+          </span>
+        )}
+      </div>
+
+      <div
+        data-testid="card-header-actions"
+        data-td-chrome="action"
+        className={`flex items-center gap-1 transition-opacity shrink-0 ${
+          menuOpen || isCollapsed || framelessShapedDesktop
+            ? "opacity-100"
+            : isDrawer
+              ? "opacity-80 group-hover/card:opacity-100 focus-within:opacity-100"
+              : "opacity-0 group-hover/card:opacity-100 focus-within:opacity-100"
+        }`}
+      >
+        <button
+          type="button"
+          data-testid={`card-collapse-toggle-${card.id}`}
+          title={isCollapsed ? "展开卡片" : "折叠卡片"}
+          aria-label={isCollapsed ? "展开卡片" : "折叠卡片"}
+          onClick={(e) => {
+            e.stopPropagation();
+            onUpdateCard({
+              ...card,
+              collapsed: !isCollapsed,
+            });
+          }}
+          className="w-6 h-6 rounded-lg flex items-center justify-center td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className={`w-3.5 h-3.5 transition-transform ${
+              isCollapsed ? "-rotate-90" : "rotate-0"
+            }`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </button>
+        {isDrawer && onMoveInDrawer && (
+          <>
+            <button
+              type="button"
+              title="抽屉中上移"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveInDrawer(-1);
+              }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-[0.6875rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+            >
+              {drawerAxis === "horizontal" ? "←" : "↑"}
+            </button>
+            <button
+              type="button"
+              title="抽屉中下移"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveInDrawer(1);
+              }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-[0.6875rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+            >
+              {drawerAxis === "horizontal" ? "→" : "↓"}
+            </button>
+          </>
+        )}
+
+        {extraHeaderActions}
+
+        {onOpenAddEntry && (
+          <button
+            type="button"
+            title="添加条目"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenAddEntry();
+            }}
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+          >
+            +
+          </button>
+        )}
+
+        <div ref={menuRef} className="relative">
+          <button
+            type="button"
+            title="卡片选项"
+            onClick={(e) => {
+              e.stopPropagation();
+              setConfirmDelete(false);
+              setMenuOpen((prev) => !prev);
+            }}
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+          >
+            ⋯
+          </button>
+
+          {menuOpen && (
+            <div
+              data-hit-region="modal"
+              onClick={(e) => e.stopPropagation()}
+              className="absolute right-0 top-7 z-50 w-44 rounded-xl border td-border-soft td-modal-surface shadow-xl p-1.5 text-xs space-y-1 text-[var(--td-text-primary)]"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setRenaming(true);
+                  setMenuOpen(false);
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
+              >
+                重命名
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateCard({
+                    ...card,
+                    collapsed: !isCollapsed,
+                  });
+                  setMenuOpen(false);
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
+              >
+                {isCollapsed ? "展开卡片内容" : "折叠卡片"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateCard({
+                    ...card,
+                    pinnedInDrawer: !card.pinnedInDrawer,
+                  });
+                  setMenuOpen(false);
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
+              >
+                {card.pinnedInDrawer ? "取消固定到抽屉" : "固定到抽屉"}
+              </button>
+
+              {onMoveCardToPage && (
+                <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">
+                  <div className="text-[0.625rem] text-[var(--td-text-muted)]">
+                    移动到页面
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {Array.from({ length: pageCount }, (_, pIdx) => {
+                      const isCurrent = pIdx === currentPage;
+                      return (
+                        <button
+                          key={pIdx}
+                          type="button"
+                          disabled={isCurrent}
+                          data-testid={`card-move-page-${pIdx}`}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onMoveCardToPage(pIdx);
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition-colors ${
+                            isCurrent
+                              ? "bg-[var(--td-accent)] text-white cursor-default"
+                              : "td-surface-hover text-[var(--td-text-primary)] hover:brightness-95"
+                          }`}
+                        >
+                          {pIdx + 1}
+                        </button>
+                      );
+                    })}
+                    {pageCount < maxPages && (
+                      <button
+                        type="button"
+                        data-testid="card-move-page-new"
+                        title="新建空白页并将卡片移入"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onMoveCardToPage(pageCount);
+                        }}
+                        className="px-2 py-0.5 rounded-md text-[0.6875rem] font-medium td-surface-hover text-[var(--td-accent)] hover:brightness-95"
+                      >
+                        + 新页
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {canSwitchVariant && (
+                <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">
+                  <div className="text-[0.625rem] text-[var(--td-text-muted)]">
+                    桌面外观形态
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ["auto", "随主题"],
+                        ["compact", "贴纸"],
+                        ["standard", "完整"],
+                      ] as Array<[CardAppearanceVariant, string]>
+                    ).map(([mode, label]) => {
+                      const activeMode: CardAppearanceVariant =
+                        card.appearanceVariant ?? "auto";
+                      const isActive = activeMode === mode;
+                      const resolvedTarget: "standard" | "compact" =
+                        mode === "auto"
+                          ? themeAppearance.cardPresets?.[
+                              card.pluginTypeId ?? card.kind
+                            ]?.variant === "compact"
+                            ? "compact"
+                            : "standard"
+                          : mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          data-testid={`card-appearance-${mode}-${card.id}`}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            const nextSize = recommendedSizeForCardVariant(
+                              card,
+                              resolvedTarget,
+                            );
+                            onUpdateCard({
+                              ...card,
+                              appearanceVariant: mode,
+                              desktopLayout: nextSize
+                                ? { ...card.desktopLayout, ...nextSize }
+                                : card.desktopLayout,
+                            });
+                          }}
+                          className={`px-1.5 py-1 rounded-md text-[0.625rem] font-medium transition-colors ${
+                            isActive
+                              ? "bg-[var(--td-accent)] text-[var(--td-on-accent)]"
+                              : "td-surface-hover text-[var(--td-text-primary)]"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateCard({
+                    ...card,
+                    hidden: true,
+                  });
+                  setMenuOpen(false);
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
+              >
+                隐藏卡片
+              </button>
+
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-500/15"
+                >
+                  删除卡片
+                </button>
+              ) : (
+                <div className="flex items-center gap-1 px-1 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDeleteCard(card.id);
+                    }}
+                    className="flex-1 px-2 py-1 rounded-md bg-rose-600 text-white text-[0.625rem] font-semibold"
+                  >
+                    确认删除
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem]"
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
 
   return (
     <section
@@ -391,301 +769,37 @@ export function CardShell({
       className={background ? `${sectionClassName} isolate` : sectionClassName}
     >
       {background}
-      <header
-        data-testid={isShaped ? "shaped-hover-toolbar" : undefined}
-        data-hit-region={isShaped && shapedToolbarInteractive ? "card" : undefined}
-        onMouseDown={handleHeaderMouseDown}
-        className={
-          isShaped
-            ? `flex items-center justify-between gap-2 px-2.5 py-1 rounded-full border td-border-soft td-surface shadow-md transition-opacity ${
-                isCollapsed
-                  ? "mx-auto mt-1 opacity-100"
-                  : `absolute left-1/2 -translate-x-1/2 top-1 z-30 max-w-[92%] ${
-                      shapedToolbarInteractive
-                        ? "opacity-100 pointer-events-auto"
-                        : "opacity-0 pointer-events-none"
-                    }`
-              } ${layoutLocked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`
-            : `flex items-center justify-between gap-2 px-3.5 shrink-0 ${
-                isCollapsed ? "py-2.5" : "pt-3 pb-2"
-              } ${
-                layoutLocked || isDrawer
-                  ? "cursor-default"
-                  : "cursor-grab active:cursor-grabbing"
-              }`
-        }
-      >
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          {renaming ? (
-            <input
-              type="text"
-              value={titleDraft}
-              autoFocus
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={commitRename}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  commitRename();
-                } else if (e.key === "Escape") {
-                  setTitleDraft(card.title);
-                  setRenaming(false);
-                }
-              }}
-              className="w-full rounded-md px-1.5 py-0.5 text-xs font-semibold td-input-surface text-slate-900 border td-border-soft outline-none"
-            />
-          ) : (
-            <h2
-              data-td-chrome="title"
-              className="text-xs font-semibold truncate tracking-tight text-[var(--td-text-primary)]"
-            >
-              {card.title}
-            </h2>
-          )}
-          {card.pinnedInDrawer && (
-            <span
-              title="已固定到边缘抽屉"
-              className="text-[0.625rem] text-[var(--td-accent)] shrink-0"
-            >
-              📌
-            </span>
-          )}
-        </div>
-
-        <div
-          data-testid="card-header-actions"
-          data-td-chrome="action"
-          className={`flex items-center gap-1 transition-opacity shrink-0 ${
-            menuOpen || isCollapsed
-              ? "opacity-100"
-              : isDrawer
-                ? "opacity-80 group-hover/card:opacity-100 focus-within:opacity-100"
-                : "opacity-0 group-hover/card:opacity-100 focus-within:opacity-100"
+      {framelessShapedDesktop ? (
+        <header
+          data-testid="shaped-hover-toolbar"
+          data-hit-region={shapedToolbarInteractive ? "card" : undefined}
+          onMouseDown={handleHeaderMouseDown}
+          className={`absolute z-30 w-max max-w-[min(320px,92vw)] transition-opacity ${shapedVerticalAnchor} ${shapedHorizontalAnchor} ${
+            shapedToolbarInteractive
+              ? "opacity-100 pointer-events-auto"
+              : "opacity-0 pointer-events-none"
+          } ${layoutLocked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`}
+        >
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-full border td-border-soft td-modal-surface shadow-lg">
+            {headerInner}
+          </div>
+        </header>
+      ) : (
+        <header
+          data-testid={isShaped ? "shaped-hover-toolbar" : undefined}
+          data-hit-region={isShaped && shapedToolbarInteractive ? "card" : undefined}
+          onMouseDown={handleHeaderMouseDown}
+          className={`flex items-center justify-between gap-2 px-3.5 shrink-0 ${
+            isCollapsed ? "py-2.5" : "pt-3 pb-2"
+          } ${
+            layoutLocked || isDrawer
+              ? "cursor-default"
+              : "cursor-grab active:cursor-grabbing"
           }`}
         >
-          <button
-            type="button"
-            data-testid={`card-collapse-toggle-${card.id}`}
-            title={isCollapsed ? "展开卡片" : "折叠卡片"}
-            aria-label={isCollapsed ? "展开卡片" : "折叠卡片"}
-            onClick={(e) => {
-              e.stopPropagation();
-              onUpdateCard({
-                ...card,
-                collapsed: !isCollapsed,
-              });
-            }}
-            className="w-6 h-6 rounded-lg flex items-center justify-center td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className={`w-3.5 h-3.5 transition-transform ${
-                isCollapsed ? "-rotate-90" : "rotate-0"
-              }`}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </button>
-          {isDrawer && onMoveInDrawer && (
-            <>
-              <button
-                type="button"
-                title="抽屉中上移"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onMoveInDrawer(-1);
-                }}
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-[0.6875rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-              >
-                {drawerAxis === "horizontal" ? "←" : "↑"}
-              </button>
-              <button
-                type="button"
-                title="抽屉中下移"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onMoveInDrawer(1);
-                }}
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-[0.6875rem] td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-              >
-                {drawerAxis === "horizontal" ? "→" : "↓"}
-              </button>
-            </>
-          )}
-
-          {extraHeaderActions}
-
-          {onOpenAddEntry && (
-            <button
-              type="button"
-              title="添加条目"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenAddEntry();
-              }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-            >
-              +
-            </button>
-          )}
-
-          <div ref={menuRef} className="relative">
-            <button
-              type="button"
-              title="卡片选项"
-              onClick={(e) => {
-                e.stopPropagation();
-                setConfirmDelete(false);
-                setMenuOpen((prev) => !prev);
-              }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-            >
-              ⋯
-            </button>
-
-            {menuOpen && (
-              <div
-                data-hit-region="modal"
-                onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-7 z-50 w-44 rounded-xl border td-border-soft td-modal-surface shadow-xl p-1.5 text-xs space-y-1 text-[var(--td-text-primary)]"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRenaming(true);
-                    setMenuOpen(false);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
-                >
-                  重命名
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateCard({
-                      ...card,
-                      collapsed: !isCollapsed,
-                    });
-                    setMenuOpen(false);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
-                >
-                  {isCollapsed ? "展开卡片内容" : "折叠卡片"}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateCard({
-                      ...card,
-                      pinnedInDrawer: !card.pinnedInDrawer,
-                    });
-                    setMenuOpen(false);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
-                >
-                  {card.pinnedInDrawer ? "取消固定到抽屉" : "固定到抽屉"}
-                </button>
-
-                {onMoveCardToPage && (
-                  <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">
-                    <div className="text-[0.625rem] text-[var(--td-text-muted)]">
-                      移动到页面
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {Array.from({ length: pageCount }, (_, pIdx) => {
-                        const isCurrent = pIdx === currentPage;
-                        return (
-                          <button
-                            key={pIdx}
-                            type="button"
-                            disabled={isCurrent}
-                            data-testid={`card-move-page-${pIdx}`}
-                            onClick={() => {
-                              setMenuOpen(false);
-                              onMoveCardToPage(pIdx);
-                            }}
-                            className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-medium transition-colors ${
-                              isCurrent
-                                ? "bg-[var(--td-accent)] text-white cursor-default"
-                                : "td-surface-hover text-[var(--td-text-primary)] hover:brightness-95"
-                            }`}
-                          >
-                            {pIdx + 1}
-                          </button>
-                        );
-                      })}
-                      {pageCount < maxPages && (
-                        <button
-                          type="button"
-                          data-testid="card-move-page-new"
-                          title="新建空白页并将卡片移入"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            onMoveCardToPage(pageCount);
-                          }}
-                          className="px-2 py-0.5 rounded-md text-[0.6875rem] font-medium td-surface-hover text-[var(--td-accent)] hover:brightness-95"
-                        >
-                          + 新页
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateCard({
-                      ...card,
-                      hidden: true,
-                    });
-                    setMenuOpen(false);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
-                >
-                  隐藏卡片
-                </button>
-
-                {!confirmDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(true)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-500/15"
-                  >
-                    删除卡片
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-1 px-1 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onDeleteCard(card.id);
-                      }}
-                      className="flex-1 px-2 py-1 rounded-md bg-rose-600 text-white text-[0.625rem] font-semibold"
-                    >
-                      确认删除
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem]"
-                    >
-                      取消
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      </header>
+          {headerInner}
+        </header>
+      )}
 
       {!isCollapsed && (
         <div

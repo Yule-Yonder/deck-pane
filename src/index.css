@@ -1141,8 +1141,8 @@ input[type="range"] {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.22) !important;
 }
 
-/* 极简微边框模式：保留微弱边框并收敛阴影 */
-:root[data-td-surface="minimal"] [data-window="desktop"] [data-td-card] {
+/* 极简微边框模式：保留微弱边框并收敛阴影（跳过无框与异形单卡以免出现双层外晕） */
+:root[data-td-surface="minimal"] [data-window="desktop"] [data-td-card]:not([data-td-card-shell="shaped"]):not([data-td-card-shell="frameless"]) {
   box-shadow: var(--td-card-shadow) !important;
 }
 

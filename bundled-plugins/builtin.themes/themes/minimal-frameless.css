@@ -1,16 +1,18 @@
-/* 极简无框雪镜：仅作用于桌面画布卡片，抽屉/设置保持高对比暗色半透表面；严禁大面积 backdrop-filter */
+/* 极简雪镜 v3.2（冰瓷浅色透亮玻璃）：高反差白瓷图标底板、亮白高光边框、严禁大面积 backdrop-filter */
 [data-window="desktop"] [data-td-card] [data-td-chrome="title"] {
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
+  font-weight: 600;
 }
 
 [data-window="desktop"] .td-metro-icon-plate,
 [data-window="desktop"] .td-metro-icon-glyph {
   border-radius: 14px;
-  box-shadow: 0 6px 14px rgb(15 23 42 / 0.28);
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow: 0 6px 16px rgb(15 32 58 / 0.10);
 }
 
-[data-window="desktop"] [data-td-card]:hover .td-metro-icon-plate,
 [data-window="desktop"] .td-metro-tile:hover .td-metro-icon-plate {
-  transform: translateY(-1px) scale(1.04);
+  transform: translateY(-2px) scale(1.04);
   transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }

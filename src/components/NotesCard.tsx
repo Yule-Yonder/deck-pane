@@ -57,7 +57,7 @@ export function NotesCard({
     try {
       const trimmed = query.trim();
       const result = trimmed ? await searchNotes(trimmed) : await listNotes();
-      setNotes(result);
+      setNotes(Array.isArray(result) ? result : []);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "加载随笔列表失败");
     }

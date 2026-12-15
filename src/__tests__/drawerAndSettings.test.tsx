@@ -364,11 +364,22 @@ describe("DrawerApp 与 EdgeDrawerBar 行为验证", () => {
     expect(screen.getByText("项目工作区")).toBeInTheDocument();
   });
 
-  it("根据 dockEdge 切换纵向层叠与横向滚动布局", async () => {
+  it("根据 dockEdge 切换纵向层叠与横向滚动布局，且不跟随桌面窄卡片强制切分半宽窄列", async () => {
+    const narrowDesktopCards: CardInstance[] = sampleCards.slice(0, 2).map((c) => ({
+      ...c,
+      desktopLayout: { ...c.desktopLayout, width: 168, height: 148 },
+    }));
+    setupDefaultMocks(narrowDesktopCards);
     render(<DrawerApp />);
     const containerVertical = await screen.findByTestId("drawer-cards-container");
     expect(containerVertical.className).toContain("flex-col");
     expect(containerVertical.className).toContain("space-y-2.5");
+    // 抽屉内不耦合 desktopLayout.width，窄桌面贴纸卡仍全宽舒展展示
+    const firstCardWrapper = screen
+      .getByText("开发工具箱")
+      .closest("[draggable='true']") as HTMLElement;
+    expect(firstCardWrapper.className).toContain("w-full");
+    expect(firstCardWrapper.className).not.toContain("col-span-2");
 
     cleanup();
     setupDefaultMocks(sampleCards, {
@@ -1061,7 +1072,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     render(<SettingsApp />);
     fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
 
-    await screen.findByText(/风格 A/);
+    await screen.findByText(/风格 B/);
     expect(screen.queryByText("桌面快捷整理 · 磁贴大小")).toBeNull();
     expect(screen.queryByTestId("flow-tile-size-slider")).toBeNull();
     expect(screen.queryByTestId("grid-tile-size-slider")).toBeNull();
@@ -1323,6 +1334,31 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     await waitFor(() => {
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ ambientClock: "on" }),
+      );
+    });
+  });
+
+  it("自定义无边框标题栏就绪，主题列表仅保留 B 与 D 且合并控制器无高亮冲突", async () => {
+    render(<SettingsApp />);
+    expect(await screen.findByTestId("settings-custom-titlebar")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-win-minimize")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-win-maximize")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-win-close")).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    expect(await screen.findByTestId("theme-option-adaptive-clear")).toBeInTheDocument();
+    expect(screen.getByTestId("theme-option-minimal-frameless")).toBeInTheDocument();
+    expect(screen.queryByTestId("theme-option-light-frosted")).toBeNull();
+    expect(screen.queryByTestId("theme-option-soft-mica")).toBeNull();
+    // 桌面展示形态标题语义清晰，不含「微件」概念，且悬浮球皮肤显式提供「跟随主题」选项
+    expect(screen.getByText("桌面展示形态")).toBeInTheDocument();
+    expect(screen.queryByText(/环境微件/)).toBeNull();
+    const autoOrbBtn = screen.getByTestId("orb-style-auto");
+    expect(autoOrbBtn).toBeInTheDocument();
+    fireEvent.click(autoOrbBtn);
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ orbStyle: "auto" }),
       );
     });
   });

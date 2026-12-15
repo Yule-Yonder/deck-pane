@@ -24,7 +24,9 @@ const SAMPLE_HISTORY: LayoutHistoryEntry[] = [
     createdAt: "2026-12-03T06:00:00.000Z",
     updatedAt: "2026-12-03T06:00:00.000Z",
     reason: "compact_bento",
-    label: "重排紧凑布局前",
+    label: "重置布局前",
+    themeId: "minimal-frameless",
+    themeName: "风格 D · 极简无框雪镜",
     viewport: { width: 1920, height: 1080 },
     cards: [
       {
@@ -128,7 +130,9 @@ describe("LayoutHistoryPanel", () => {
 
     const preview = screen.getByTestId("layout-history-preview");
     const minimap = screen.getByTestId("layout-history-minimap");
-    expect(preview).toHaveTextContent("重排紧凑布局前");
+    expect(preview).toHaveTextContent("重置布局前");
+    expect(preview).toHaveTextContent("风格 D · 极简无框雪镜");
+    expect(preview).toHaveTextContent("1920×1080");
     expect(minimap).toHaveTextContent("开发工具");
     expect(minimap).not.toHaveTextContent("已删旧卡");
 

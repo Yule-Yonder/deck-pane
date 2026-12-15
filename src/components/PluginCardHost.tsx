@@ -22,6 +22,8 @@ import {
   type RelativeHitShape,
 } from "../shared/hitShapes";
 import { buildPluginContextPayload } from "../shared/pluginBridge";
+import { resolveCardPresentation } from "../shared/themeEngine";
+import { useThemeAppearance } from "../shared/useThemeFontScale";
 import {
   PluginBridgeHost,
   sanitizeRelativeHitShapes,
@@ -209,7 +211,7 @@ function PluginSandboxFrame({
             return runQuickCommand(
               params.command,
               workingDir,
-              params.silent === undefined ? true : Boolean(params.silent),
+              Boolean(params.silent),
             );
           }
           const target = typeof params.path === "string" ? params.path : "";
@@ -547,13 +549,17 @@ export function PluginCardHost({
     onModalOpenChange?.(configOpen);
   }, [configOpen, onModalOpenChange]);
 
-  const shellMode =
-    variant === "drawer" ? "standard" : (cardType?.shell ?? "standard");
-  const hitShapeMode =
-    variant === "drawer" ? "rect" : (cardType?.hitShape ?? "rect");
-  const dragMode =
-    variant === "drawer" ? "header" : (cardType?.dragMode ?? "header");
-  const resizable = cardType?.resizable ?? true;
+  const themeAppearance = useThemeAppearance();
+  const resolvedPresentation = resolveCardPresentation(
+    card,
+    themeAppearance,
+    variant,
+    cardType,
+  );
+  const shellMode = resolvedPresentation.shell;
+  const hitShapeMode = resolvedPresentation.hitShape;
+  const dragMode = resolvedPresentation.dragMode;
+  const resizable = resolvedPresentation.resizable;
 
   return (
     <>
@@ -586,7 +592,7 @@ export function PluginCardHost({
           ) : null
         }
       >
-        <div className="h-full min-h-[120px]">
+        <div className={shellMode === "shaped" ? "h-full" : "h-full min-h-[120px]"}>
           <PluginErrorBoundary>
             {plugin && cardType?.rendering === "declarative" ? (
               <DeclarativeCardHost

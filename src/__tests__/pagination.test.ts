@@ -1,6 +1,7 @@
 // 视口翻页几何纯函数测试：页数计算、整页偏移、骑缝吸附与抽屉分页切片
 import { describe, expect, it } from "vitest";
 import {
+  arrangeClassicBentoLayout,
   arrangeCompactPagedLayout,
   findCrossPageSlot,
   pageLayout,
@@ -291,5 +292,36 @@ describe("arrangeCompactPagedLayout", () => {
       mk(`c${i}`, { page: 0, xPct: 0.1, yPct: 0.1, width: 300, height: 200 }),
     );
     expect(arrangeCompactPagedLayout(cards, { width: 1024, height: 500 })).toBeNull();
+  });
+
+  it("开放给主题的 perimeter-spine 策略优先将新卡放在右侧视觉脊线下方而非侵占屏幕中央", () => {
+    const res = findCrossPageSlot({
+      preferredPage: 0,
+      pageWidth: 1920,
+      pageHeight: 1000,
+      getOccupied: () => [
+        { x: 28, y: 24, width: 440, height: 408 },
+        { x: 1496, y: 24, width: 396, height: 220 },
+      ],
+      desired: { width: 396, height: 196 },
+      placement: { strategy: "perimeter-spine", spineWidth: 396 },
+    });
+    expect(res).not.toBeNull();
+    expect(res!.page).toBe(0);
+    expect(res!.slot.x).toBe(1496);
+    expect(res!.slot.y).toBeGreaterThanOrEqual(258);
+  });
+
+  it("arrangeClassicBentoLayout 隐藏雪镜时钟并把紧凑贴纸恢复为经典两栏尺寸", () => {
+    const cards = [
+      mk("org", { xPct: 0.02, yPct: 0.02, width: 440, height: 408 }, { kind: "plugin", pluginTypeId: "desktop-organizer" }),
+      mk("clk", { xPct: 0.78, yPct: 0.02, width: 164, height: 164 }, { kind: "plugin", pluginTypeId: "desktop-clock" }),
+      mk("cmd", { xPct: 0.78, yPct: 0.25, width: 396, height: 56 }, { kind: "plugin", pluginTypeId: "quick-commands" }),
+    ];
+    const out = arrangeClassicBentoLayout(cards, { width: 1920, height: 1080 });
+    expect(out).not.toBeNull();
+    expect(out!.cards.find((c) => c.id === "clk")?.hidden).toBe(true);
+    expect(out!.cards.find((c) => c.id === "cmd")?.desktopLayout.height).toBe(272);
+    expect(out!.cards.find((c) => c.id === "org")?.desktopLayout.width).toBeGreaterThanOrEqual(448);
   });
 });

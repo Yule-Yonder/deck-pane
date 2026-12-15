@@ -1,11 +1,14 @@
 // 设置与插件管理中心主组件：六大分类导航、四向边缘可视化选择、防冲突快捷键录制、主题与插件热重载及数据还原
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { LayoutGrid, Minus, Square, X } from "lucide-react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
 import { FontSettingsSection } from "../components/FontSettingsSection";
 import { PluginMarketPanel } from "../components/PluginMarketPanel";
 import { PluginInstalledList } from "../components/PluginInstalledList";
+import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
-import { exportBackupJson, openDataDir } from "../shared/ipc";
+import { exportBackupJson, isTauriRuntime, openDataDir } from "../shared/ipc";
 import { getAdjacentEdges } from "../shared/ipc";
 import { listPlugins } from "../shared/ipc";
 import { listenCardsUpdated } from "../shared/ipc";
@@ -29,7 +32,7 @@ import { saveSettings } from "../shared/ipc";
 import { listSystemFonts } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
 import { toggleDrawer } from "../shared/ipc";
-import { BUILTIN_ORB_SKIN_ID, resolveOrbSkinId } from "../shared/orbSkin";
+import { AUTO_ORB_SKIN_ID, BUILTIN_ORB_SKIN_ID, resolveOrbSkinId } from "../shared/orbSkin";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { LoadedTheme } from "../shared/ipc";
 import {
@@ -801,11 +804,95 @@ export function SettingsApp({
     }
   };
 
+  const activeTabMeta = NAV_TABS.find((t) => t.id === activeTab);
+
+  const runWindowAction = (action: "minimize" | "toggleMaximize" | "close") => {
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      if (action === "minimize") void win.minimize().catch(() => {});
+      else if (action === "toggleMaximize") void win.toggleMaximize().catch(() => {});
+      else void win.close().catch(() => {});
+    } catch {
+      // 忽略测试或非桌面运行时窗口调用异常
+    }
+  };
+
   return (
     <div
       data-window="settings"
-      className="h-screen overflow-hidden bg-[var(--td-item-bg)] text-[var(--td-text-primary)] flex text-xs select-none"
+      className="h-screen overflow-hidden bg-[var(--td-item-bg)] text-[var(--td-text-primary)] flex flex-col text-xs select-none"
     >
+      {/* 自定义无边框顶部标题栏：与设置页浅冰瓷/主题面板一体化，替代 Win32 原生白边标题栏 */}
+      <header
+        data-testid="settings-custom-titlebar"
+        className="h-9 shrink-0 flex items-center justify-between px-3 border-b border-[var(--td-card-border)] bg-[var(--td-card-bg)]"
+      >
+        <div
+          data-tauri-drag-region
+          onMouseDown={(e) => {
+            if (e.button === 0 && e.detail === 2) {
+              runWindowAction("toggleMaximize");
+            }
+          }}
+          className="flex-1 h-full flex items-center gap-2 min-w-0 cursor-default"
+        >
+          <span
+            data-tauri-drag-region
+            className="w-5 h-5 rounded-md bg-[var(--td-accent)] text-[var(--td-on-accent)] inline-flex items-center justify-center shrink-0 shadow-sm pointer-events-none"
+          >
+            <LayoutGrid size={12} />
+          </span>
+          <span
+            data-tauri-drag-region
+            className="text-[0.75rem] font-semibold text-[var(--td-text-primary)] truncate pointer-events-none"
+          >
+            Deck Pane 设置与插件中心
+          </span>
+          {activeTabMeta && (
+            <span
+              data-tauri-drag-region
+              className="px-2 py-0.5 rounded-full bg-[var(--td-item-bg)] border border-[var(--td-card-border)] text-[0.625rem] text-[var(--td-text-secondary)] shrink-0 pointer-events-none"
+            >
+              {activeTabMeta.label}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="settings-win-minimize"
+            title="最小化"
+            aria-label="最小化"
+            onClick={() => runWindowAction("minimize")}
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--td-text-secondary)] hover:bg-[rgb(var(--td-scrim-rgb)/0.08)] hover:text-[var(--td-text-primary)] transition-colors cursor-pointer"
+          >
+            <Minus size={13} />
+          </button>
+          <button
+            type="button"
+            data-testid="settings-win-maximize"
+            title="最大化 / 还原"
+            aria-label="最大化或还原"
+            onClick={() => runWindowAction("toggleMaximize")}
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--td-text-secondary)] hover:bg-[rgb(var(--td-scrim-rgb)/0.08)] hover:text-[var(--td-text-primary)] transition-colors cursor-pointer"
+          >
+            <Square size={11} />
+          </button>
+          <button
+            type="button"
+            data-testid="settings-win-close"
+            title="关闭"
+            aria-label="关闭窗口"
+            onClick={() => runWindowAction("close")}
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--td-text-secondary)] hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      </header>
+
+      <div className="flex-1 min-h-0 flex overflow-hidden">
       <aside className="w-52 shrink-0 h-full overflow-y-auto border-r border-[var(--td-card-border)] bg-[var(--td-card-bg)] p-4 flex flex-col justify-between">
         <div className="space-y-4">
           <div className="px-2">
@@ -1594,7 +1681,7 @@ export function SettingsApp({
                   主题风格与卡片透明度
                 </h3>
                 <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  切换内置 3 套磨砂/云母主题及已启用插件贡献的主题；卡片透明度可单独微调
+                  切换内置主题与已启用插件贡献的主题；卡片透明度可单独微调
                 </p>
               </div>
 
@@ -1739,69 +1826,12 @@ export function SettingsApp({
               </div>
             </div>
 
-            {/* 3) 桌面悬浮球样式 */}
-            <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-2.5">
-              <div>
-                <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
-                  桌面悬浮球样式
-                </h3>
-                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  切换悬浮控制球展开后的视觉与分页布局，支持悬停展开、滚轮切页与自由拖拽
-                </p>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {orbStyleOptions.map((opt) => {
-                  const active = resolveOrbSkinId(settings.orbStyle, pluginOrbIds) === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`orb-style-${opt.id}`}
-                      onClick={() =>
-                        void updateAndSaveSettings(
-                          {
-                            ...settings,
-                            orbStyle: opt.id,
-                            // 选中插件皮肤时自动启用该插件，避免"选了却回退内置"
-                            enabledPlugins:
-                              opt.pluginId && !settings.enabledPlugins.includes(opt.pluginId)
-                                ? [...settings.enabledPlugins, opt.pluginId]
-                                : settings.enabledPlugins,
-                          },
-                          `已切换悬浮球样式为「${opt.title}」`,
-                        )
-                      }
-                      className={`text-left rounded-xl border p-3 transition cursor-pointer ${
-                        active
-                          ? "border-[var(--td-accent)] bg-[var(--td-item-bg)]"
-                          : "border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[var(--td-text-primary)]">
-                          {opt.title}
-                        </span>
-                        {active && (
-                          <span className="px-1.5 py-0.5 rounded-full text-[0.5625rem] font-semibold bg-[var(--td-accent)] text-[var(--td-on-accent)]">
-                            当前
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[0.625rem] text-[var(--td-text-secondary)] mt-1 leading-relaxed">
-                        {opt.desc}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 4) 桌面控制岛与环境微件独立覆写（不绑死主题包，可按习惯随时覆盖） */}
+            {/* 3) 桌面展示形态：统一管理入口样式、悬浮球皮肤（含「跟随主题」）与背景时钟 */}
             {(() => {
               const activeAppearance = resolveThemeAppearance(activeTheme);
               const themeDefaultChrome =
                 activeAppearance.chrome.kind === "bottom-dock"
-                  ? "底部胶囊控制岛"
+                  ? "底部胶囊栏"
                   : "悬浮控制球";
               const effectiveChrome = resolveEffectiveDesktopChrome(
                 settings.desktopChromeMode,
@@ -1811,26 +1841,53 @@ export function SettingsApp({
                 settings.ambientClock,
                 activeTheme,
               );
+              const persistedOrbId = resolveOrbSkinId(settings.orbStyle, pluginOrbIds);
+              const themeOrbId = activeAppearance.chrome.orbId;
+              const themeOrbOption = themeOrbId
+                ? orbStyleOptions.find((opt) => opt.id === themeOrbId)
+                : undefined;
+              const effectiveOrbId =
+                persistedOrbId === AUTO_ORB_SKIN_ID
+                  ? themeOrbOption?.id ?? BUILTIN_ORB_SKIN_ID
+                  : persistedOrbId;
+              const activeOrbTitle =
+                orbStyleOptions.find((opt) => opt.id === effectiveOrbId)?.title ?? "卡片堆叠面板";
+              const orbSkinChoices = [
+                {
+                  id: AUTO_ORB_SKIN_ID,
+                  title: "跟随主题",
+                  desc: themeOrbOption
+                    ? `当前主题自带「${themeOrbOption.title}」`
+                    : "当前主题未覆盖，自动使用默认「卡片堆叠面板」",
+                  pluginId: undefined,
+                },
+                ...orbStyleOptions,
+              ];
+
               return (
-                <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-3">
-                  <div>
-                    <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
-                      桌面控制岛与环境微件
-                    </h3>
-                    <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                      默认跟随当前主题（控制岛：{themeDefaultChrome}，居中时钟：
-                      {activeAppearance.ambient.clock ? "开启" : "关闭"}），也可单独强制覆盖
-                    </p>
+                <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
+                        桌面展示形态
+                      </h3>
+                      <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                        选择桌面控制入口、悬浮球皮肤与背景时钟的展示方式；各项默认随当前主题自动匹配（当前默认：{themeDefaultChrome}）
+                      </p>
+                    </div>
                   </div>
 
+                  {/* 桌面入口样式 */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[0.6875rem]">
                       <span className="font-medium text-[var(--td-text-secondary)]">
-                        控制岛形态
+                        桌面入口样式
                       </span>
                       <span className="font-mono text-[0.625rem] text-[var(--td-text-muted)]">
                         当前生效：
-                        {effectiveChrome === "bottom-dock" ? "底部胶囊控制岛" : "悬浮控制球"}
+                        {effectiveChrome === "bottom-dock"
+                          ? "底部胶囊栏"
+                          : `悬浮控制球（${activeOrbTitle}）`}
                       </span>
                     </div>
                     <div
@@ -1839,9 +1896,9 @@ export function SettingsApp({
                     >
                       {(
                         [
-                          { id: "auto", label: "跟随主题默认" },
+                          { id: "auto", label: "跟随主题" },
                           { id: "orb", label: "悬浮控制球" },
-                          { id: "bottom-dock", label: "底部胶囊控制岛" },
+                          { id: "bottom-dock", label: "底部胶囊栏" },
                         ] as const
                       ).map((item) => {
                         const active = (settings.desktopChromeMode ?? "auto") === item.id;
@@ -1853,7 +1910,7 @@ export function SettingsApp({
                             onClick={() =>
                               void updateAndSaveSettings(
                                 { ...settings, desktopChromeMode: item.id },
-                                `控制岛形态已设为「${item.label}」`,
+                                `桌面入口样式已设为「${item.label}」`,
                               )
                             }
                             className={`px-2.5 py-2 rounded-xl border text-[0.6875rem] font-medium transition cursor-pointer ${
@@ -1869,13 +1926,75 @@ export function SettingsApp({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
+                  {/* 悬浮球皮肤（含「跟随主题」，当前主题未覆盖时使用默认皮肤） */}
+                  <div className="space-y-1.5 pt-2 border-t border-[var(--td-card-border)]">
                     <div className="flex items-center justify-between text-[0.6875rem]">
                       <span className="font-medium text-[var(--td-text-secondary)]">
-                        桌面居中数字时钟
+                        悬浮球皮肤
+                        {effectiveChrome === "bottom-dock" && (
+                          <span className="ml-1.5 text-[0.625rem] text-[var(--td-text-muted)]">
+                            （切回悬浮球后生效）
+                          </span>
+                        )}
                       </span>
                       <span className="font-mono text-[0.625rem] text-[var(--td-text-muted)]">
-                        当前生效：{effectiveClock ? "开启（居中顶部安全区）" : "关闭"}
+                        当前使用：{activeOrbTitle}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {orbSkinChoices.map((opt) => {
+                        const active = persistedOrbId === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`orb-style-${opt.id}`}
+                            onClick={() =>
+                              void updateAndSaveSettings(
+                                {
+                                  ...settings,
+                                  orbStyle: opt.id,
+                                  enabledPlugins:
+                                    opt.pluginId && !settings.enabledPlugins.includes(opt.pluginId)
+                                      ? [...settings.enabledPlugins, opt.pluginId]
+                                      : settings.enabledPlugins,
+                                },
+                                `悬浮球皮肤已设为「${opt.title}」`,
+                              )
+                            }
+                            className={`text-left rounded-xl border p-2.5 transition cursor-pointer ${
+                              active
+                                ? "border-[var(--td-accent)] bg-[var(--td-item-bg)]"
+                                : "border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-[var(--td-text-primary)]">
+                                {opt.title}
+                              </span>
+                              {active && (
+                                <span className="px-1.5 py-0.5 rounded-full text-[0.5625rem] font-semibold bg-[var(--td-accent)] text-[var(--td-on-accent)]">
+                                  当前
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[0.625rem] text-[var(--td-text-secondary)] mt-1 leading-relaxed">
+                              {opt.desc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 背景数字时钟 */}
+                  <div className="space-y-1.5 pt-2 border-t border-[var(--td-card-border)]">
+                    <div className="flex items-center justify-between text-[0.6875rem]">
+                      <span className="font-medium text-[var(--td-text-secondary)]">
+                        背景数字时钟（独立于桌面时钟卡片）
+                      </span>
+                      <span className="font-mono text-[0.625rem] text-[var(--td-text-muted)]">
+                        当前生效：{effectiveClock ? "开启" : "关闭"}
                       </span>
                     </div>
                     <div
@@ -1884,9 +2003,9 @@ export function SettingsApp({
                     >
                       {(
                         [
-                          { id: "auto", label: "跟随主题默认" },
+                          { id: "auto", label: "跟随主题" },
                           { id: "on", label: "始终显示" },
-                          { id: "off", label: "隐藏时钟" },
+                          { id: "off", label: "关闭" },
                         ] as const
                       ).map((item) => {
                         const active = (settings.ambientClock ?? "auto") === item.id;
@@ -1898,10 +2017,10 @@ export function SettingsApp({
                             onClick={() =>
                               void updateAndSaveSettings(
                                 { ...settings, ambientClock: item.id },
-                                `桌面居中时钟已设为「${item.label}」`,
+                                `背景数字时钟已设为「${item.label}」`,
                               )
                             }
-                            className={`px-2.5 py-2 rounded-xl border text-[0.6875rem] font-medium transition cursor-pointer ${
+                            className={`px-2.5 py-1.5 rounded-xl border text-[0.6875rem] font-medium transition cursor-pointer ${
                               active
                                 ? "border-[var(--td-accent)] bg-[var(--td-item-bg)] text-[var(--td-text-primary)]"
                                 : "border-[var(--td-card-border)] text-[var(--td-text-secondary)] hover:border-[var(--td-accent)]"
@@ -2304,6 +2423,8 @@ export function SettingsApp({
           </section>
         )}
       </main>
+      </div>
+      <DeckTooltipHost />
     </div>
   );
 }

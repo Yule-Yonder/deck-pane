@@ -118,6 +118,7 @@ describe("Stage 3 卡片原语与无框语义挂钩", () => {
       kind: "plugin",
       pluginTypeId: "desktop-organizer",
       title: "工作",
+      desktopLayout: { xPct: 0.1, yPct: 0.1, width: 440, height: 408 },
     });
     render(
       <DesktopOrganizerNativeCard card={card} onUpdateCard={vi.fn()} />,

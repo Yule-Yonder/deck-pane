@@ -5,6 +5,7 @@ import {
   MAX_LAYOUT_HISTORY,
   appendLayoutHistorySnapshot,
   createLayoutSnapshotEntry,
+  findLatestSnapshotForThemeViewport,
   isLayoutMeaningfullyDifferent,
   restoreCardsFromLayoutSnapshot,
 } from "../shared/layoutHistory";
@@ -195,7 +196,7 @@ describe("layoutHistory", () => {
     });
     expect(r2.recorded).toBe(true);
     expect(r2.history).toHaveLength(2);
-    expect(r2.history[0].label).toBe("重排紧凑布局前");
+    expect(r2.history[0].label).toBe("重置布局前");
 
     // 若再次传入与栈顶完全相同的布局快照，自动去重
     const rDup = appendLayoutHistorySnapshot({
@@ -281,5 +282,52 @@ describe("layoutHistory", () => {
     // 快照之后新建卡片被自动避让出 c1 区域
     const keptNew = nextCards.find((c) => c.id === "new-after")!;
     expect(keptNew.desktopLayout.xPct).toBeGreaterThan(0.4);
+  });
+
+  it("按 themeId 与分辨率记录快照并检索最近一条同主题同分辨率布局", () => {
+    const cD = [makeCard("c1", 0.72, 0.1, 168, 148)];
+    const cA = [makeCard("c1", 0.52, 0.1, 320, 280)];
+    const r1 = appendLayoutHistorySnapshot({
+      history: [],
+      beforeCards: cD,
+      afterCards: cA,
+      reason: "theme_switch",
+      viewport: { width: 2048, height: 1241 },
+      theme: { id: "minimal-frameless", name: "风格 D · 极简无框雪镜" },
+      nowMs: 1000,
+    });
+    expect(r1.recorded).toBe(true);
+    expect(r1.entry?.themeId).toBe("minimal-frameless");
+    expect(r1.entry?.themeName).toBe("风格 D · 极简无框雪镜");
+
+    const r2 = appendLayoutHistorySnapshot({
+      history: r1.history,
+      beforeCards: cA,
+      afterCards: cD,
+      reason: "theme_switch",
+      viewport: { width: 1920, height: 1080 },
+      theme: { id: "light-frosted", name: "风格 A · 清爽浅色磨砂" },
+      nowMs: 2000,
+    });
+
+    // 同主题 + 同分辨率（含 16px 容差）可精确命中最新记录，不同主题/跨大分辨率不误匹配
+    const hitD = findLatestSnapshotForThemeViewport(
+      r2.history,
+      "minimal-frameless",
+      { width: 2048, height: 1241 },
+    );
+    expect(hitD?.id).toBe(r1.entry?.id);
+    expect(
+      findLatestSnapshotForThemeViewport(r2.history, "minimal-frameless", {
+        width: 1280,
+        height: 720,
+      }),
+    ).toBeNull();
+    expect(
+      findLatestSnapshotForThemeViewport(r2.history, "soft-mica", {
+        width: 2048,
+        height: 1241,
+      }),
+    ).toBeNull();
   });
 });

@@ -8,27 +8,28 @@
 
 .halo-ball {
   position: relative;
-  width: 48px;
-  height: 48px;
+  width: 50px;
+  height: 50px;
   border-radius: 9999px;
-  border: 1.5px solid var(--halo-ring-border, rgba(224, 247, 250, 0.68));
-  background: var(--halo-ball-bg, rgba(15, 23, 42, 0.82));
-  color: var(--halo-text, #ffffff);
+  border: 1.5px solid var(--halo-border, var(--td-card-border, rgba(255, 255, 255, 0.92)));
+  background: var(--halo-ball-bg, var(--td-card-bg, rgba(246, 250, 255, 0.88)));
+  color: var(--halo-text, var(--td-text-primary, #0f172a));
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: grab;
   box-shadow:
-    0 0 16px rgba(224, 247, 250, 0.42),
-    0 8px 22px rgba(15, 23, 42, 0.42);
-  transition: transform 160ms ease, box-shadow 160ms ease;
+    0 0 0 1px rgb(var(--td-accent-rgb, 2 132 199) / 0.18),
+    var(--halo-shadow, var(--td-card-shadow, 0 14px 34px rgba(15, 32, 58, 0.14)));
+  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
 }
 
 .halo-ball:hover {
   transform: scale(1.06);
+  border-color: var(--halo-accent, var(--td-accent, #0284c7));
   box-shadow:
-    0 0 20px rgba(224, 247, 250, 0.62),
-    0 10px 26px rgba(15, 23, 42, 0.48);
+    0 0 18px rgb(var(--td-accent-rgb, 2 132 199) / 0.30),
+    var(--halo-shadow, var(--td-card-shadow, 0 14px 34px rgba(15, 32, 58, 0.14)));
 }
 
 .halo-ball:active {
@@ -39,7 +40,7 @@
   position: absolute;
   inset: 4px;
   border-radius: 9999px;
-  border: 1px solid rgba(224, 247, 250, 0.25);
+  border: 1.5px solid var(--halo-ring-border, rgb(var(--td-accent-rgb, 2 132 199) / 0.56));
   pointer-events: none;
 }
 
@@ -53,23 +54,23 @@
 
 .halo-panel {
   position: absolute;
-  width: 268px;
-  border-radius: 18px;
-  padding: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: var(--halo-panel-bg, rgba(15, 23, 42, 0.9));
-  color: var(--halo-text, #ffffff);
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
+  width: 272px;
+  border-radius: var(--td-card-radius, 20px);
+  padding: 12px;
+  border: 1px solid var(--halo-border, var(--td-card-border, rgba(255, 255, 255, 0.92)));
+  background: var(--halo-panel-bg, var(--td-card-bg, rgba(246, 250, 255, 0.90)));
+  color: var(--halo-text, var(--td-text-primary, #0f172a));
+  box-shadow: var(--halo-shadow, var(--td-card-shadow, 0 14px 34px rgba(15, 32, 58, 0.14)));
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 [data-orb-quadrant-x="right"] .halo-panel {
-  right: 56px;
+  right: 58px;
 }
 [data-orb-quadrant-x="left"] .halo-panel {
-  left: 56px;
+  left: 58px;
 }
 [data-orb-quadrant-y="bottom"] .halo-panel {
   bottom: 0;
@@ -84,7 +85,7 @@
   justify-content: space-between;
   font-size: 11px;
   font-weight: 600;
-  color: var(--halo-muted, rgba(226, 232, 240, 0.72));
+  color: var(--td-text-secondary, var(--halo-muted, #334155));
 }
 
 .halo-pager-mini {
@@ -98,13 +99,14 @@
   height: 20px;
   border-radius: 6px;
   border: 0;
-  background: rgba(255, 255, 255, 0.08);
-  color: inherit;
+  background: rgb(var(--td-scrim-rgb, 15 23 42) / 0.08);
+  color: var(--halo-text, var(--td-text-primary, #0f172a));
   cursor: pointer;
 }
 
 .halo-pager-mini button:hover {
-  background: rgba(224, 247, 250, 0.22);
+  background: rgb(var(--td-accent-rgb, 2 132 199) / 0.16);
+  color: var(--halo-accent, var(--td-accent, #0284c7));
 }
 
 .halo-stage {
@@ -118,24 +120,26 @@
   flex-direction: column;
   gap: 4px;
   padding: 6px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
-  color: inherit;
+  border-radius: var(--td-item-radius, 12px);
+  border: 1px solid var(--td-item-border, rgba(15, 23, 42, 0.08));
+  background: var(--td-item-bg, rgba(255, 255, 255, 0.68));
+  color: var(--halo-text, var(--td-text-primary, #0f172a));
   cursor: pointer;
   text-align: left;
+  transition: border-color 150ms ease, background 150ms ease;
 }
 
 .halo-page-card[data-orb-state="current"] {
-  border-color: var(--halo-accent, #e0f7fa);
-  background: rgba(224, 247, 250, 0.14);
+  border-color: var(--halo-accent, var(--td-accent, #0284c7));
+  background: rgb(var(--td-accent-rgb, 2 132 199) / 0.12);
 }
 
 .halo-thumb {
   height: 36px;
   width: 100%;
-  border-radius: 6px;
-  background: rgba(15, 23, 42, 0.55);
+  border-radius: 8px;
+  border: 1px solid rgb(var(--td-scrim-rgb, 15 23 42) / 0.06);
+  background: rgb(var(--td-scrim-rgb, 15 23 42) / 0.06);
 }
 
 .halo-page-meta {
@@ -154,7 +158,7 @@
 }
 
 .halo-page-count {
-  color: var(--halo-muted, rgba(226, 232, 240, 0.72));
+  color: var(--halo-muted, var(--td-text-muted, #64748b));
   flex-shrink: 0;
 }
 
@@ -163,8 +167,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 6px;
+  border-top: 1px solid rgb(var(--td-scrim-rgb, 15 23 42) / 0.10);
 }
 
 .halo-actions button {
@@ -172,15 +176,16 @@
   height: 30px;
   border-radius: 9px;
   border: 0;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--halo-text, #ffffff);
+  background: rgb(var(--td-scrim-rgb, 15 23 42) / 0.07);
+  color: var(--halo-text, var(--td-text-primary, #0f172a));
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
 }
 
 .halo-actions button:hover {
-  background: rgba(224, 247, 250, 0.22);
-  color: var(--halo-accent, #e0f7fa);
+  background: rgb(var(--td-accent-rgb, 2 132 199) / 0.16);
+  color: var(--halo-accent, var(--td-accent, #0284c7));
 }

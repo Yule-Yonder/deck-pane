@@ -29,10 +29,13 @@ import { openFolderOrTerminal } from "../shared/ipc";
 import { resolveShortcutIconSrc } from "../shared/ipc";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
+import { resolveCardPresentation } from "../shared/themeEngine";
 import {
   useThemeAppearance,
   useThemeFontScale,
 } from "../shared/useThemeFontScale";
+import { CompactCommandsStrip } from "./CompactCommandsStrip";
+import { CompactTodoSticker } from "./CompactTodoSticker";
 import { queryClipboardHistory } from "../shared/ipc";
 import { runQuickCommand } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
@@ -127,6 +130,8 @@ interface BuiltinCardProps {
   onUpdateCard: (next: CardInstance) => void;
   /** 跨卡片写回：提醒卡编辑其它卡片里的待办时交回上层（未接线则来源卡片只读） */
   onPatchCard?: (cardId: string, todos: TodoEntry[]) => void;
+  /** 按用途分类将桌面整理卡拆分为独立可折叠分区卡 */
+  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
   onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
   onDeleteCard: (cardId: string) => void;
 }
@@ -147,14 +152,39 @@ const ORGANIZER_GROUP_META: Record<
 /**
  * 原生桌面快捷整理卡片（Windows Phone 高密度 Metro 磁贴流 + 隐藏系统桌面图标联动）
  */
+/**
+ * 根据桌面整理卡 icon-only 容器宽高动态计算每页列数、行数与展示条数上限（随拖拽缩放自适应）。
+ */
+export function computeOrganizerIconGridCapacity(
+  boxWidth: number,
+  boxHeight: number,
+  tileHeight = 74,
+): { cols: number; rows: number; pageSize: number } {
+  const safeW = Number.isFinite(boxWidth) && boxWidth > 0 ? boxWidth : 416;
+  const safeH = Number.isFinite(boxHeight) && boxHeight > 0 ? boxHeight : 296;
+  const minColW = 84;
+  const colGap = 10;
+  const rowGap = 10;
+  const rowH = Math.max(74, tileHeight);
+  // 底部预留 28px 分页圆点空间，避免多页时最底行被裁切
+  const usableH = Math.max(rowH, safeH - 28);
+  const cols = Math.max(3, Math.min(8, Math.floor((safeW + colGap) / (minColW + colGap))));
+  const rows = Math.max(1, Math.min(8, Math.floor((usableH + rowGap) / (rowH + rowGap))));
+  return { cols, rows, pageSize: cols * rows };
+}
+
 export function DesktopOrganizerNativeCard({
   card,
   singleClickOpen = false,
   onUpdateCard,
+  onSplitOrganizer,
+  compactVariant = false,
 }: {
   card: CardInstance;
   singleClickOpen?: boolean;
   onUpdateCard: (next: CardInstance) => void;
+  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
+  compactVariant?: boolean;
 }) {
   const launching = useRef(false);
   const cfg = card.pluginConfig ?? {};
@@ -185,7 +215,10 @@ export function DesktopOrganizerNativeCard({
   const [activeKind, setActiveKind] = useState<"all" | OrganizerGroupKind>(
     "all",
   );
+  const [compactToolsOpen, setCompactToolsOpen] = useState(false);
   const [iconPage, setIconPage] = useState(0);
+  const iconGridBoxRef = useRef<HTMLDivElement | null>(null);
+  const [iconBoxSize, setIconBoxSize] = useState<{ width: number; height: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const cardRef = useRef(card);
@@ -255,6 +288,15 @@ export function DesktopOrganizerNativeCard({
     }
   };
 
+  const lockedKind: OrganizerGroupKind | null =
+    cfg.categoryFilter === "app" ||
+    cfg.categoryFilter === "url" ||
+    cfg.categoryFilter === "folder" ||
+    cfg.categoryFilter === "file"
+      ? cfg.categoryFilter
+      : null;
+  const effectiveKind: "all" | OrganizerGroupKind = lockedKind ?? activeKind;
+
   const { kindCounts, grouped, filtered } = useMemo(() => {
     const counts: Record<"all" | OrganizerGroupKind, number> = {
       all: shortcuts.length,
@@ -283,9 +325,9 @@ export function DesktopOrganizerNativeCard({
     return {
       kindCounts: counts,
       grouped: buckets,
-      filtered: activeKind === "all" ? shortcuts : buckets[activeKind],
+      filtered: effectiveKind === "all" ? shortcuts : buckets[effectiveKind],
     };
-  }, [shortcuts, activeKind]);
+  }, [shortcuts, effectiveKind]);
 
   const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
   const appearance = useThemeAppearance();
@@ -297,22 +339,54 @@ export function DesktopOrganizerNativeCard({
   const baseGrid = resolveGridTileMetrics(resolvedTileSize.grid, fontScale);
   const activeMetrics = tileView === "grid" ? baseGrid : baseFlow;
   const sizeRange = tileView === "grid" ? ORGANIZER_GRID_SIZE_RANGE : ORGANIZER_FLOW_SIZE_RANGE;
-  const ICON_ONLY_PAGE_SIZE = 12;
-  const iconPageCount = Math.max(1, Math.ceil(filtered.length / ICON_ONLY_PAGE_SIZE));
+
+  useEffect(() => {
+    if (!isIconOnly || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const target = iconGridBoxRef.current;
+    if (!target) {
+      return;
+    }
+    const syncSize = () => {
+      const w = target.clientWidth;
+      const h = target.clientHeight;
+      if (w > 0 && h > 0) {
+        setIconBoxSize((prev) =>
+          prev && Math.abs(prev.width - w) < 4 && Math.abs(prev.height - h) < 4
+            ? prev
+            : { width: w, height: h },
+        );
+      }
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(target);
+    return () => ro.disconnect();
+  }, [isIconOnly, custom, orbit]);
+
+  const iconOnlyTileHeight = Math.max(baseGrid.height, 74);
+  const iconGridCapacity = useMemo(() => {
+    const estW = iconBoxSize?.width ?? Math.max(220, (card.desktopLayout?.width ?? 440) - 24);
+    const estH = iconBoxSize?.height ?? Math.max(120, (card.desktopLayout?.height ?? 408) - 108);
+    return computeOrganizerIconGridCapacity(estW, estH, iconOnlyTileHeight);
+  }, [iconBoxSize, card.desktopLayout?.width, card.desktopLayout?.height, iconOnlyTileHeight]);
+
+  const iconPageCount = Math.max(1, Math.ceil(filtered.length / iconGridCapacity.pageSize));
   const safeIconPage = Math.min(iconPage, iconPageCount - 1);
   const iconPageItems = useMemo(
     () =>
       filtered.slice(
-        safeIconPage * ICON_ONLY_PAGE_SIZE,
-        (safeIconPage + 1) * ICON_ONLY_PAGE_SIZE,
+        safeIconPage * iconGridCapacity.pageSize,
+        (safeIconPage + 1) * iconGridCapacity.pageSize,
       ),
-    [filtered, safeIconPage],
+    [filtered, safeIconPage, iconGridCapacity.pageSize],
   );
   const tileGridStyle: CSSProperties = {
     gridTemplateColumns: isIconOnly && !custom && !orbit
-      ? "repeat(4, minmax(0, 1fr))"
+      ? `repeat(${iconGridCapacity.cols}, minmax(0, 1fr))`
       : `repeat(auto-fill, minmax(min(100%, ${activeMetrics.minWidth}px), 1fr))`,
-    gap: `${activeMetrics.gap}px`,
+    gap: isIconOnly && !custom && !orbit ? "10px" : `${activeMetrics.gap}px`,
   };
 
   const orbitLayout = useMemo(
@@ -577,8 +651,37 @@ export function DesktopOrganizerNativeCard({
     );
   };
 
+  const nonEmptyGroupKinds = useMemo(
+    () =>
+      (["app", "folder", "url", "file"] as const).filter(
+        (k) => grouped[k].length > 0,
+      ),
+    [grouped],
+  );
+
   const navigation = (
     <>
+      {onSplitOrganizer && !lockedKind && nonEmptyGroupKinds.length >= 2 && (
+        <button
+          type="button"
+          data-testid="organizer-split-partitions"
+          title="按分类拆分为多张独立可折叠分区卡片"
+          onClick={() => onSplitOrganizer(card, [...nonEmptyGroupKinds])}
+          className="td-surface-tab"
+        >
+          <span>拆分区</span>
+        </button>
+      )}
+      {lockedKind && (
+        <button
+          type="button"
+          title="恢复显示全部分类"
+          onClick={() => updateOrganizer({ categoryFilter: undefined })}
+          className="td-surface-tab"
+        >
+          <span>恢复全类</span>
+        </button>
+      )}
       <button
         ref={personalizeButton}
         type="button"
@@ -672,7 +775,7 @@ export function DesktopOrganizerNativeCard({
           }}
         />
       )}
-      {!custom && (
+      {!custom && !compactVariant && (
         <div
           data-td-chrome="action"
           className="organizer-tools td-surface-item border td-border-soft"
@@ -682,34 +785,75 @@ export function DesktopOrganizerNativeCard({
       )}
       {!custom && !orbit && (
         <div
-          data-td-chrome={isIconOnly ? "action" : undefined}
+          data-td-chrome={!compactVariant && isIconOnly ? "action" : undefined}
           className="flex items-center gap-1 shrink-0"
         >
-        {(
-          [
-            { id: "all", label: "全部" },
-            { id: "app", label: "应用" },
-            { id: "url", label: "网页" },
-            { id: "folder", label: "目录" },
-            { id: "file", label: "文件" },
-          ] as const
-        ).map((tab) => {
-          const count = kindCounts[tab.id];
-          return (
+        {!lockedKind ? (
+          (
+            [
+              { id: "all", label: "全部" },
+              { id: "app", label: "应用" },
+              { id: "url", label: "网页" },
+              { id: "folder", label: "目录" },
+              { id: "file", label: "文件" },
+            ] as const
+          ).map((tab) => {
+            const count = kindCounts[tab.id];
+            if (compactVariant && tab.id === "file" && count === 0) return null;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-active={effectiveKind === tab.id ? "true" : "false"}
+                onClick={() => {
+                  setActiveKind(tab.id);
+                  setIconPage(0);
+                }}
+                className="td-metro-pivot-tab flex-1 py-1 px-1 text-[0.625rem] inline-flex items-center justify-center gap-1"
+              >
+                <span>{tab.label}</span>
+                {count > 0 && (
+                  <span className="text-[0.5625rem] font-mono opacity-75">{count}</span>
+                )}
+              </button>
+            );
+          })
+        ) : (
+          <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--td-text-secondary)]">
+            <span className="px-2 py-0.5 rounded-full td-surface-item border td-border-soft">
+              {filtered.length} 项
+            </span>
+          </div>
+        )}
+        {compactVariant && (
+          <div className="ml-auto flex items-center gap-1 shrink-0">
             <button
-              key={tab.id}
               type="button"
-              data-active={activeKind === tab.id ? "true" : "false"}
-              onClick={() => setActiveKind(tab.id)}
-              className="td-metro-pivot-tab flex-1 py-1 px-1 text-[0.625rem] inline-flex items-center justify-center gap-1"
+              data-testid="organizer-compact-refresh"
+              title={loading ? "正在扫描桌面文件..." : "刷新桌面文件"}
+              aria-label={loading ? "扫描中" : "刷新"}
+              onClick={() => void loadShortcuts()}
+              disabled={loading}
+              className="inline-flex items-center justify-center w-6 h-6 rounded-lg td-surface-item border td-border-soft text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] disabled:opacity-60 shrink-0 cursor-pointer"
             >
-              <span>{tab.label}</span>
-              {count > 0 && (
-                <span className="text-[0.5625rem] font-mono opacity-75">{count}</span>
-              )}
+              <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
             </button>
-          );
-        })}
+            <button
+              type="button"
+              title="整理工具栏"
+              aria-label="整理工具栏"
+              onClick={() => setCompactToolsOpen((prev) => !prev)}
+              className="px-2 py-1 rounded-lg td-surface-item border td-border-soft text-[0.625rem] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] shrink-0 cursor-pointer"
+            >
+              工具
+            </button>
+          </div>
+        )}
+        </div>
+      )}
+      {compactVariant && compactToolsOpen && !custom && (
+        <div className="organizer-tools td-surface-item border td-border-soft shrink-0">
+          {navigation}
         </div>
       )}
 
@@ -745,7 +889,8 @@ export function DesktopOrganizerNativeCard({
         />
       ) : isIconOnly ? (
       <div
-        className="flex-1 min-h-0 flex flex-col justify-between gap-2 overflow-hidden"
+        ref={iconGridBoxRef}
+        className="flex-1 min-h-0 flex flex-col justify-start gap-2 overflow-hidden"
         onWheel={(e) => {
           if (iconPageCount <= 1 || Math.abs(e.deltaY) < 6) return;
           setIconPage((prev) =>
@@ -760,11 +905,11 @@ export function DesktopOrganizerNativeCard({
             当前分类下暂无桌面项目
           </div>
         ) : (
-          <div style={tileGridStyle} className="grid content-start flex-1 min-h-0 overflow-y-auto">
+          <div style={tileGridStyle} className="grid content-start min-h-0 overflow-y-auto">
             {iconPageItems.map((item) =>
               renderTile(
                 item,
-                (activeKind === "all" ? item.kind : activeKind) as OrganizerGroupKind,
+                (effectiveKind === "all" ? item.kind : effectiveKind) as OrganizerGroupKind,
               ),
             )}
           </div>
@@ -817,9 +962,9 @@ export function DesktopOrganizerNativeCard({
           <div className="h-full min-h-[100px] flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
             当前分类下暂无桌面项目
           </div>
-        ) : activeKind !== "all" ? (
+        ) : effectiveKind !== "all" ? (
           <div style={tileGridStyle} className="grid">
-            {filtered.map((item) => renderTile(item, activeKind))}
+            {filtered.map((item) => renderTile(item, effectiveKind))}
           </div>
         ) : (
           order.map((kind) => {
@@ -892,9 +1037,13 @@ function todayStamp(): string {
 function TodoListNativeCard({
   card,
   onUpdateCard,
+  compactVariant = false,
+  initialTabOverride,
 }: {
   card: CardInstance;
   onUpdateCard: (next: CardInstance) => void;
+  compactVariant?: boolean;
+  initialTabOverride?: "once" | "recurring" | "calendar";
 }) {
   const cfg = card.pluginConfig ?? {};
   const todos: TodoEntry[] = Array.isArray(cfg.todos)
@@ -908,11 +1057,12 @@ function TodoListNativeCard({
 
   // 卡级设置：默认 Tab 与默认筛选只在挂载时生效（「默认值」语义，不跟随设置实时改）；
   const defaultTab: "once" | "recurring" | "calendar" =
-    cfg.defaultTab === "recurring"
+    initialTabOverride ??
+    (cfg.defaultTab === "recurring"
       ? "recurring"
       : cfg.defaultTab === "calendar"
         ? "calendar"
-        : "once";
+        : "once");
   const defaultFilter: TodoFilter = cfg.defaultFilter === "all" ? "all" : "active";
 
   const [filter, setFilter] = useState<TodoFilter>(defaultFilter);
@@ -1231,6 +1381,39 @@ function TodoListNativeCard({
     };
   }, [card.id, reminderLeadMinutes]);
 
+  if (compactVariant) {
+    return (
+      <CompactTodoSticker
+        activeTodos={activeOnce}
+        pendingCount={pendingCount}
+        draftText={draftText}
+        onDraftTextChange={setDraftText}
+        onQuickAdd={() => {
+          const text = draftText.trim();
+          if (!text) return;
+          setDraftText("");
+          updateTodos([
+            ...todos,
+            {
+              id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              text,
+              priority: draftPriority,
+              done: false,
+            },
+          ]);
+        }}
+        onToggleTodo={toggleOnce}
+        renderExpandedPanel={(expandedTab) => (
+          <TodoListNativeCard
+            card={card}
+            onUpdateCard={onUpdateCard}
+            compactVariant={false}
+            initialTabOverride={expandedTab}
+          />
+        )}
+      />
+    );
+  }
 
   return (
     <div className="h-full flex flex-col gap-1.5 min-h-0">
@@ -1808,9 +1991,11 @@ const QUICK_SHELL_BADGE: Record<QuickCommandShell, string> = {
 function QuickCommandsNativeCard({
   card,
   onUpdateCard,
+  compactVariant = false,
 }: {
   card: CardInstance;
   onUpdateCard: (next: CardInstance) => void;
+  compactVariant?: boolean;
 }) {
   const cfg = card.pluginConfig ?? {};
   const commands: QuickCommandItem[] = Array.isArray(cfg.commands)
@@ -1830,6 +2015,10 @@ function QuickCommandsNativeCard({
     title: string;
     exitCode: number;
     text: string;
+  } | null>(null);
+  const [lastResult, setLastResult] = useState<{
+    id: string;
+    exitCode: number;
   } | null>(null);
 
   const saveCommands = (nextCmds: QuickCommandItem[]) => {
@@ -1897,7 +2086,7 @@ function QuickCommandsNativeCard({
     ]);
   };
 
-  const runItem = async (item: QuickCommandItem, silent: boolean) => {
+  const runItem = async (item: QuickCommandItem, silent = false) => {
     if (silent) {
       setRunningId(item.id);
     }
@@ -1910,13 +2099,18 @@ function QuickCommandsNativeCard({
       );
       if (silent) {
         const merged = [res.stdout, res.stderr].filter(Boolean).join("\n");
+        const code = res.exitCode ?? 0;
+        setLastResult({ id: item.id, exitCode: code });
         setOutput({
           title: `${item.label} · 末尾 20 行`,
-          exitCode: res.exitCode ?? 0,
+          exitCode: code,
           text: merged || "(无输出)",
         });
+      } else {
+        setLastResult({ id: item.id, exitCode: 0 });
       }
     } catch (err) {
+      setLastResult({ id: item.id, exitCode: -1 });
       setOutput({
         title: `${item.label} · ${silent ? "失败" : "打开终端失败"}`,
         exitCode: -1,
@@ -1928,6 +2122,34 @@ function QuickCommandsNativeCard({
       }
     }
   };
+
+  if (compactVariant) {
+    return (
+      <CompactCommandsStrip
+        commands={commands.map((item) => ({
+          id: item.id,
+          label: item.label,
+          command: item.command,
+          shellBadge: QUICK_SHELL_BADGE[effectiveQuickShell(item, shell)],
+        }))}
+        runningId={runningId}
+        lastResult={lastResult}
+        onRunItem={(item, silent) => {
+          const full = commands.find((c) => c.id === item.id);
+          if (full) {
+            void runItem(full, silent);
+          }
+        }}
+        renderFullPanel={() => (
+          <QuickCommandsNativeCard
+            card={card}
+            onUpdateCard={onUpdateCard}
+            compactVariant={false}
+          />
+        )}
+      />
+    );
+  }
 
   return (
     <div className="h-full flex flex-col gap-1.5 min-h-0">
@@ -2060,19 +2282,20 @@ function QuickCommandsNativeCard({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  disabled={runningId === item.id}
-                  onClick={() => void runItem(item, true)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] disabled:opacity-60 hover:brightness-110 active:scale-[0.98] transition"
+                  title="在交互终端中打开运行（默认）"
+                  onClick={() => void runItem(item, false)}
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
                 >
-                  {runningId === item.id ? "执行中" : "静默运行"}
+                  终端运行
                 </button>
                 <button
                   type="button"
-                  title="在交互终端中打开运行"
-                  onClick={() => void runItem(item, false)}
-                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem]"
+                  title="无黑框静默执行并截取末尾 20 行输出"
+                  disabled={runningId === item.id}
+                  onClick={() => void runItem(item, true)}
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem] disabled:opacity-60"
                 >
-                  终端
+                  {runningId === item.id ? "执行中" : "静默运行"}
                 </button>
                 <button
                   type="button"
@@ -2402,6 +2625,7 @@ export function BuiltinPluginCard({
   onModalOpenChange,
   onUpdateCard,
   onPatchCard,
+  onSplitOrganizer,
   onUpdateLayout,
   onDeleteCard,
 }: BuiltinCardProps) {
@@ -2424,6 +2648,10 @@ export function BuiltinPluginCard({
     onModalOpenChange?.(configOpen);
   }, [configOpen, onModalOpenChange]);
 
+  const themeAppearance = useThemeAppearance();
+  const presentation = resolveCardPresentation(card, themeAppearance, variant, cardType);
+  const isCompact = presentation.variant === "compact";
+
   const renderBody = () => {
     switch (card.pluginTypeId) {
       case "desktop-organizer":
@@ -2432,10 +2660,18 @@ export function BuiltinPluginCard({
             card={card}
             singleClickOpen={singleClickOpen}
             onUpdateCard={onUpdateCard}
+            onSplitOrganizer={variant === "desktop" ? onSplitOrganizer : undefined}
+            compactVariant={isCompact}
           />
         );
       case "todo-list":
-        return <TodoListNativeCard card={card} onUpdateCard={onUpdateCard} />;
+        return (
+          <TodoListNativeCard
+            card={card}
+            onUpdateCard={onUpdateCard}
+            compactVariant={isCompact}
+          />
+        );
       case "reminder-board":
         return (
           <ReminderBoardNativeCard
@@ -2448,7 +2684,11 @@ export function BuiltinPluginCard({
         return <ClipboardHistoryNativeCard />;
       case "quick-commands":
         return (
-          <QuickCommandsNativeCard card={card} onUpdateCard={onUpdateCard} />
+          <QuickCommandsNativeCard
+            card={card}
+            onUpdateCard={onUpdateCard}
+            compactVariant={isCompact}
+          />
         );
       case "system-monitor":
         return <SystemMonitorNativeCard card={card} />;
@@ -2468,6 +2708,10 @@ export function BuiltinPluginCard({
         layoutLocked={layoutLocked}
         variant={variant}
         drawerAxis={drawerAxis}
+        shell={presentation.shell}
+        hitShape={presentation.hitShape}
+        dragMode={presentation.dragMode}
+        resizable={presentation.resizable}
         onMoveInDrawer={onMoveInDrawer}
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
@@ -2489,8 +2733,15 @@ export function BuiltinPluginCard({
           ) : null
         }
       >
-        <div className={supportsTileSize && card.pluginConfig?.organizerMode === "orbit" && variant === "drawer" && drawerAxis !== "horizontal"
-          ? "h-[280px]" : "h-full min-h-[120px]"}>
+        <div
+          className={
+            presentation.shell === "shaped"
+              ? "h-full"
+              : supportsTileSize && card.pluginConfig?.organizerMode === "orbit" && variant === "drawer" && drawerAxis !== "horizontal"
+                ? "h-[280px]"
+                : "h-full min-h-[120px]"
+          }
+        >
           {renderBody()}
         </div>
       </CardShell>

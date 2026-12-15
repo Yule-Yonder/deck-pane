@@ -83,6 +83,8 @@ export interface CardInstance {
   desktopLayoutsByViewport?: Record<string, DesktopRect>;
   /** 卡片级磁贴尺寸（仅磁贴类卡片使用，缺省回退默认值） */
   tileSize?: OrganizerTileSize;
+  /** 单卡级外观形态覆写：undefined/'auto' 跟随主题；'standard' 强制完整卡；'compact' 强制紧凑贴纸 */
+  appearanceVariant?: CardAppearanceVariant;
   drawerOrder: number;
 }
 
@@ -182,6 +184,7 @@ export type CardShellMode = "standard" | "frameless" | "shaped";
 export type CardHitShape = "rect" | "circle" | "ellipse" | "custom";
 export type CardDragMode = "header" | "body" | "handle";
 export type CardDrawerBehavior = "card" | "compact" | "desktopOnly";
+export type CardAppearanceVariant = "auto" | "standard" | "compact";
 
 export interface CardTypeContribution {
   /** 唯一卡片：同一 typeId 只允许存在一张，已添加时画廊置灰 */
@@ -267,6 +270,7 @@ export type LayoutHistoryReason =
   | "manual_drag"
   | "manual_resize"
   | "compact_bento"
+  | "theme_switch"
   | "add_starter"
   | "card_change"
   | "before_restore"
@@ -300,6 +304,9 @@ export interface LayoutHistoryEntry {
   reason: LayoutHistoryReason;
   label: string;
   pinned?: boolean;
+  /** 记录该布局快照所属的主题 ID 与名称，供切回该主题时按同分辨率优先恢复 */
+  themeId?: string;
+  themeName?: string;
   viewport: {
     width: number;
     height: number;

@@ -2,9 +2,12 @@
 use super::manifest::parse_and_validate_manifest;
 use super::manifest::PluginManifest;
 use super::manifest::ThemeAmbientSpec;
+use super::manifest::ThemeCardAppearanceSpec;
 use super::manifest::ThemeChromeSpec;
 use super::manifest::ThemeLayoutPresetSpec;
+use super::manifest::ThemePlacementSpec;
 use super::manifest::ThemeSurfaceSpec;
+use super::manifest::ThemeWorkspaceSpec;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -29,6 +32,12 @@ pub struct LoadedTheme {
     pub ambient: Option<ThemeAmbientSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_preset: Option<ThemeLayoutPresetSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<ThemeWorkspaceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<ThemePlacementSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_presets: Option<HashMap<String, ThemeCardAppearanceSpec>>,
 }
 
 /// 已加载的悬浮球外观（HTML 模板 + 清洗后的皮肤 CSS + 主题令牌）
@@ -635,6 +644,9 @@ fn load_plugin_themes(plugin_dir: &Path, manifest: &PluginManifest) -> Vec<Loade
             chrome: contrib.chrome.clone(),
             ambient: contrib.ambient.clone(),
             layout_preset: contrib.layout_preset.clone(),
+            workspace: contrib.workspace.clone(),
+            placement: contrib.placement.clone(),
+            card_presets: contrib.card_presets.clone(),
         });
     }
     themes
@@ -841,31 +853,50 @@ mod tests {
             .iter()
             .find(|p| p.manifest.id == "builtin.themes")
             .expect("应加载 builtin.themes 官方主题插件");
-        assert_eq!(builtin.themes.len(), 4);
+        assert_eq!(builtin.themes.len(), 2);
         let ids: Vec<&str> = builtin.themes.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
-                "light-frosted",
                 "adaptive-clear",
-                "soft-mica",
                 "minimal-frameless"
             ]
         );
         assert_eq!(
-            builtin.themes[2]
+            builtin.themes[1]
                 .tokens
                 .get("--td-accent")
                 .map(String::as_str),
-            Some("#38bdf8")
+            Some("#0284c7")
         );
         assert_eq!(
-            builtin.themes[3]
+            builtin.themes[1]
                 .surface
                 .as_ref()
                 .and_then(|s| s.mode.as_deref()),
-            Some("frameless")
+            Some("minimal")
         );
+        assert_eq!(
+            builtin.themes[1]
+                .chrome
+                .as_ref()
+                .and_then(|c| c.kind.as_deref()),
+            Some("orb")
+        );
+        assert!(builtin.themes[1]
+            .card_presets
+            .as_ref()
+            .is_some_and(|p| p.contains_key("desktop-clock") && p.contains_key("mail")));
+        assert!(builtin
+            .manifest
+            .contributes
+            .card_types
+            .iter()
+            .any(|ct| ct.type_id == "desktop-clock" && ct.hit_shape.as_deref() == Some("circle")));
+        let clock_html = read_plugin_entry_from_plugins(&loaded, "builtin.themes", "cards/clock.html")
+            .expect("应成功读取并清洗桌面雪镜时钟模板");
+        assert!(clock_html.contains("data-widget-value=\"time\""));
+        assert!(!clock_html.contains("backdrop-filter"));
         assert_eq!(
             builtin.orb.as_ref().map(|o| o.id.as_str()),
             Some("builtin.orb-halo")

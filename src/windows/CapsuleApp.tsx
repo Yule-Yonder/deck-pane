@@ -34,6 +34,7 @@ import {
   capsuleReducer,
   initialCapsuleState,
 } from "../components/CapsuleCard";
+import { DeckTooltipHost } from "../components/DeckTooltipHost";
 
 /** 展开后多久自动收起（毫秒） */
 const AUTO_COLLAPSE_MS = 15_000;
@@ -347,6 +348,7 @@ export function CapsuleApp() {
         onOpenSource={(item) => void openSource(item)}
         onOpenSettings={() => void openSettingsWindow("reminders")}
       />
+      <DeckTooltipHost />
     </div>
   );
 }

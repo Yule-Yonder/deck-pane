@@ -140,7 +140,7 @@ impl Default for PrivacySettingsData {
 }
 
 fn default_orb_style() -> String {
-    "stack".to_string()
+    "auto".to_string()
 }
 
 fn default_auto_mode() -> String {
@@ -272,7 +272,7 @@ pub struct DockSettingsData {
 impl Default for DockSettingsData {
     fn default() -> Self {
         Self {
-            theme_id: "light-frosted".to_string(),
+            theme_id: "adaptive-clear".to_string(),
             drawer_trigger: DrawerTrigger::Both,
             dock_edge: DockEdge::Right,
             hover_debounce_ms: 120,
@@ -281,7 +281,7 @@ impl Default for DockSettingsData {
             layout_locked: false,
             autostart: false,
             single_click_open: false,
-            card_opacity: 0.66,
+            card_opacity: 0.34,
             custom_data_dir: None,
             orb_position: OrbPositionData::default(),
             orb_style: default_orb_style(),
@@ -3429,6 +3429,8 @@ fn ensure_settings_window_with_tab(
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .title("Deck Pane 设置与插件中心")
         .inner_size(980.0, 680.0)
+        .decorations(false)
+        .shadow(true)
         .visible(false)
         .build()
         .map_err(|e| format!("创建设置窗口失败: {e}"))

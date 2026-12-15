@@ -760,7 +760,7 @@ describe("DesktopApp 视口翻页接线", () => {
     for (const item of added) expect(item.desktopLayout.page).toBeGreaterThanOrEqual(1);
   });
 
-  it("重排紧凑布局时保留各卡片的显式页码", async () => {
+  it("重置布局时保留各卡片的显式页码", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const one = { ...oversizeCard, id: "one", title: "第一页卡片", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
     const two = { ...oversizeCard, id: "two", title: "第二页卡片", desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 } };
@@ -770,7 +770,7 @@ describe("DesktopApp 视口翻页接线", () => {
     ipcMocks.saveCards.mockClear();
     fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
     fireEvent.click(await screen.findByTestId("orb-action-new-card"));
-    fireEvent.click(within(screen.getByTestId("card-gallery-modal")).getByRole("button", { name: "重排紧凑布局" }));
+    fireEvent.click(within(screen.getByTestId("card-gallery-modal")).getByRole("button", { name: "重置布局" }));
     await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     expect(saved.find((c) => c.id === "one")?.desktopLayout.page).toBe(0);

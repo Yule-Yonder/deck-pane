@@ -74,6 +74,9 @@ export function OrbPluginSkin({
 }: Props) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const pinnedOpenRef = useRef(false);
+  pinnedOpenRef.current = pinnedOpen;
   const closeTimerRef = useRef<number | null>(null);
   const latestPosRef = useRef({ xPct, yPct });
   const dataRef = useRef(data);
@@ -135,7 +138,7 @@ export function OrbPluginSkin({
   /** 拖拽：与内置球同样以百分比写回，释放时低于阈值不写 */
   const handleDragStart = useCallback((event: PointerEvent) => {
     const el = event.currentTarget as HTMLElement;
-    if (event.button !== 0) return;
+    if (event.button !== undefined && event.button !== 0) return;
     const startX = event.clientX;
     const startY = event.clientY;
     const base = { ...latestPosRef.current };
@@ -160,6 +163,11 @@ export function OrbPluginSkin({
       window.removeEventListener("pointerup", onUp);
       if (dragged) {
         handlersRef.current.onMoveEnd(latestPosRef.current.xPct, latestPosRef.current.yPct);
+      } else {
+        const nextPinned = !pinnedOpenRef.current;
+        pinnedOpenRef.current = nextPinned;
+        setPinnedOpen(nextPinned);
+        setOpen(nextPinned);
       }
     };
 
@@ -189,7 +197,9 @@ export function OrbPluginSkin({
             if (!rootEl) return;
             const next = rootEl.getAttribute("data-orb-collapsed") !== "true";
             rootEl.setAttribute("data-orb-collapsed", next ? "true" : "false");
-            if (next) setOpen(false);
+            pinnedOpenRef.current = false;
+            setPinnedOpen(false);
+            setOpen(false);
             onRequestHitRects?.();
           });
         }
@@ -197,11 +207,16 @@ export function OrbPluginSkin({
 
       if (binding === "actions") {
         node.querySelectorAll<HTMLElement>("[data-action]").forEach((button) => {
+          const action = button.getAttribute("data-action") ?? "";
+          // 兼容旧版悬浮球插件模板中残留的「重排紧凑布局」提示文案，统一纠偏为当前标准动作名
+          const rawTitle = button.getAttribute("title") ?? "";
+          if (action === "align-desktop" && (!rawTitle || rawTitle.includes("紧凑"))) {
+            button.setAttribute("title", ACTION_LABELS["align-desktop"]);
+          }
           if (button.dataset.orbWired === "1") return;
           button.dataset.orbWired = "1";
           button.addEventListener("click", (event) => {
             event.stopPropagation();
-            const action = button.getAttribute("data-action") ?? "";
             if (isOrbActionId(action)) handlersRef.current.onAction(action);
           });
         });
@@ -375,9 +390,37 @@ export function OrbPluginSkin({
   }, [onRequestHitRects, open]);
 
   const scheduleClose = () => {
+    if (pinnedOpenRef.current) return;
     if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = window.setTimeout(() => setOpen(false), CLOSE_DELAY_MS);
+    closeTimerRef.current = window.setTimeout(() => {
+      if (!pinnedOpenRef.current) setOpen(false);
+    }, CLOSE_DELAY_MS);
   };
+
+  useEffect(() => {
+    if (!pinnedOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      const root = rootRef.current;
+      if (root && !root.contains(event.target as Node)) {
+        pinnedOpenRef.current = false;
+        setPinnedOpen(false);
+        setOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        pinnedOpenRef.current = false;
+        setPinnedOpen(false);
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [pinnedOpen]);
 
   const cancelClose = () => {
     if (closeTimerRef.current !== null) {
@@ -412,12 +455,6 @@ export function OrbPluginSkin({
         setOpen(true);
       }}
       onMouseLeave={scheduleClose}
-      onPointerDown={(event) => {
-        // 点在球的绑定节点上由 drag 处理；这里只做"点一下展开"的兜底
-        if ((event.target as HTMLElement | null)?.closest('[data-orb="drag"]')) {
-          setOpen((prev) => (prev ? prev : true));
-        }
-      }}
     >
       {skin.css.trim().length > 0 && (
         <style data-orb-skin-style={skin.id}>{sanitizeStyleText(skin.css)}</style>
@@ -438,7 +475,7 @@ export function OrbPluginSkin({
 const ACTION_LABELS: Record<string, string> = {
   "new-card": "新建卡片",
   "cycle-theme": "切换主题外观",
-  "align-desktop": "重排紧凑布局",
+  "align-desktop": "重置布局",
   "toggle-hide-all": "隐藏卡片显示桌面",
   "toggle-collapse-all": "一键折叠/展开全卡",
   "toggle-ambient": "切换桌面时钟",

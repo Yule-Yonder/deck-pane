@@ -18,9 +18,12 @@ import {
   getAppliedFontFamily,
   getAppliedFontScale,
   normalizeSurfaceTokens,
+  recommendedSizeForCardVariant,
+  resolveCardPresentation,
   resolveEffectiveAmbientClock,
   resolveEffectiveDesktopChrome,
   resolveFontFamilyStack,
+  resolveNewCardSizeForTheme,
   resolveThemeAppearance,
   resolveThemeDefaultOpacity,
   sanitizeFontFamilyName,
@@ -100,14 +103,17 @@ describe("clampCardOpacity", () => {
 });
 
 describe("resolveThemeDefaultOpacity", () => {
-  it("提取内置三套主题各自对应的默认透明度", () => {
+  it("提取内置两套主题各自对应的默认透明度", () => {
     const byId = new Map(BUILTIN_FALLBACK_THEMES.map((t) => [t.id, t]));
-    expect(resolveThemeDefaultOpacity(byId.get("light-frosted")!)).toBe(0.66);
+    expect(BUILTIN_FALLBACK_THEMES.map((t) => t.id)).toEqual([
+      "adaptive-clear",
+      "minimal-frameless",
+    ]);
     expect(resolveThemeDefaultOpacity(byId.get("adaptive-clear")!)).toBe(0.34);
-    expect(resolveThemeDefaultOpacity(byId.get("soft-mica")!)).toBe(0.72);
+    expect(resolveThemeDefaultOpacity(byId.get("minimal-frameless")!)).toBe(0.84);
   });
 
-  it("内置三套主题均完整提供头像令牌与语义色令牌", () => {
+  it("内置两套主题均完整提供头像令牌与语义色令牌", () => {
     const required = [
       "--td-avatar-1",
       "--td-avatar-2",
@@ -314,5 +320,85 @@ describe("Theme Pack v2 外观解析与 CSS 净化", () => {
     expect(
       document.documentElement.style.getPropertyValue("--td-text-shadow"),
     ).toContain("rgba");
+  });
+
+  it("resolveCardPresentation 遵循主题联动默认态、单卡覆写与抽屉强制标准态回退", () => {
+    const minimalTheme = BUILTIN_FALLBACK_THEMES.find(
+      (t) => t.id === "minimal-frameless",
+    )!;
+    const appearance = resolveThemeAppearance(minimalTheme);
+    expect(minimalTheme.tokens["--td-text-primary"]).toBe("#0f172a");
+    expect(appearance.surface.mode).toBe("minimal");
+    expect(appearance.surface.itemSurface).toBe("bare");
+    expect(appearance.chrome.kind).toBe("orb");
+    expect(appearance.ambient.clock).toBe(false);
+    expect(appearance.workspace.splitMode).toBe("none");
+    expect(appearance.placement).toEqual({
+      strategy: "perimeter-spine",
+      spineWidth: 396,
+    });
+    expect(
+      resolveNewCardSizeForTheme(
+        {
+          kind: "plugin",
+          pluginTypeId: "quick-commands",
+          defaultSize: { width: 320, height: 280 },
+        },
+        appearance,
+      ),
+    ).toEqual({ width: 396, height: 56 });
+    expect(resolveThemeAppearance(BUILTIN_FALLBACK_THEMES[0]).workspace.splitMode).toBe(
+      "organizer-left",
+    );
+    expect(resolveThemeAppearance(BUILTIN_FALLBACK_THEMES[0]).placement.strategy).toBe(
+      "flow-top-left",
+    );
+
+    const mailAuto = resolveCardPresentation(
+      { kind: "plugin", pluginTypeId: "mail" },
+      appearance,
+      "desktop",
+    );
+    expect(mailAuto).toEqual({
+      variant: "compact",
+      shell: "shaped",
+      hitShape: "rect",
+      dragMode: "body",
+      resizable: false,
+    });
+
+    // 单卡覆写 standard 时恢复完整标准形态
+    const mailForcedStandard = resolveCardPresentation(
+      { kind: "plugin", pluginTypeId: "mail", appearanceVariant: "standard" },
+      appearance,
+      "desktop",
+    );
+    expect(mailForcedStandard.variant).toBe("standard");
+    expect(mailForcedStandard.shell).toBe("standard");
+
+    // 边缘抽屉无条件回退标准矩形完整卡
+    const mailDrawer = resolveCardPresentation(
+      { kind: "plugin", pluginTypeId: "mail", appearanceVariant: "compact" },
+      appearance,
+      "drawer",
+    );
+    expect(mailDrawer).toEqual({
+      variant: "standard",
+      shell: "standard",
+      hitShape: "rect",
+      dragMode: "header",
+      resizable: true,
+    });
+
+    expect(
+      recommendedSizeForCardVariant(
+        {
+          kind: "plugin",
+          pluginTypeId: "mail",
+          desktopLayout: { xPct: 0, yPct: 0, width: 320, height: 52 },
+        },
+        "standard",
+      ),
+    ).toEqual({ width: 340, height: 340 });
   });
 });

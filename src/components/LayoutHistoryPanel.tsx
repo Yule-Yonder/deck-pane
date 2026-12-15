@@ -129,7 +129,7 @@ export function LayoutHistoryPanel({
 
       {history.length === 0 ? (
         <div className="py-8 text-center rounded-xl border border-dashed border-slate-200 bg-white text-[0.6875rem] text-slate-400">
-          暂无布局记录。在桌面上拖动卡片、调整大小或点击「重排紧凑布局」时会自动保留上一次布局，也可点击右上角「保存当前布局」。
+          暂无布局记录。在桌面上拖动卡片、调整大小、切换主题或点击「重置布局」时会自动保留当前主题布局快照，也可点击右上角「保存当前布局」。
         </div>
       ) : (
         <div className="grid grid-cols-12 gap-3 items-stretch">
@@ -182,10 +182,19 @@ export function LayoutHistoryPanel({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between text-[0.625rem] text-slate-500 font-mono">
-                    <span>{formatSnapshotTime(entry.updatedAt || entry.createdAt)}</span>
-                    <span>{visibleCount} 卡</span>
+                  <div className="flex items-center justify-between gap-1 text-[0.625rem] text-slate-500 font-mono">
+                    <span className="truncate">
+                      {entry.themeName || entry.themeId
+                        ? `${entry.themeName || entry.themeId} · ${entry.viewport.width}×${entry.viewport.height}`
+                        : `${formatSnapshotTime(entry.updatedAt || entry.createdAt)}`}
+                    </span>
+                    <span className="shrink-0">{visibleCount} 卡</span>
                   </div>
+                  {(entry.themeName || entry.themeId) && (
+                    <div className="text-[0.5625rem] text-slate-400 font-mono">
+                      {formatSnapshotTime(entry.updatedAt || entry.createdAt)}
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-end gap-1.5 pt-0.5">
                     <button
@@ -226,8 +235,15 @@ export function LayoutHistoryPanel({
                   <div className="font-semibold text-slate-800 truncate">
                     {selectedEntry.label}
                   </div>
-                  <div className="text-[0.625rem] font-mono text-slate-400 shrink-0">
-                    {selectedEntry.viewport.width}×{selectedEntry.viewport.height}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {(selectedEntry.themeName || selectedEntry.themeId) && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[0.625rem]">
+                        {selectedEntry.themeName || selectedEntry.themeId}
+                      </span>
+                    )}
+                    <span className="text-[0.625rem] font-mono text-slate-400">
+                      {selectedEntry.viewport.width}×{selectedEntry.viewport.height}
+                    </span>
                   </div>
                 </div>
 

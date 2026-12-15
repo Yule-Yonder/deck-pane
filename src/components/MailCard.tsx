@@ -63,12 +63,13 @@ import type { CardInstance, DesktopRect } from "../shared/types";
 import { indexContacts, searchContacts } from "../shared/mailContacts";
 import type { IndexedContact } from "../shared/mailContacts";
 import { METRO_TONE_RGB } from "../shared/metroTileStyle";
-import { clampFontScale, resolveFontFamilyStack, splitColorToken } from "../shared/themeEngine";
+import { clampFontScale, resolveCardPresentation, resolveFontFamilyStack, splitColorToken } from "../shared/themeEngine";
 import { CardShell } from "./CardShell";
+import { CompactMailPill } from "./CompactMailPill";
 import { ModalPortal } from "./ModalPortal";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { usePrivacyLock } from "../shared/usePrivacyLock";
-import { useThemeFontSettings } from "../shared/useThemeFontScale";
+import { useThemeAppearance, useThemeFontSettings } from "../shared/useThemeFontScale";
 import { AccountProtocolBadge } from "./mail/AccountProtocolBadge";
 import { ContactAvatar } from "./mail/Avatar";
 import { ComposeModal } from "./mail/ComposeModal";
@@ -606,6 +607,10 @@ export function MailCard({
   onDeleteCard,
 }: Props) {
   const privacy = usePrivacyLock("mail");
+  const themeAppearance = useThemeAppearance();
+  const presentation = resolveCardPresentation(card, themeAppearance, variant);
+  const isCompactPill = presentation.variant === "compact";
+  const [compactUnlockOpen, setCompactUnlockOpen] = useState(false);
   // 阅读预览 iframe 是独立文档：字体族与基础阅读字号按当前全局设置算好再注入
   const fontSettings = useThemeFontSettings();
   const privacyLockedRef = useRef(privacy.locked);
@@ -2435,6 +2440,10 @@ export function MailCard({
         layoutLocked={layoutLocked}
         variant={variant}
         drawerAxis={drawerAxis}
+        shell={presentation.shell}
+        hitShape={presentation.hitShape}
+        dragMode={presentation.dragMode}
+        resizable={presentation.resizable}
         onMoveInDrawer={onMoveInDrawer}
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
@@ -2472,23 +2481,84 @@ export function MailCard({
           </>
         }
       >
-        <div className="space-y-2">
-          {errorTip && !privacy.locked && (
-            <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
-              {errorTip}
-            </div>
-          )}
-          {sendTip && !privacy.locked && (
-            <div
-              className="px-2 py-1 rounded-lg td-success-surface text-[0.625rem] break-words"
-              data-testid="mail-send-tip"
-            >
-              {sendTip}
-            </div>
-          )}
-          {renderContent()}
-        </div>
+        {isCompactPill ? (
+          <CompactMailPill
+            totalUnread={overview.totalUnread}
+            messages={mixedMessages}
+            accountsById={accountsById}
+            privacyLocked={privacy.locked}
+            syncing={syncBusy}
+            onUnlock={() => {
+              if (privacy.needPassword) {
+                setCompactUnlockOpen(true);
+              } else {
+                void privacy.unlock().then((ok) => {
+                  if (!ok) setCompactUnlockOpen(true);
+                });
+              }
+            }}
+            onCompose={() =>
+              openComposeWindow({
+                draft: null,
+                mode: "new",
+              })
+            }
+            onRefresh={() => void handleSync(null)}
+            onSelectMessage={(msg) => void handleOpenDetail(msg)}
+            onOpenSettings={() => {
+              setFormError(null);
+              setFormTip(null);
+              setSettingsOpen(true);
+            }}
+          />
+        ) : (
+          <div className="space-y-2">
+            {errorTip && !privacy.locked && (
+              <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
+                {errorTip}
+              </div>
+            )}
+            {sendTip && !privacy.locked && (
+              <div
+                className="px-2 py-1 rounded-lg td-success-surface text-[0.625rem] break-words"
+                data-testid="mail-send-tip"
+              >
+                {sendTip}
+              </div>
+            )}
+            {renderContent()}
+          </div>
+        )}
       </CardShell>
+
+      {isCompactPill && privacy.locked && compactUnlockOpen && (
+        <ModalPortal>
+          <div
+            data-hit-region="modal"
+            onClick={() => setCompactUnlockOpen(false)}
+            className="fixed inset-0 z-[75] flex items-center justify-center td-backdrop p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-80 rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4"
+            >
+              <PrivacyLockOverlay
+                title="解锁邮箱聚合"
+                hint={
+                  overview.totalUnread > 0
+                    ? `${overview.totalUnread} 封未读邮件待查看`
+                    : "解锁后可查看收件箱并写信"
+                }
+                busy={privacy.busy}
+                error={privacy.error ?? errorTip ?? undefined}
+                needPassword={privacy.needPassword}
+                onUnlock={() => void privacy.unlock()}
+                onUnlockWithPassword={(pw) => privacy.unlock(pw)}
+              />
+            </div>
+          </div>
+        </ModalPortal>
+      )}
 
       {settingsOpen && (
         <ModalPortal>

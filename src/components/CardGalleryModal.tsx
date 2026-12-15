@@ -133,7 +133,7 @@ export function CardGalleryModal({
                   onClick={onApplyRecommendedLayout}
                   className="td-surface-tab px-2.5 py-1 rounded-lg text-[0.6875rem] font-medium shrink-0"
                 >
-                  重排紧凑布局
+                  重置布局
                 </button>
               )}
               <button
