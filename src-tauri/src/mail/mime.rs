@@ -76,8 +76,18 @@ impl OutgoingMessage {
     }
 }
 
-/// 组装完整的 MIME 报文（不含 SMTP 的点转义，由传输层负责）
+/// 组装完整的 MIME 报文（SMTP 默认行为：不含 `Bcc` 头，由传输层 `RCPT TO` 信封投递）
 pub fn build(message: &OutgoingMessage) -> Result<Vec<u8>, String> {
+    build_with_options(message, false)
+}
+
+/// 组装完整的 MIME 报文（不含 SMTP 的点转义，由传输层负责）：
+/// - `include_bcc = false`：用于 SMTP（Bcc 仅放信封 `RCPT TO`，绝不写入报文头）；
+/// - `include_bcc = true`：用于无独立信封参数的 REST API（如 Gmail API，服务端会按头投递并在发出前剥离 Bcc）。
+pub fn build_with_options(
+    message: &OutgoingMessage,
+    include_bcc: bool,
+) -> Result<Vec<u8>, String> {
     validate_message(message)?;
 
     let total_attachment: usize = message
@@ -116,12 +126,15 @@ pub fn build(message: &OutgoingMessage) -> Result<Vec<u8>, String> {
         "From: {}\r\n",
         format_mailbox(&message.from_name, &message.from)
     ));
-    // Bcc 不写进报文头（只在 RCPT TO 中出现）
     if !message.to.is_empty() {
         headers.push_str(&format!("To: {}\r\n", message.to.join(", ")));
     }
     if !message.cc.is_empty() {
         headers.push_str(&format!("Cc: {}\r\n", message.cc.join(", ")));
+    }
+    // 仅当调用方显式要求（如 Gmail API）时才写入 Bcc 头；validate_message 已校验地址无 CRLF 注入
+    if include_bcc && !message.bcc.is_empty() {
+        headers.push_str(&format!("Bcc: {}\r\n", message.bcc.join(", ")));
     }
     headers.push_str(&format!(
         "Subject: {}\r\n",
@@ -654,6 +667,31 @@ mod tests {
                 "secret@example.com".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn build_with_options_controls_bcc_header_for_rest_senders() {
+        let message = sample_message();
+        let without_bcc = build_with_options(&message, false).unwrap();
+        assert!(!String::from_utf8_lossy(&without_bcc)
+            .to_ascii_lowercase()
+            .contains("bcc:"));
+
+        let with_bcc = build_with_options(&message, true).unwrap();
+        let text = String::from_utf8_lossy(&with_bcc);
+        assert!(text.contains("Bcc: secret@example.com\r\n"));
+        let parsed = parse(&with_bcc);
+        assert_eq!(
+            parsed.bcc().unwrap().first().unwrap().address(),
+            Some("secret@example.com")
+        );
+
+        // 纯密送邮件在 include_bcc = true 时应合法产出 Bcc 头
+        let mut bcc_only = sample_message();
+        bcc_only.to.clear();
+        bcc_only.cc.clear();
+        let raw_bcc_only = build_with_options(&bcc_only, true).unwrap();
+        assert!(String::from_utf8_lossy(&raw_bcc_only).contains("Bcc: secret@example.com\r\n"));
     }
 
     #[test]

@@ -222,7 +222,7 @@ fn exchange_authorization_code(
     redirect_uri: &str,
     verifier: &str,
 ) -> Result<OAuthAccessToken, String> {
-    let client = http_client()?;
+    let client = build_google_http_client("oauth2.googleapis.com")?;
     let mut form: Vec<(&str, &str)> = vec![
         ("code", code),
         ("client_id", client_id),
@@ -257,7 +257,7 @@ pub fn refresh_access_token(
     client_secret: Option<&str>,
     refresh_token: &str,
 ) -> Result<OAuthAccessToken, String> {
-    let client = http_client()?;
+    let client = build_google_http_client("oauth2.googleapis.com")?;
     let mut form: Vec<(&str, &str)> = vec![
         ("client_id", client_id),
         ("grant_type", "refresh_token"),
@@ -286,7 +286,7 @@ pub fn refresh_access_token(
 
 /// 读取授权账号邮箱地址（仅返回邮箱，不返回任何 Token）
 fn fetch_user_email(access_token: &str) -> Result<String, String> {
-    let client = http_client()?;
+    let client = build_google_http_client("openidconnect.googleapis.com")?;
     let response = client
         .get(GOOGLE_USERINFO_ENDPOINT)
         .bearer_auth(access_token)
@@ -306,10 +306,45 @@ fn fetch_user_email(access_token: &str) -> Result<String, String> {
         .ok_or_else(|| "Google 账号信息缺少邮箱地址".to_string())
 }
 
-/// 构建带超时约束的阻塞式 HTTP 客户端（Windows 走原生 SChannel，无 OpenSSL 依赖）
-fn http_client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
+/// 格式化 reqwest 可识别的代理 URL（支持 HTTP 与 SOCKS5 远端解析，IPv6 自动补方括号）
+fn format_reqwest_proxy_url(proxy_ep: &crate::mail::proxy::ProxyEndpoint) -> String {
+    let scheme = match proxy_ep.kind {
+        crate::mail::proxy::ProxyKind::HttpConnect => "http",
+        crate::mail::proxy::ProxyKind::Socks5 => "socks5h",
+    };
+    let trimmed = proxy_ep.host.trim().trim_matches(|ch| ch == '[' || ch == ']');
+    if trimmed.contains(':') {
+        format!("{scheme}://[{trimmed}]:{}", proxy_ep.port)
+    } else {
+        format!("{scheme}://{trimmed}:{}", proxy_ep.port)
+    }
+}
+
+/// 构建面向 Google 端点的阻塞式 HTTP 客户端（默认 30 秒超时）
+pub(crate) fn build_google_http_client(
+    target_host: &str,
+) -> Result<reqwest::blocking::Client, String> {
+    build_google_http_client_with_timeout(target_host, Duration::from_secs(30))
+}
+
+/// 构建带自定义超时的 Google 阻塞式 HTTP 客户端：
+/// 自动适配环境变量与 Windows 系统注册表 HTTP / SOCKS5 代理（reqwest 禁用默认特性后不自动读注册表），
+/// 底层走 Windows 原生 SChannel TLS，纯 HTTPS 443 通信。
+pub(crate) fn build_google_http_client_with_timeout(
+    target_host: &str,
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder().timeout(timeout);
+    if let Some(proxy_ep) = crate::mail::proxy::detect_http_proxy(target_host) {
+        let proxy_url = format_reqwest_proxy_url(&proxy_ep);
+        if let Ok(mut proxy) = reqwest::Proxy::all(&proxy_url) {
+            if let Some(user) = proxy_ep.username.as_deref() {
+                proxy = proxy.basic_auth(user, proxy_ep.password.as_deref().unwrap_or(""));
+            }
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder
         .build()
         .map_err(|err| format!("初始化 HTTP 客户端失败: {err}"))
 }
@@ -546,5 +581,28 @@ mod tests {
         .expect_err("缺少 access_token 时必须返回错误");
         assert!(err.contains("invalid_grant"));
         assert!(!err.contains("ya29"));
+    }
+
+    #[test]
+    fn formats_http_socks5_and_ipv6_proxy_urls_for_reqwest() {
+        use crate::mail::proxy::{ProxyEndpoint, ProxyKind};
+
+        let http_v4 = ProxyEndpoint {
+            kind: ProxyKind::HttpConnect,
+            host: "127.0.0.1".to_string(),
+            port: 7890,
+            username: None,
+            password: None,
+        };
+        assert_eq!(format_reqwest_proxy_url(&http_v4), "http://127.0.0.1:7890");
+
+        let socks_v6 = ProxyEndpoint {
+            kind: ProxyKind::Socks5,
+            host: "::1".to_string(),
+            port: 10808,
+            username: None,
+            password: None,
+        };
+        assert_eq!(format_reqwest_proxy_url(&socks_v6), "socks5h://[::1]:10808");
     }
 }

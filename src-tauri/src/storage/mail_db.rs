@@ -371,7 +371,8 @@ impl MailDb {
             ON contacts (account_id, source);",
         )
         .map_err(|err| err.to_string())?;
-        // 兼容旧版 data.db 幂等迁移（避免已建库的用户升级后查询缺列）
+        // 兼容旧版 data.db 幂等迁移：先执行表结构重建迁移（旧版无 folder 复合主键），再幂等补齐增量列
+        migrate_mail_messages_folder(&conn)?;
         ensure_column(
             &conn,
             "mail_accounts",
@@ -403,7 +404,6 @@ impl MailDb {
             "signature_on_reply",
             "INTEGER NOT NULL DEFAULT 1",
         )?;
-        migrate_mail_messages_folder(&conn)?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mail_messages_account_date
              ON mail_messages (account_id, folder, date_ts DESC, uid DESC)",
@@ -558,28 +558,121 @@ impl MailDb {
         messages: &[MailMessageInput],
         limit: usize,
     ) -> Result<(), String> {
+        self.write_messages_in_folder(account_id, folder, messages, limit, false)
+    }
+
+    /// 服务端全量拉取最近 `limit` 条后的同步落库：
+    /// 保留已缓存正文并去重本地已发送占位记录，同时清理服务端已删除/移出或时间错偏的残留旧缓存，
+    /// 彻底避免历史幽灵缓存占用 `LIMIT` 名额把最新邮件顶出列表。
+    pub fn sync_messages_in_folder(
+        &self,
+        account_id: &str,
+        folder: &str,
+        messages: &[MailMessageInput],
+        limit: usize,
+    ) -> Result<(), String> {
+        self.write_messages_in_folder(account_id, folder, messages, limit, true)
+    }
+
+    fn write_messages_in_folder(
+        &self,
+        account_id: &str,
+        folder: &str,
+        messages: &[MailMessageInput],
+        limit: usize,
+        prune_missing_remote: bool,
+    ) -> Result<(), String> {
         let folder = normalize_mail_folder(Some(folder));
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|err| err.to_string())?;
+        // 仅在「已发送」且本地确实存在 __local_sent__ 占位记录时才执行去重匹配，避免循环内无谓查询
+        let has_local_sent: bool = if folder == "sent" {
+            tx.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM mail_messages
+                    WHERE account_id = ?1 AND folder = 'sent' AND remote_id = '__local_sent__'
+                 )",
+                params![account_id],
+                |row| row.get::<_, i32>(0),
+            )
+            .map_err(|err| err.to_string())?
+                != 0
+        } else {
+            false
+        };
+
         for message in messages {
             // 若「已发送」从服务端拉回，自动替换本卡片此前写入的同封邮件本地即时占位记录
             // 1. 优先按归一化 Message-ID 精确匹配（去除 <> 差异，兼容 SMTP/IMAP 与部分服务端）；
             // 2. Exchange CreateItem 会改写服务端 InternetMessageId，退化按同主题 + 10 分钟窗口 + 收件人邮箱交集匹配。
-            if folder == "sent" {
+            if has_local_sent {
                 if let Some(matched) = find_matching_local_sent_row(&tx, account_id, message)? {
-                    tx.execute(
-                        "DELETE FROM mail_messages
-                         WHERE account_id = ?1 AND folder = 'sent' AND uid = ?2",
-                        params![account_id, matched.uid],
-                    )
-                    .map_err(|err| err.to_string())?;
-                    tx.execute(
+                    {
+                        let mut del_stmt = tx
+                            .prepare_cached(
+                                "DELETE FROM mail_messages
+                                 WHERE account_id = ?1 AND folder = 'sent' AND uid = ?2",
+                            )
+                            .map_err(|err| err.to_string())?;
+                        del_stmt
+                            .execute(params![account_id, matched.uid])
+                            .map_err(|err| err.to_string())?;
+                    }
+                    {
+                        let mut merge_stmt = tx
+                            .prepare_cached(
+                                "INSERT INTO mail_messages (
+                                    account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+                                    snippet, date_ts, date_display, seen, body_text, body_html, attachments_json
+                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                                 ON CONFLICT(account_id, folder, uid) DO UPDATE SET
+                                    remote_id = excluded.remote_id,
+                                    message_id = excluded.message_id,
+                                    subject = excluded.subject,
+                                    sender = excluded.sender,
+                                    recipients = excluded.recipients,
+                                    snippet = excluded.snippet,
+                                    date_ts = excluded.date_ts,
+                                    date_display = excluded.date_display,
+                                    seen = excluded.seen,
+                                    body_text = COALESCE(mail_messages.body_text, excluded.body_text),
+                                    body_html = COALESCE(mail_messages.body_html, excluded.body_html),
+                                    attachments_json = COALESCE(mail_messages.attachments_json, excluded.attachments_json)",
+                            )
+                            .map_err(|err| err.to_string())?;
+                        merge_stmt
+                            .execute(params![
+                                account_id,
+                                folder,
+                                message.uid,
+                                message.remote_id,
+                                message.message_id,
+                                message.subject,
+                                message.sender,
+                                message.recipients,
+                                message.snippet,
+                                message.date_ts,
+                                message.date_display,
+                                if message.seen { 1 } else { 0 },
+                                matched.body_text,
+                                matched.body_html,
+                                matched.attachments_json,
+                            ])
+                            .map_err(|err| err.to_string())?;
+                    }
+                    continue;
+                }
+            }
+
+            {
+                let mut upsert_stmt = tx
+                    .prepare_cached(
                         "INSERT INTO mail_messages (
                             account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
-                            snippet, date_ts, date_display, seen, body_text, body_html
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                            snippet, date_ts, date_display, seen
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                          ON CONFLICT(account_id, folder, uid) DO UPDATE SET
                             remote_id = excluded.remote_id,
                             message_id = excluded.message_id,
@@ -589,62 +682,65 @@ impl MailDb {
                             snippet = excluded.snippet,
                             date_ts = excluded.date_ts,
                             date_display = excluded.date_display,
-                            seen = excluded.seen,
-                            body_text = COALESCE(mail_messages.body_text, excluded.body_text),
-                            body_html = COALESCE(mail_messages.body_html, excluded.body_html)",
-                        params![
-                            account_id,
-                            folder,
-                            message.uid,
-                            message.remote_id,
-                            message.message_id,
-                            message.subject,
-                            message.sender,
-                            message.recipients,
-                            message.snippet,
-                            message.date_ts,
-                            message.date_display,
-                            if message.seen { 1 } else { 0 },
-                            matched.body_text,
-                            matched.body_html,
-                        ],
+                            seen = excluded.seen",
                     )
                     .map_err(|err| err.to_string())?;
-                    continue;
+                upsert_stmt
+                    .execute(params![
+                        account_id,
+                        folder,
+                        message.uid,
+                        message.remote_id,
+                        message.message_id,
+                        message.subject,
+                        message.sender,
+                        message.recipients,
+                        message.snippet,
+                        message.date_ts,
+                        message.date_display,
+                        if message.seen { 1 } else { 0 },
+                    ])
+                    .map_err(|err| err.to_string())?;
+            }
+        }
+
+        if prune_missing_remote {
+            // 服务端最新快照为准：清理已不在本次最新列表中的远端旧缓存（保留本地刚发出的 __local_sent__ 占位记录）
+            if messages.is_empty() {
+                tx.execute(
+                    "DELETE FROM mail_messages
+                     WHERE account_id = ?1 AND folder = ?2 AND remote_id != '__local_sent__'",
+                    params![account_id, folder],
+                )
+                .map_err(|err| err.to_string())?;
+            } else {
+                let keep_uids: std::collections::HashSet<u32> =
+                    messages.iter().map(|item| item.uid).collect();
+                let mut stmt = tx
+                    .prepare_cached(
+                        "SELECT uid FROM mail_messages
+                         WHERE account_id = ?1 AND folder = ?2 AND remote_id != '__local_sent__'",
+                    )
+                    .map_err(|err| err.to_string())?;
+                let stale_uids: Vec<u32> = stmt
+                    .query_map(params![account_id, folder], |row| row.get::<_, u32>(0))
+                    .map_err(|err| err.to_string())?
+                    .filter_map(Result::ok)
+                    .filter(|uid| !keep_uids.contains(uid))
+                    .collect();
+                drop(stmt);
+                let mut del_stale = tx
+                    .prepare_cached(
+                        "DELETE FROM mail_messages
+                         WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                    )
+                    .map_err(|err| err.to_string())?;
+                for stale_uid in stale_uids {
+                    del_stale
+                        .execute(params![account_id, folder, stale_uid])
+                        .map_err(|err| err.to_string())?;
                 }
             }
-
-            tx.execute(
-                "INSERT INTO mail_messages (
-                    account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
-                    snippet, date_ts, date_display, seen
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-                 ON CONFLICT(account_id, folder, uid) DO UPDATE SET
-                    remote_id = excluded.remote_id,
-                    message_id = excluded.message_id,
-                    subject = excluded.subject,
-                    sender = excluded.sender,
-                    recipients = excluded.recipients,
-                    snippet = excluded.snippet,
-                    date_ts = excluded.date_ts,
-                    date_display = excluded.date_display,
-                    seen = excluded.seen",
-                params![
-                    account_id,
-                    folder,
-                    message.uid,
-                    message.remote_id,
-                    message.message_id,
-                    message.subject,
-                    message.sender,
-                    message.recipients,
-                    message.snippet,
-                    message.date_ts,
-                    message.date_display,
-                    if message.seen { 1 } else { 0 },
-                ],
-            )
-            .map_err(|err| err.to_string())?;
         }
 
         // 仅保留该账号当前文件夹最新 limit 条缓存，避免 SQLite 无限膨胀
@@ -672,7 +768,7 @@ impl MailDb {
         self.upsert_messages_in_folder(account_id, "inbox", messages, limit)
     }
 
-    /// 发信成功后立即将邮件写入本地「已发送」缓存（附正文，后续拉取服务端时按 Message-ID 去重替换）
+    /// 发信成功后立即将邮件写入本地「已发送」缓存（附正文与空附件元数据，后续拉取服务端时按 Message-ID 去重替换）
     pub fn insert_local_sent_message(
         &self,
         account_id: &str,
@@ -681,6 +777,33 @@ impl MailDb {
         body_html: Option<&str>,
         limit: usize,
     ) -> Result<(), String> {
+        self.insert_local_sent_message_with_attachments(
+            account_id,
+            message,
+            body_text,
+            body_html,
+            &[],
+            limit,
+        )
+    }
+
+    /// 发信成功后立即将邮件写入本地「已发送」缓存（附正文与附件元数据 JSON，确保 `attachments_cached = true`；
+    /// 若 `message.remote_id` 非空则保留真实远端 ID，否则写入 `__local_sent__` 占位标记）
+    pub fn insert_local_sent_message_with_attachments(
+        &self,
+        account_id: &str,
+        message: &MailMessageInput,
+        body_text: Option<&str>,
+        body_html: Option<&str>,
+        attachments: &[MailAttachmentMeta],
+        limit: usize,
+    ) -> Result<(), String> {
+        let remote_id = if message.remote_id.trim().is_empty() {
+            "__local_sent__"
+        } else {
+            message.remote_id.trim()
+        };
+        let attachments_json = serde_json::to_string(attachments).map_err(|err| err.to_string())?;
         let tx = self
             .conn
             .unchecked_transaction()
@@ -688,9 +811,10 @@ impl MailDb {
         tx.execute(
             "INSERT INTO mail_messages (
                 account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
-                snippet, date_ts, date_display, seen, body_text, body_html
-             ) VALUES (?1, 'sent', ?2, '__local_sent__', ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11)
+                snippet, date_ts, date_display, seen, body_text, body_html, attachments_json
+             ) VALUES (?1, 'sent', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13)
              ON CONFLICT(account_id, folder, uid) DO UPDATE SET
+                remote_id = excluded.remote_id,
                 message_id = excluded.message_id,
                 subject = excluded.subject,
                 sender = excluded.sender,
@@ -700,10 +824,12 @@ impl MailDb {
                 date_display = excluded.date_display,
                 seen = 1,
                 body_text = COALESCE(excluded.body_text, mail_messages.body_text),
-                body_html = COALESCE(excluded.body_html, mail_messages.body_html)",
+                body_html = COALESCE(excluded.body_html, mail_messages.body_html),
+                attachments_json = COALESCE(excluded.attachments_json, mail_messages.attachments_json)",
             params![
                 account_id,
                 message.uid,
+                remote_id,
                 message.message_id,
                 message.subject,
                 message.sender,
@@ -713,6 +839,7 @@ impl MailDb {
                 message.date_display,
                 body_text,
                 body_html,
+                attachments_json,
             ],
         )
         .map_err(|err| err.to_string())?;
@@ -893,6 +1020,28 @@ impl MailDb {
             let trimmed = item.trim();
             !trimmed.is_empty() && trimmed != "__local_sent__"
         }))
+    }
+
+    /// 判断指定文件夹单封邮件是否为本地即时写入的 `__local_sent__` 占位记录
+    pub fn is_local_sent_in_folder(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u32,
+    ) -> Result<bool, String> {
+        let folder = normalize_mail_folder(Some(folder));
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT remote_id FROM mail_messages WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                params![account_id, folder, uid],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| err.to_string())?;
+        Ok(value
+            .as_deref()
+            .is_some_and(|item| item.trim() == "__local_sent__"))
     }
 
     /// 读取收件箱单封邮件的远端字符串主键
@@ -1310,6 +1459,7 @@ struct LocalSentMatch {
     uid: u32,
     body_text: Option<String>,
     body_html: Option<String>,
+    attachments_json: Option<String>,
 }
 
 struct LocalSentCandidate {
@@ -1320,6 +1470,7 @@ struct LocalSentCandidate {
     date_ts: i64,
     body_text: Option<String>,
     body_html: Option<String>,
+    attachments_json: Option<String>,
 }
 
 /// 查找「已发送」中与服务端拉回邮件对应的本地即时占位记录（先比 Message-ID，再比对 Exchange 同主题+10分钟+收件人）
@@ -1334,8 +1485,8 @@ fn find_matching_local_sent_row(
     }
 
     let mut stmt = tx
-        .prepare(
-            "SELECT uid, message_id, subject, recipients, date_ts, body_text, body_html
+        .prepare_cached(
+            "SELECT uid, message_id, subject, recipients, date_ts, body_text, body_html, attachments_json
              FROM mail_messages
              WHERE account_id = ?1 AND folder = 'sent'
                AND remote_id = '__local_sent__'
@@ -1353,6 +1504,7 @@ fn find_matching_local_sent_row(
                 date_ts: row.get(4)?,
                 body_text: row.get(5)?,
                 body_html: row.get(6)?,
+                attachments_json: row.get(7)?,
             })
         })
         .map_err(|err| err.to_string())?
@@ -1373,6 +1525,7 @@ fn find_matching_local_sent_row(
                     uid: item.uid,
                     body_text: item.body_text.clone(),
                     body_html: item.body_html.clone(),
+                    attachments_json: item.attachments_json.clone(),
                 }));
             }
         }
@@ -1403,6 +1556,7 @@ fn find_matching_local_sent_row(
                     uid: item.uid,
                     body_text: item.body_text,
                     body_html: item.body_html,
+                    attachments_json: item.attachments_json,
                 },
             ));
         }
@@ -1521,22 +1675,43 @@ fn map_contact_row(row: &Row<'_>) -> rusqlite::Result<ContactRow> {
     })
 }
 
-/// 幂等将旧版 `mail_messages`（主键 `(account_id, uid)`）迁移到含 `folder` 的复合主键表
+/// 幂等将旧版 `mail_messages`（主键 `(account_id, uid)`）迁移到含 `folder` 的复合主键表，
+/// 并兼容保留已有的 `remote_id` 与 `attachments_json` 列。
 fn migrate_mail_messages_folder(conn: &Connection) -> Result<(), String> {
     let mut stmt = conn
         .prepare("PRAGMA table_info(mail_messages)")
         .map_err(|err| err.to_string())?;
-    let has_folder = stmt
+    let columns: Vec<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))
         .map_err(|err| err.to_string())?
         .filter_map(Result::ok)
-        .any(|name| name.eq_ignore_ascii_case("folder"));
+        .collect();
     drop(stmt);
-    if has_folder {
+    if columns
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("folder"))
+    {
         return Ok(());
     }
 
-    conn.execute_batch(
+    let has_remote_id = columns
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("remote_id"));
+    let has_attachments_json = columns
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("attachments_json"));
+    let remote_id_expr = if has_remote_id {
+        "COALESCE(remote_id, '')"
+    } else {
+        "''"
+    };
+    let attachments_expr = if has_attachments_json {
+        "attachments_json"
+    } else {
+        "NULL"
+    };
+
+    let sql = format!(
         "BEGIN IMMEDIATE;
          CREATE TABLE mail_messages_v2 (
              account_id TEXT NOT NULL,
@@ -1553,23 +1728,24 @@ fn migrate_mail_messages_folder(conn: &Connection) -> Result<(), String> {
              seen INTEGER NOT NULL DEFAULT 0,
              body_text TEXT,
              body_html TEXT,
+             attachments_json TEXT,
              PRIMARY KEY (account_id, folder, uid)
          );
          INSERT INTO mail_messages_v2 (
              account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
-             snippet, date_ts, date_display, seen, body_text, body_html
+             snippet, date_ts, date_display, seen, body_text, body_html, attachments_json
          )
          SELECT
-             account_id, 'inbox', uid, COALESCE(remote_id, ''), message_id, subject, sender,
-             recipients, snippet, date_ts, date_display, seen, body_text, body_html
+             account_id, 'inbox', uid, {remote_id_expr}, message_id, subject, sender,
+             recipients, snippet, date_ts, date_display, seen, body_text, body_html, {attachments_expr}
          FROM mail_messages;
          DROP TABLE mail_messages;
          ALTER TABLE mail_messages_v2 RENAME TO mail_messages;
          CREATE INDEX IF NOT EXISTS idx_mail_messages_account_date
          ON mail_messages (account_id, folder, date_ts DESC, uid DESC);
-         COMMIT;",
-    )
-    .map_err(|err| err.to_string())
+         COMMIT;"
+    );
+    conn.execute_batch(&sql).map_err(|err| err.to_string())
 }
 
 /// 若表中尚未存在目标列，则通过 ALTER TABLE 幂等补齐（兼容旧版 data.db）
@@ -2021,6 +2197,16 @@ mod tests {
         assert_eq!(sent_overview.messages.len(), 1);
         assert_eq!(sent_overview.messages[0].folder, "sent");
         assert_eq!(sent_overview.messages[0].uid, 0x8000_0001);
+        // 刚发出的本地已发送邮件必须立即具备 attachments_cached = true，点开不触发强制拉远端报错
+        assert!(db
+            .is_local_sent_in_folder("acc-a", "sent", 0x8000_0001)
+            .unwrap());
+        let immediate_detail = db
+            .read_detail_in_folder("acc-a", "sent", 0x8000_0001)
+            .unwrap()
+            .unwrap();
+        assert!(immediate_detail.attachments_cached);
+        assert_eq!(immediate_detail.body_text.as_deref(), Some("纯文本正文"));
 
         // 服务端已发送同期回同 Message-ID（真实 UID 10 与收件箱同号）：去重替换占位行并保留已缓存正文
         let mut remote_sent = message(10, 2_100, true);
@@ -2157,6 +2343,13 @@ mod tests {
         assert_eq!(inbox.messages.len(), 1);
         assert_eq!(inbox.messages[0].subject, "旧邮件");
         assert_eq!(inbox.messages[0].folder, "inbox");
+        // 升级迁移后必须保留 attachments_json 列，读取详情不得报 no such column
+        let migrated_detail = db
+            .read_detail_in_folder("acc-legacy", "inbox", 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(migrated_detail.body_text.as_deref(), Some("正文"));
+        assert!(!migrated_detail.attachments_cached);
 
         // 迁移后允许在相同 UID 下独立写入已发送
         db.upsert_messages_in_folder("acc-legacy", "sent", &[message(7, 1_500, true)], 25)
@@ -2168,6 +2361,31 @@ mod tests {
                 .len(),
             1
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sync_prunes_deleted_or_future_stale_cache_so_latest_messages_are_never_evicted() {
+        let (dir, db) = temp_db("sync-prune-stale");
+        db.upsert_account(&account("acc-a", "qq", true)).unwrap();
+
+        // 模拟本地曾缓存过一封带未来错误时间戳（如 CST 错偏或已删除垃圾邮件）的旧邮件
+        db.upsert_messages_in_folder("acc-a", "inbox", &[message(1, 9_999_999_999, false)], 2)
+            .unwrap();
+
+        // 服务端最新快照只包含 UID 2 和 UID 3（UID 1 已被删除或移出收件箱）
+        db.sync_messages_in_folder(
+            "acc-a",
+            "inbox",
+            &[message(2, 1_700_000_100, false), message(3, 1_700_000_200, false)],
+            2,
+        )
+        .unwrap();
+
+        let overview = db.query_overview_in_folder(2, "inbox").unwrap();
+        let uids: Vec<u32> = overview.messages.iter().map(|m| m.uid).collect();
+        assert_eq!(uids, vec![3, 2]);
 
         std::fs::remove_dir_all(&dir).ok();
     }

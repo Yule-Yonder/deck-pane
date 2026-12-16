@@ -1,6 +1,8 @@
 // Tauri IPC 命令集合与应用共享状态管理
 use crate::mail::ews_client;
 use crate::mail::ews_client::{EwsAuth, EwsContact, EwsMessageRecord, EwsTarget};
+use crate::mail::gmail_api;
+use crate::mail::gmail_api::GmailMessageRecord;
 use crate::mail::imap_client;
 use crate::mail::imap_client::FetchedMessage;
 use crate::mail::imap_client::ImapAuth;
@@ -29,6 +31,7 @@ use crate::storage::mail_db::ContactRow;
 use crate::storage::mail_db::MailAccountRow;
 use crate::storage::mail_db::MailAccountSummary;
 use crate::storage::mail_db::MailAttachmentData;
+use crate::storage::mail_db::MailAttachmentMeta;
 use crate::storage::mail_db::MailChannelSettings;
 use crate::storage::mail_db::MailDb;
 use crate::storage::mail_db::MailDraft;
@@ -788,28 +791,50 @@ fn build_imap_target(account: &MailAccountRow) -> ImapTarget {
     }
 }
 
-/// 按账号认证方式解析 IMAP 凭据（Gmail OAuth2 会先刷新 Access Token）
+/// Gmail OAuth2 短期 Access Token 提前刷新余量（秒）
+const GMAIL_TOKEN_REFRESH_MARGIN_SECS: u64 = 90;
+
+/// 内存中缓存的 Gmail Access Token（仅驻留进程内存，绝不落盘）
+#[derive(Clone)]
+struct CachedGmailToken {
+    access_token: String,
+    expires_at: std::time::Instant,
+    refresh_token_hash: u64,
+}
+
+static GMAIL_TOKEN_CACHE: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<String, CachedGmailToken>>,
+> = std::sync::OnceLock::new();
+
+fn gmail_token_cache() -> &'static Mutex<std::collections::HashMap<String, CachedGmailToken>> {
+    GMAIL_TOKEN_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn hash_refresh_token(refresh_token: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in refresh_token.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 失效指定账号在内存中的 Gmail Access Token 缓存（用于重新授权、删除账号或收到 401 时）
+fn invalidate_gmail_token_cache(account_id: &str) {
+    if let Ok(mut guard) = gmail_token_cache().lock() {
+        guard.remove(account_id);
+    }
+}
+
+/// 按账号认证方式解析 IMAP 凭据（Gmail OAuth2 优先命中内存缓存，过期前 90 秒自动刷新）
 fn resolve_imap_auth(
     account: &MailAccountRow,
     credentials: &MailCredentials,
 ) -> Result<ImapAuth, String> {
     if account.auth_type == "oauth2" {
-        let refresh_token = credentials
-            .oauth_refresh_token
-            .clone()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "Gmail 账号缺少 OAuth2 刷新令牌，请重新完成浏览器授权".to_string())?;
-        let client_id = credentials
-            .oauth_client_id
-            .clone()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "缺少 Google OAuth Client ID，请重新完成浏览器授权".to_string())?;
-        let tokens = oauth_gmail::refresh_access_token(
-            &client_id,
-            credentials.oauth_client_secret.as_deref(),
-            &refresh_token,
-        )?;
-        Ok(ImapAuth::oauth2(tokens.access_token))
+        let (access_token, _) =
+            resolve_gmail_access_token_cached(&account.id, credentials, false)?;
+        Ok(ImapAuth::oauth2(access_token))
     } else {
         let password = credentials
             .password
@@ -818,6 +843,143 @@ fn resolve_imap_auth(
             .ok_or_else(|| "未保存邮箱密码或 IMAP 授权码，请重新填写".to_string())?;
         Ok(ImapAuth::password(password))
     }
+}
+
+/// 获取 Gmail OAuth2 短期 Access Token（按账号内存缓存，过期前 90 秒自动刷新；
+/// 若 Google 轮换返回新的 `refresh_token`，一并返回供上层加密回写保险箱）
+fn resolve_gmail_access_token_cached(
+    account_id: &str,
+    credentials: &MailCredentials,
+    force_refresh: bool,
+) -> Result<(String, Option<String>), String> {
+    let refresh_token = credentials
+        .oauth_refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Gmail 账号缺少 OAuth2 刷新令牌，请重新完成浏览器授权".to_string())?;
+    let client_id = credentials
+        .oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "缺少 Google OAuth Client ID，请重新完成浏览器授权".to_string())?;
+    let rt_hash = hash_refresh_token(refresh_token);
+
+    if !force_refresh && !account_id.is_empty() {
+        if let Ok(guard) = gmail_token_cache().lock() {
+            if let Some(cached) = guard.get(account_id) {
+                if cached.refresh_token_hash == rt_hash
+                    && std::time::Instant::now() < cached.expires_at
+                {
+                    return Ok((cached.access_token.clone(), None));
+                }
+            }
+        }
+    }
+
+    let tokens = oauth_gmail::refresh_access_token(
+        client_id,
+        credentials.oauth_client_secret.as_deref(),
+        refresh_token,
+    )?;
+    let rotated_refresh = tokens
+        .refresh_token
+        .filter(|new_rt| !new_rt.trim().is_empty() && new_rt.trim() != refresh_token);
+    let effective_hash = rotated_refresh
+        .as_deref()
+        .map(hash_refresh_token)
+        .unwrap_or(rt_hash);
+    let ttl = tokens
+        .expires_in
+        .saturating_sub(GMAIL_TOKEN_REFRESH_MARGIN_SECS);
+    if ttl > 0 && !account_id.is_empty() {
+        if let Ok(mut guard) = gmail_token_cache().lock() {
+            guard.insert(
+                account_id.to_string(),
+                CachedGmailToken {
+                    access_token: tokens.access_token.clone(),
+                    expires_at: std::time::Instant::now() + std::time::Duration::from_secs(ttl),
+                    refresh_token_hash: effective_hash,
+                },
+            );
+        }
+    }
+    Ok((tokens.access_token, rotated_refresh))
+}
+
+/// 将 OAuth2 令牌刷新错误归类为结构化 `GmailApiError`（区分配置缺失、网络故障与授权失败）
+fn classify_gmail_token_refresh_error(message: String) -> gmail_api::GmailApiError {
+    if message.contains("Client ID") {
+        return gmail_api::GmailApiError {
+            kind: gmail_api::GmailApiErrorKind::Config,
+            status: None,
+            message,
+            retryable: false,
+        };
+    }
+    let is_network = message.contains("初始化 HTTP 客户端失败")
+        || (message.contains("刷新 Gmail Access Token 失败:") && !message.contains("HTTP 4"));
+    gmail_api::GmailApiError {
+        kind: if is_network {
+            gmail_api::GmailApiErrorKind::Network
+        } else {
+            gmail_api::GmailApiErrorKind::Auth
+        },
+        status: None,
+        message,
+        retryable: is_network,
+    }
+}
+
+/// 统一执行需要 Gmail Access Token 的 REST API 调用：
+/// 先命中内存缓存，遇到 HTTP 401 时立即失效缓存、强刷一次令牌并重试。
+fn run_with_gmail_api_token<T, F>(
+    account_id: &str,
+    credentials: &MailCredentials,
+    mut op: F,
+) -> Result<(T, Option<String>), gmail_api::GmailApiError>
+where
+    F: FnMut(&str) -> Result<T, gmail_api::GmailApiError>,
+{
+    let (token, mut rotated) = resolve_gmail_access_token_cached(account_id, credentials, false)
+        .map_err(classify_gmail_token_refresh_error)?;
+    match op(&token) {
+        Ok(value) => Ok((value, rotated)),
+        Err(err) if err.is_unauthorized() => {
+            invalidate_gmail_token_cache(account_id);
+            let (fresh_token, fresh_rotated) =
+                resolve_gmail_access_token_cached(account_id, credentials, true)
+                    .map_err(classify_gmail_token_refresh_error)?;
+            if fresh_rotated.is_some() {
+                rotated = fresh_rotated;
+            }
+            let value = op(&fresh_token)?;
+            Ok((value, rotated))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// 当 Google 轮换返回新的 `refresh_token` 时加密回写凭据保险箱（静默落盘，不阻断主流程）
+fn persist_rotated_gmail_refresh_token(
+    state: &AppState,
+    account: &MailAccountRow,
+    credentials: &MailCredentials,
+    rotated_refresh_token: Option<String>,
+) {
+    let Some(new_rt) = rotated_refresh_token else {
+        return;
+    };
+    let mut updated = credentials.clone();
+    updated.oauth_refresh_token = Some(new_rt);
+    let _ = state.save_mail_credentials(account, &updated);
+}
+
+/// 判断账号是否采用 Gmail REST API（纯 HTTPS 443，绕开代理节点对 993/465 邮件端口的封禁）
+fn is_gmail_api_account(account: &MailAccountRow) -> bool {
+    account.provider.eq_ignore_ascii_case("gmail")
+        && account.auth_type.eq_ignore_ascii_case("oauth2")
 }
 
 /// 归一化协议标识（当前仅企业邮箱支持 `exchange`，其余统一为 `imap`）
@@ -886,6 +1048,13 @@ fn to_message_input(message: &FetchedMessage) -> MailMessageInput {
 
 /// 将 Exchange (EWS) 拉取记录转换为可写入 SQLite 的邮件头缓存
 fn ews_to_message_input(record: &EwsMessageRecord) -> MailMessageInput {
+    let mut input = to_message_input(&record.header);
+    input.remote_id = record.remote_id.clone();
+    input
+}
+
+/// 将 Gmail REST API 拉取记录转换为可写入 SQLite 的邮件头缓存
+fn gmail_to_message_input(record: &GmailMessageRecord) -> MailMessageInput {
     let mut input = to_message_input(&record.header);
     input.remote_id = record.remote_id.clone();
     input
@@ -1212,6 +1381,7 @@ pub fn upsert_mail_account(
 
     // 先写加密凭据：保险箱锁定时立即拒绝，避免元数据与凭据状态不一致
     state.save_mail_credentials(&row, &credentials)?;
+    invalidate_gmail_token_cache(&row.id);
 
     let summary = {
         let db = state
@@ -1255,6 +1425,7 @@ pub fn delete_mail_account(
 ) -> Result<(), String> {
     // 先删凭据：保险箱锁定时中止操作，避免留下无法清理的残留密文
     state.delete_mail_credentials(&account_id)?;
+    invalidate_gmail_token_cache(&account_id);
     {
         let db = state
             .mail_db
@@ -1336,14 +1507,29 @@ pub async fn test_mail_connection(
                 account.imap_port = port;
             }
             let credentials = state.read_mail_credentials(&id)?;
-            return tokio::task::spawn_blocking(move || {
-                let target = build_imap_target(&account);
-                let auth = resolve_imap_auth(&account, &credentials)?;
-                imap_client::test_connection(&target, &auth)
-                    .map_err(|err| presets::with_provider_hint(&account.provider, &err))
+            let account_for_persist = account.clone();
+            let credentials_for_persist = credentials.clone();
+            let (greeting, rotated_refresh) = tokio::task::spawn_blocking(move || {
+                if is_gmail_api_account(&account) {
+                    run_with_gmail_api_token(&account.id, &credentials, gmail_api::test_connection)
+                        .map_err(|err| err.message)
+                } else {
+                    let target = build_imap_target(&account);
+                    let auth = resolve_imap_auth(&account, &credentials)?;
+                    imap_client::test_connection(&target, &auth)
+                        .map(|msg| (msg, None))
+                        .map_err(|err| presets::with_provider_hint(&account.provider, &err))
+                }
             })
             .await
-            .map_err(|err| format!("IMAP 连接测试线程异常: {err}"))?;
+            .map_err(|err| format!("Gmail 连接测试线程异常: {err}"))??;
+            persist_rotated_gmail_refresh_token(
+                &state,
+                &account_for_persist,
+                &credentials_for_persist,
+                rotated_refresh,
+            );
+            return Ok(greeting);
         }
         let secret = match draft
             .secret
@@ -1447,6 +1633,24 @@ pub async fn test_mail_connection(
         })
         .await
         .map_err(|err| format!("Exchange 连接测试线程异常: {err}"))?;
+    }
+
+    if is_gmail_api_account(&account) {
+        let account_for_persist = account.clone();
+        let credentials_for_persist = credentials.clone();
+        let (greeting, rotated_refresh) = tokio::task::spawn_blocking(move || {
+            run_with_gmail_api_token(&account.id, &credentials, gmail_api::test_connection)
+                .map_err(|err| err.message)
+        })
+        .await
+        .map_err(|err| format!("Gmail API 连接测试线程异常: {err}"))??;
+        persist_rotated_gmail_refresh_token(
+            &state,
+            &account_for_persist,
+            &credentials_for_persist,
+            rotated_refresh,
+        );
+        return Ok(greeting);
     }
 
     tokio::task::spawn_blocking(move || {
@@ -1569,6 +1773,7 @@ pub async fn start_gmail_oauth(
     let updated_account = apply_gmail_oauth_account_update(&account, &grant.email);
 
     state.save_mail_credentials(&updated_account, &credentials)?;
+    invalidate_gmail_token_cache(&updated_account.id);
     if updated_account.email != account.email
         || updated_account.username != account.username
         || updated_account.label != account.label
@@ -1662,6 +1867,12 @@ pub async fn sync_mail_accounts(
         }
     }
 
+    struct FolderSyncOutcome {
+        inputs: Vec<MailMessageInput>,
+        complete: bool,
+        warning: Option<String>,
+    }
+
     let semaphore = Arc::new(tokio::sync::Semaphore::new(MAIL_SYNC_MAX_CONCURRENCY));
     let mut tasks = tokio::task::JoinSet::new();
     for (account, credentials) in jobs {
@@ -1671,10 +1882,15 @@ pub async fn sync_mail_accounts(
             .await
             .map_err(|err| format!("邮箱同步并发控制失败: {err}"))?;
         let folder_for_job = target_folder.to_string();
+        let account_id_for_job = account.id.clone();
+        let skip_imap_hint = is_exchange_account(&account) || is_gmail_api_account(&account);
+        let provider_for_job = account.provider.clone();
+        let account_for_persist = account.clone();
+        let credentials_for_persist = credentials.clone();
         tasks.spawn(async move {
             let _permit = permit;
-            tokio::task::spawn_blocking(move || {
-                let outcome: Result<Vec<MailMessageInput>, String> =
+            let blocking = tokio::task::spawn_blocking(move || {
+                let outcome: Result<(FolderSyncOutcome, Option<String>), String> =
                     if is_exchange_account(&account) {
                         build_ews_target(&account)
                             .and_then(|target| {
@@ -1688,7 +1904,39 @@ pub async fn sync_mail_accounts(
                                     limit,
                                 )
                             })
-                            .map(|records| records.iter().map(ews_to_message_input).collect())
+                            .map(|fetched| {
+                                (
+                                    FolderSyncOutcome {
+                                        inputs: fetched
+                                            .records
+                                            .iter()
+                                            .map(ews_to_message_input)
+                                            .collect(),
+                                        complete: fetched.complete,
+                                        warning: fetched.first_error,
+                                    },
+                                    None,
+                                )
+                            })
+                    } else if is_gmail_api_account(&account) {
+                        run_with_gmail_api_token(&account.id, &credentials, |token| {
+                            gmail_api::fetch_recent_in_folder(token, &folder_for_job, limit)
+                        })
+                        .map_err(|err| err.message)
+                        .map(|(fetched, rotated)| {
+                            (
+                                FolderSyncOutcome {
+                                    inputs: fetched
+                                        .records
+                                        .iter()
+                                        .map(gmail_to_message_input)
+                                        .collect(),
+                                    complete: fetched.complete,
+                                    warning: fetched.first_error,
+                                },
+                                rotated,
+                            )
+                        })
                     } else {
                         let target = build_imap_target(&account);
                         resolve_imap_auth(&account, &credentials)
@@ -1700,34 +1948,87 @@ pub async fn sync_mail_accounts(
                                     limit,
                                 )
                             })
-                            .map(|messages| messages.iter().map(to_message_input).collect())
+                            .map(|messages| {
+                                (
+                                    FolderSyncOutcome {
+                                        inputs: messages.iter().map(to_message_input).collect(),
+                                        complete: true,
+                                        warning: None,
+                                    },
+                                    None,
+                                )
+                            })
                     };
-                (account, outcome)
+                outcome
             })
-            .await
+            .await;
+            let outcome = match blocking {
+                Ok(result) => result,
+                Err(join_err) => Err(format!("邮件同步线程异常中止: {join_err}")),
+            };
+            (
+                account_id_for_job,
+                account_for_persist,
+                credentials_for_persist,
+                skip_imap_hint,
+                provider_for_job,
+                outcome,
+            )
         });
     }
 
     while let Some(joined) = tasks.join_next().await {
-        let Ok(Ok((account, outcome))) = joined else {
+        let Ok((account_id, account_row, credentials_row, skip_imap_hint, provider, outcome)) =
+            joined
+        else {
             continue;
         };
-        let db = state
-            .mail_db
-            .lock()
-            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
         match outcome {
-            Ok(inputs) => {
-                db.upsert_messages_in_folder(&account.id, target_folder, &inputs, limit as usize)?;
-                db.record_sync_result(&account.id, Some(current_unix_seconds()), None)?;
+            Ok((sync_outcome, rotated_refresh)) => {
+                persist_rotated_gmail_refresh_token(
+                    &state,
+                    &account_row,
+                    &credentials_row,
+                    rotated_refresh,
+                );
+                let db = state
+                    .mail_db
+                    .lock()
+                    .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+                if sync_outcome.complete {
+                    db.sync_messages_in_folder(
+                        &account_id,
+                        target_folder,
+                        &sync_outcome.inputs,
+                        limit as usize,
+                    )?;
+                    db.record_sync_result(&account_id, Some(current_unix_seconds()), None)?;
+                } else {
+                    // 批量拉取存在非 404 失败（如限流/超时/服务端忙）：严禁执行 prune 清空其余缓存，仅增量合并
+                    db.upsert_messages_in_folder(
+                        &account_id,
+                        target_folder,
+                        &sync_outcome.inputs,
+                        limit as usize,
+                    )?;
+                    db.record_sync_result(
+                        &account_id,
+                        Some(current_unix_seconds()),
+                        sync_outcome.warning.as_deref(),
+                    )?;
+                }
             }
             Err(err) => {
-                let hinted = if is_exchange_account(&account) {
+                let db = state
+                    .mail_db
+                    .lock()
+                    .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+                let hinted = if skip_imap_hint {
                     err
                 } else {
-                    presets::with_provider_hint(&account.provider, &err)
+                    presets::with_provider_hint(&provider, &err)
                 };
-                db.record_sync_result(&account.id, None, Some(&hinted))?;
+                db.record_sync_result(&account_id, None, Some(&hinted))?;
             }
         }
     }
@@ -1772,7 +2073,7 @@ pub async fn read_mail_detail(
         return Ok(detail);
     }
 
-    let (account, remote_id) = {
+    let (account, remote_id, is_local_sent) = {
         let db = state
             .mail_db
             .lock()
@@ -1781,27 +2082,48 @@ pub async fn read_mail_detail(
             .get_account(&account_id)?
             .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
         let remote_id = db.read_remote_id_in_folder(&account_id, &folder, uid)?;
-        (account, remote_id)
+        let is_local_sent = db.is_local_sent_in_folder(&account_id, &folder, uid)?;
+        (account, remote_id, is_local_sent)
     };
+    // 刚发出的本地已发送占位记录（尚未从远端同步到真实 ID）直接返回本地缓存详情，不再强制拉远端报错
+    if is_local_sent {
+        return Ok(detail);
+    }
     let credentials = state.read_mail_credentials(&account_id)?;
+    let account_for_persist = account.clone();
+    let credentials_for_persist = credentials.clone();
     let provider = account.provider.clone();
     let folder_for_fetch = folder.clone();
-    let body = tokio::task::spawn_blocking(move || {
+    let (body, rotated_refresh) = tokio::task::spawn_blocking(move || {
         if is_exchange_account(&account) {
             let item_id = remote_id
                 .ok_or_else(|| "缺少 Exchange 邮件 ItemId，请先刷新同步邮箱".to_string())?;
             let target = build_ews_target(&account)?;
             let auth = resolve_ews_auth(&account, &credentials)?;
-            ews_client::fetch_body(&target, &auth, &item_id)
+            ews_client::fetch_body(&target, &auth, &item_id).map(|b| (b, None))
+        } else if is_gmail_api_account(&account) {
+            let msg_id = remote_id
+                .ok_or_else(|| "缺少 Gmail 邮件 ID，请先点击「收件」同步最新列表".to_string())?;
+            run_with_gmail_api_token(&account.id, &credentials, |token| {
+                gmail_api::fetch_body(token, &msg_id)
+            })
+            .map_err(|err| err.message)
         } else {
             let target = build_imap_target(&account);
             let auth = resolve_imap_auth(&account, &credentials)?;
             imap_client::fetch_body_in_folder(&target, &auth, &folder_for_fetch, uid)
+                .map(|b| (b, None))
                 .map_err(|err| presets::with_provider_hint(&provider, &err))
         }
     })
     .await
     .map_err(|err| format!("邮件正文拉取线程异常: {err}"))??;
+    persist_rotated_gmail_refresh_token(
+        &state,
+        &account_for_persist,
+        &credentials_for_persist,
+        rotated_refresh,
+    );
 
     {
         let db = state
@@ -1852,23 +2174,40 @@ pub async fn fetch_mail_attachments(
         (account, remote_id)
     };
     let credentials = state.read_mail_credentials(&account_id)?;
+    let account_for_persist = account.clone();
+    let credentials_for_persist = credentials.clone();
     let provider = account.provider.clone();
-    tokio::task::spawn_blocking(move || {
+    let (attachments, rotated_refresh) = tokio::task::spawn_blocking(move || {
         if is_exchange_account(&account) {
             let item_id = remote_id
                 .ok_or_else(|| "缺少 Exchange 邮件 ItemId，请先刷新同步邮箱".to_string())?;
             let target = build_ews_target(&account)?;
             let auth = resolve_ews_auth(&account, &credentials)?;
-            ews_client::fetch_attachments(&target, &auth, &item_id)
+            ews_client::fetch_attachments(&target, &auth, &item_id).map(|a| (a, None))
+        } else if is_gmail_api_account(&account) {
+            let msg_id = remote_id
+                .ok_or_else(|| "缺少 Gmail 邮件 ID，请先点击「收件」同步最新列表".to_string())?;
+            run_with_gmail_api_token(&account.id, &credentials, |token| {
+                gmail_api::fetch_attachments(token, &msg_id)
+            })
+            .map_err(|err| err.message)
         } else {
             let target = build_imap_target(&account);
             let auth = resolve_imap_auth(&account, &credentials)?;
             imap_client::fetch_attachments_in_folder(&target, &auth, &folder, uid)
+                .map(|a| (a, None))
                 .map_err(|err| presets::with_provider_hint(&provider, &err))
         }
     })
     .await
-    .map_err(|err| format!("邮件附件拉取线程异常: {err}"))?
+    .map_err(|err| format!("邮件附件拉取线程异常: {err}"))??;
+    persist_rotated_gmail_refresh_token(
+        &state,
+        &account_for_persist,
+        &credentials_for_persist,
+        rotated_refresh,
+    );
+    Ok(attachments)
 }
 
 /// 标已读 / 标未读（双向同步 IMAP `\Seen` / EWS 与本地缓存）
@@ -1897,25 +2236,41 @@ pub async fn set_mail_seen(
         (account, remote_id)
     };
     let credentials = state.read_mail_credentials(&account_id)?;
+    let account_for_persist = account.clone();
+    let credentials_for_persist = credentials.clone();
     let provider = account.provider.clone();
     let folder_for_seen = folder.clone();
 
-    tokio::task::spawn_blocking(move || {
+    let ((), rotated_refresh) = tokio::task::spawn_blocking(move || {
         if is_exchange_account(&account) {
             let item_id = remote_id
                 .ok_or_else(|| "缺少 Exchange 邮件 ItemId，请先刷新同步邮箱".to_string())?;
             let target = build_ews_target(&account)?;
             let auth = resolve_ews_auth(&account, &credentials)?;
-            ews_client::store_seen(&target, &auth, &item_id, seen)
+            ews_client::store_seen(&target, &auth, &item_id, seen).map(|_| ((), None))
+        } else if is_gmail_api_account(&account) {
+            let msg_id = remote_id
+                .ok_or_else(|| "缺少 Gmail 邮件 ID，请先点击「收件」同步最新列表".to_string())?;
+            run_with_gmail_api_token(&account.id, &credentials, |token| {
+                gmail_api::store_seen(token, &msg_id, seen)
+            })
+            .map_err(|err| err.message)
         } else {
             let target = build_imap_target(&account);
             let auth = resolve_imap_auth(&account, &credentials)?;
             imap_client::store_seen_in_folder(&target, &auth, &folder_for_seen, uid, seen)
+                .map(|_| ((), None))
                 .map_err(|err| presets::with_provider_hint(&provider, &err))
         }
     })
     .await
     .map_err(|err| format!("已读状态同步线程异常: {err}"))??;
+    persist_rotated_gmail_refresh_token(
+        &state,
+        &account_for_persist,
+        &credentials_for_persist,
+        rotated_refresh,
+    );
 
     {
         let db = state
@@ -1986,6 +2341,17 @@ impl From<smtp_client::SmtpFailure> for MailCommandError {
             message: failure.message,
             retryable: failure.retryable,
             server_reply: failure.server_reply,
+        }
+    }
+}
+
+impl From<gmail_api::GmailApiError> for MailCommandError {
+    fn from(err: gmail_api::GmailApiError) -> Self {
+        Self {
+            kind: err.kind_str().to_string(),
+            message: err.message,
+            retryable: err.retryable,
+            server_reply: None,
         }
     }
 }
@@ -2149,37 +2515,12 @@ fn build_smtp_credential(
     credentials: &MailCredentials,
 ) -> Result<SmtpCredential, MailCommandError> {
     if account.auth_type == "oauth2" {
-        let refresh_token = credentials
-            .oauth_refresh_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                MailCommandError::new(
-                    "auth",
-                    "Gmail OAuth2 账号缺少刷新令牌，请先完成浏览器授权后再发件",
-                )
-            })?;
-        let client_id = credentials
-            .oauth_client_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                MailCommandError::new(
-                    "config",
-                    "缺少 Google OAuth Client ID，请重新完成浏览器授权",
-                )
-            })?;
-        let tokens = oauth_gmail::refresh_access_token(
-            client_id,
-            credentials.oauth_client_secret.as_deref(),
-            refresh_token,
-        )
-        .map_err(|err| MailCommandError::new("auth", err))?;
+        let (access_token, _) =
+            resolve_gmail_access_token_cached(&account.id, credentials, false)
+                .map_err(|err| MailCommandError::from(classify_gmail_token_refresh_error(err)))?;
         return Ok(SmtpCredential::OAuth2Bearer {
             email: account.email.clone(),
-            access_token: tokens.access_token,
+            access_token,
         });
     }
     let password = credentials
@@ -2293,6 +2634,29 @@ pub async fn test_smtp_channel(
         });
     }
 
+    if is_gmail_api_account(&account) {
+        let account_for_persist = account.clone();
+        let credentials_for_persist = credentials.clone();
+        let (greeting, rotated_refresh) = tokio::task::spawn_blocking(move || {
+            run_with_gmail_api_token(&account.id, &credentials, gmail_api::test_connection)
+        })
+        .await
+        .map_err(|err| MailCommandError::new("config", format!("Gmail API 探测线程异常：{err}")))?
+        .map_err(MailCommandError::from)?;
+        persist_rotated_gmail_refresh_token(
+            &state,
+            &account_for_persist,
+            &credentials_for_persist,
+            rotated_refresh,
+        );
+        return Ok(smtp_client::SmtpProbeReport {
+            tls: "https".to_string(),
+            greeting,
+            capabilities: vec!["Gmail REST API (HTTPS 443)".to_string()],
+            auth_mechanism: "OAUTH2".to_string(),
+        });
+    }
+
     let settings = load_channel_settings(&state, &account).map_err(MailCommandError::from)?;
     if settings.smtp_host.trim().is_empty() {
         return Err(MailCommandError::new(
@@ -2336,7 +2700,8 @@ pub async fn send_mail(
         .read_mail_credentials(&request.account_id)
         .map_err(MailCommandError::from)?;
     let is_exchange = is_exchange_account(&account);
-    let settings = if is_exchange {
+    let is_gmail_api = is_gmail_api_account(&account);
+    let settings = if is_exchange || is_gmail_api {
         None
     } else {
         let loaded = load_channel_settings(&state, &account).map_err(MailCommandError::from)?;
@@ -2395,6 +2760,21 @@ pub async fn send_mail(
         });
     }
 
+    let sent_attachment_metas: Vec<MailAttachmentMeta> = attachments
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| MailAttachmentMeta {
+            id: format!("local-sent-{idx}"),
+            name: item.name.clone(),
+            mime: if item.mime.trim().is_empty() {
+                "application/octet-stream".to_string()
+            } else {
+                item.mime.trim().to_string()
+            },
+            size: item.data.len(),
+        })
+        .collect();
+
     let message = OutgoingMessage {
         from: account.email.clone(),
         from_name: account.label.clone(),
@@ -2409,7 +2789,14 @@ pub async fn send_mail(
         message_id: Some(message_id.clone()),
     };
 
-    let (accepted_recipients, rejected_recipients, saved_to_sent, sent_folder, warning) =
+    let (
+        accepted_recipients,
+        rejected_recipients,
+        saved_to_sent,
+        sent_folder,
+        warning,
+        gmail_sent_id,
+    ) =
         if is_exchange {
             let target = build_ews_target(&account).map_err(MailCommandError::from)?;
             let auth = resolve_ews_auth(&account, &credentials).map_err(MailCommandError::from)?;
@@ -2428,6 +2815,33 @@ pub async fn send_mail(
                 true,
                 Some("已发送 (Exchange)".to_string()),
                 None,
+                None,
+            )
+        } else if is_gmail_api {
+            // Gmail API 无独立信封参数，必须写入 Bcc 头（服务端会在投递前剥离 Bcc 头）
+            let raw = mime::build_with_options(&message, true).map_err(MailCommandError::from)?;
+            let envelope = message.envelope_recipients();
+            let account_id_for_send = account.id.clone();
+            let credentials_for_send = credentials.clone();
+            let (sent_id, rotated_refresh) = tokio::task::spawn_blocking(move || {
+                run_with_gmail_api_token(&account_id_for_send, &credentials_for_send, |token| {
+                    gmail_api::send_mail(token, &raw)
+                })
+            })
+            .await
+            .map_err(|err| {
+                MailCommandError::new("config", format!("Gmail API 发件线程异常：{err}"))
+            })?
+            .map_err(MailCommandError::from)?;
+            persist_rotated_gmail_refresh_token(&state, &account, &credentials, rotated_refresh);
+            let real_sent_id = (!sent_id.trim().is_empty()).then(|| sent_id.trim().to_string());
+            (
+                envelope,
+                Vec::new(),
+                true,
+                Some("已发送 (Gmail API 443)".to_string()),
+                None,
+                real_sent_id,
             )
         } else {
             let settings = settings.expect("非 Exchange 分支已加载通道设置");
@@ -2477,7 +2891,7 @@ pub async fn send_mail(
                         ),
                     }
                 };
-            (report.accepted, report.rejected, saved, folder, warn)
+            (report.accepted, report.rejected, saved, folder, warn, None)
         };
 
     // 最近联系人 + 本地即时已发送归档 + 清理草稿
@@ -2498,7 +2912,7 @@ pub async fn send_mail(
             .filter(|row| !row.display_name.trim().is_empty())
             .map(|row| (row.email.trim().to_ascii_lowercase(), row.display_name))
             .collect();
-        let local_sent_input = build_local_sent_input(
+        let mut local_sent_input = build_local_sent_input(
             &account,
             &message_id,
             &request,
@@ -2506,11 +2920,17 @@ pub async fn send_mail(
             &contact_names,
             now,
         );
-        let _ = db.insert_local_sent_message(
+        // Gmail API 发件直接返回真实远端消息 ID：用真实 remote_id 与稳定 UID 落库，避免占位记录与二次同步冲突
+        if let Some(sent_id) = gmail_sent_id {
+            local_sent_input.uid = gmail_api::stable_gmail_uid(&sent_id);
+            local_sent_input.remote_id = sent_id;
+        }
+        let _ = db.insert_local_sent_message_with_attachments(
             &account.id,
             &local_sent_input,
             body_text_cache,
             body_html_cache,
+            &sent_attachment_metas,
             50,
         );
         for address in &accepted_recipients {
