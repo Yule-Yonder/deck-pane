@@ -6,6 +6,8 @@
 // - 不做质量校验：节点缺失等于该功能不存在
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createRafThrottle } from "../../shared/rafScheduler";
+import { useDesktopOutsideDismiss } from "../../shared/useDesktopOutsideDismiss";
 import {
   BUILTIN_ORB_SKIN_ID,
   formatPadded,
@@ -78,6 +80,7 @@ export function OrbPluginSkin({
   const pinnedOpenRef = useRef(false);
   pinnedOpenRef.current = pinnedOpen;
   const closeTimerRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const latestPosRef = useRef({ xPct, yPct });
   const dataRef = useRef(data);
   const handlersRef = useRef({ onMove, onMoveEnd, onPageChange, onAddPage, onRemovePage, onAction, onPageRename });
@@ -139,6 +142,7 @@ export function OrbPluginSkin({
   const handleDragStart = useCallback((event: PointerEvent) => {
     const el = event.currentTarget as HTMLElement;
     if (event.button !== undefined && event.button !== 0) return;
+    dragCleanupRef.current?.();
     const startX = event.clientX;
     const startY = event.clientY;
     const base = { ...latestPosRef.current };
@@ -146,6 +150,9 @@ export function OrbPluginSkin({
     const vpH = Math.max(window.innerHeight, 240);
     let dragged = false;
     el.setPointerCapture?.(event.pointerId);
+    const throttledMove = createRafThrottle((nx: number, ny: number) => {
+      handlersRef.current.onMove(nx, ny);
+    });
 
     const onMoveEvent = (move: PointerEvent) => {
       const dx = move.clientX - startX;
@@ -155,12 +162,25 @@ export function OrbPluginSkin({
       const nextX = Math.min(1, Math.max(0, (base.xPct * vpW + dx) / vpW));
       const nextY = Math.min(1, Math.max(0, (base.yPct * vpH + dy) / vpH));
       latestPosRef.current = { xPct: nextX, yPct: nextY };
-      handlersRef.current.onMove(nextX, nextY);
+      throttledMove.schedule(nextX, nextY);
+    };
+
+    const cleanupDrag = () => {
+      throttledMove.cancel();
+      window.removeEventListener("pointermove", onMoveEvent);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      if (dragCleanupRef.current === cleanupDrag) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onCancel = () => {
+      cleanupDrag();
     };
 
     const onUp = () => {
-      window.removeEventListener("pointermove", onMoveEvent);
-      window.removeEventListener("pointerup", onUp);
+      cleanupDrag();
       if (dragged) {
         handlersRef.current.onMoveEnd(latestPosRef.current.xPct, latestPosRef.current.yPct);
       } else {
@@ -171,8 +191,10 @@ export function OrbPluginSkin({
       }
     };
 
+    dragCleanupRef.current = cleanupDrag;
     window.addEventListener("pointermove", onMoveEvent);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }, []);
 
   /** 行为挂载：动作、翻页、页卡切页、拖拽 */
@@ -397,30 +419,21 @@ export function OrbPluginSkin({
     }, CLOSE_DELAY_MS);
   };
 
-  useEffect(() => {
-    if (!pinnedOpen) return;
-    const handleOutside = (event: MouseEvent) => {
-      const root = rootRef.current;
-      if (root && !root.contains(event.target as Node)) {
-        pinnedOpenRef.current = false;
-        setPinnedOpen(false);
-        setOpen(false);
-      }
-    };
-    const handleEsc = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        pinnedOpenRef.current = false;
-        setPinnedOpen(false);
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutside);
-    window.addEventListener("keydown", handleEsc);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      window.removeEventListener("keydown", handleEsc);
-    };
-  }, [pinnedOpen]);
+  const dismissPanel = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    pinnedOpenRef.current = false;
+    setPinnedOpen(false);
+    setOpen(false);
+  }, []);
+
+  useDesktopOutsideDismiss({
+    active: open,
+    containerRef: rootRef,
+    onDismiss: dismissPanel,
+  });
 
   const cancelClose = () => {
     if (closeTimerRef.current !== null) {
@@ -431,6 +444,8 @@ export function OrbPluginSkin({
 
   useEffect(
     () => () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     },
     [],
@@ -476,6 +491,7 @@ const ACTION_LABELS: Record<string, string> = {
   "new-card": "新建卡片",
   "cycle-theme": "切换主题外观",
   "align-desktop": "重置布局",
+  "reset-recommended-sizes": "恢复推荐尺寸",
   "toggle-hide-all": "隐藏卡片显示桌面",
   "toggle-collapse-all": "一键折叠/展开全卡",
   "toggle-ambient": "切换桌面时钟",
@@ -504,7 +520,10 @@ function startInlineRename(
   input.focus();
   input.select();
 
+  let finished = false;
   const finish = (commit: boolean) => {
+    if (finished) return;
+    finished = true;
     const next = input.value.trim();
     node.dataset.orbRenaming = "0";
     node.textContent = commit && next ? next : previous;
@@ -519,6 +538,7 @@ function startInlineRename(
     }
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       finish(false);
     }
   });

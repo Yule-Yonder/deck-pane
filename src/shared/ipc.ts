@@ -433,6 +433,12 @@ export interface IpcEventMap {
     screenX: number;
     screenY: number;
   };
+  /** 桌面穿透区或其他上层应用窗口内的底层鼠标按下事件（用于弹出菜单自动收起） */
+  "desktop:outside-click": {
+    screenX: number;
+    screenY: number;
+    occluded: boolean;
+  };
   "card:reveal": { cardId: string };
   "state:contacts-updated": void;
   "dock:mode-changed": DockMode;
@@ -730,6 +736,11 @@ export function updateDesktopHitRects(rects: HitRect[]): Promise<void> {
 /** 上报桌面态画布的结构化几何命中区集合（兼容降级到包围矩形列表） */
 export function updateDesktopHitShapes(shapes: HitShape[]): Promise<void> {
   return safeInvoke("update_desktop_hit_shapes", { shapes }, () => undefined);
+}
+
+/** 切换桌面弹出层外部点击监听开关（存在展开的弹出菜单时启用，关闭后恢复零开销） */
+export function setDesktopOutsideClickWatch(armed: boolean): Promise<void> {
+  return safeInvoke("set_desktop_outside_click_watch", { armed }, () => undefined);
 }
 
 /** 切换边缘抽屉窗口显隐状态 */

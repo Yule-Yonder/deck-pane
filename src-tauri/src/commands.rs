@@ -4608,6 +4608,19 @@ pub fn update_desktop_hit_shapes(shapes: Vec<HitShape>, state: State<'_, AppStat
     state.hit_tracker.set_shapes(shapes);
 }
 
+/// 切换桌面弹出层外部点击监听开关（仅允许 `desktop` 窗口控制，防止 `drawer` 等窗口互相覆写）
+#[tauri::command]
+pub fn set_desktop_outside_click_watch(
+    window: WebviewWindow,
+    armed: bool,
+    state: State<'_, AppState>,
+) {
+    if window.label() != "desktop" {
+        return;
+    }
+    state.hit_tracker.set_outside_click_armed(armed);
+}
+
 /// 切换边缘抽屉显隐状态（异步脱离主线程 IPC 回调，避免创建 WebView2 窗口时产生 COM/消息循环死锁）
 #[tauri::command]
 pub async fn toggle_drawer(app: AppHandle) -> Result<bool, String> {
