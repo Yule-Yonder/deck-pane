@@ -615,14 +615,23 @@ struct Session {
 /// 建连 + TLS + EHLO（不认证）
 fn connect(target: &SmtpTarget) -> Result<Session, SmtpFailure> {
     let connector = build_tls_connector().map_err(SmtpFailure::tls)?;
-    let mut tcp = open_tcp(target)?;
     let client_name = "deck-pane.local";
 
     match target.tls_mode {
         TlsMode::Ssl => {
-            let tls = connector
-                .connect(&target.host, tcp)
-                .map_err(|err| SmtpFailure::tls(format!("TLS 握手失败：{err}")))?;
+            let tls = crate::mail::proxy::connect_tls(
+                target.host.as_str(),
+                target.port,
+                Duration::from_secs(CONNECT_TIMEOUT_SECS),
+                Duration::from_secs(IO_TIMEOUT_SECS),
+                &connector,
+            )
+            .map_err(|err| match err {
+                crate::mail::proxy::TlsConnectError::Tcp(msg) => SmtpFailure::network(msg),
+                crate::mail::proxy::TlsConnectError::Tls(msg) => {
+                    SmtpFailure::tls(format!("TLS 握手失败：{msg}"))
+                }
+            })?;
             let mut dialogue = Dialogue::new(tls);
             let greeting = dialogue.expect_greeting()?;
             let caps = dialogue.ehlo(client_name)?;
@@ -634,6 +643,7 @@ fn connect(target: &SmtpTarget) -> Result<Session, SmtpFailure> {
             })
         }
         TlsMode::StartTls => {
+            let mut tcp = open_tcp(target)?;
             {
                 let mut dialogue = Dialogue::new(&mut tcp);
                 dialogue.expect_greeting()?;

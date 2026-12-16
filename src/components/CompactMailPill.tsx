@@ -19,7 +19,7 @@ export function CompactMailPill({
       <div
         data-testid="mail-compact-pill"
         data-hit-region="shaped-card"
-        className="w-full h-[52px] max-h-[56px] rounded-full flex items-center gap-2 px-3.5 select-none cursor-grab active:cursor-grabbing"
+        className="w-full h-full max-h-[56px] rounded-full flex items-center gap-2 px-3.5 select-none cursor-grab active:cursor-grabbing"
         style={{
           background: "var(--td-card-bg, rgba(246, 250, 255, 0.84))",
           border: "1px solid var(--td-card-border, rgba(255, 255, 255, 0.92))",

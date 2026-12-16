@@ -8,6 +8,8 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use native_tls::TlsConnector;
+use native_tls::TlsStream;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
@@ -81,6 +83,109 @@ pub fn connect_tcp(
     connect_direct(host, port, connect_timeout, io_timeout)
 }
 
+/// TLS 建连失败分类：区分底层 TCP 连通性失败与 TLS 握手失败（便于上层精准提示）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TlsConnectError {
+    Tcp(String),
+    Tls(String),
+}
+
+/// 判断 TLS 握手错误是否属于「底层连接中断/超时」（如代理节点乐观回 200 后封禁邮件端口），
+/// 与证书校验失败（域名不匹配、不可信根证书、过期证书等）区分开来。
+fn is_tls_transport_drop_message(message: &str) -> bool {
+    let lowered = message.to_ascii_lowercase();
+    let is_cert_error = lowered.contains("cert")
+        || lowered.contains("hostname")
+        || lowered.contains("subject name")
+        || lowered.contains("trust")
+        || lowered.contains("expired")
+        || lowered.contains("revoked")
+        || lowered.contains("authority")
+        || message.contains("-2146762481")
+        || message.contains("证书")
+        || message.contains("不匹配");
+    if is_cert_error {
+        return false;
+    }
+    lowered.contains("eof")
+        || lowered.contains("reset")
+        || lowered.contains("aborted")
+        || lowered.contains("broken pipe")
+        || lowered.contains("timed out")
+        || lowered.contains("timeout")
+        || lowered.contains("forcibly closed")
+        || lowered.contains("connection closed")
+        || lowered.contains("10054")
+        || lowered.contains("10053")
+        || lowered.contains("10060")
+        || message.contains("强迫关闭")
+        || message.contains("中止了")
+}
+
+/// 建立到目标邮件服务器的 TLS 连接：
+/// 优先适配系统/环境代理；
+/// - 代理/TCP 建连失败，或代理隧道建立后在 TLS 握手阶段出现底层断连（如节点封禁 993/465 导致 EOF）时，
+///   自动回退直连并重试 TLS 握手；
+/// - 若代理隧道已通且 TLS 阶段报证书/协议校验失败，则直接返回 `TlsConnectError::Tls`，
+///   不再盲目回退直连（避免误报「代理未放行端口」及双倍超时）。
+pub fn connect_tls(
+    host: &str,
+    port: u16,
+    connect_timeout: Duration,
+    io_timeout: Duration,
+    connector: &TlsConnector,
+) -> Result<TlsStream<TcpStream>, TlsConnectError> {
+    if let Some(proxy) = detect_proxy_for_host(host) {
+        match connect_via_proxy(&proxy, host, port, connect_timeout, io_timeout) {
+            Ok(tcp) => match connector.connect(host, tcp) {
+                Ok(tls) => return Ok(tls),
+                Err(tls_err) => {
+                    let tls_msg = tls_err.to_string();
+                    if !is_tls_transport_drop_message(&tls_msg) {
+                        // 代理隧道已通，属于目标服务器真实 TLS 证书/协议错误，直接返回 Tls 分类
+                        return Err(TlsConnectError::Tls(tls_msg));
+                    }
+                    // 代理乐观回 200 后在 TLS 阶段断连（常见于节点封禁 993/465）：回退直连验证
+                    match connect_direct(host, port, connect_timeout, io_timeout) {
+                        Ok(direct_tcp) => {
+                            return connector
+                                .connect(host, direct_tcp)
+                                .map_err(|err| TlsConnectError::Tls(err.to_string()));
+                        }
+                        Err(_) => {
+                            return Err(TlsConnectError::Tcp(format!(
+                                "通过代理 {}:{} 握手 {host}:{port} 中断（{tls_msg}），且直连也失败；请检查代理节点是否放行 {port} 端口",
+                                proxy.host, proxy.port
+                            )));
+                        }
+                    }
+                }
+            },
+            Err(proxy_err) => {
+                // 代理不可达或拒绝隧道：回退直连；直连成功但 TLS 失败则返回 Tls 错误，直连也失败返回 Tcp 错误
+                match connect_direct(host, port, connect_timeout, io_timeout) {
+                    Ok(direct_tcp) => {
+                        return connector
+                            .connect(host, direct_tcp)
+                            .map_err(|err| TlsConnectError::Tls(err.to_string()));
+                    }
+                    Err(_) => {
+                        return Err(TlsConnectError::Tcp(format!(
+                            "通过代理 {}:{} 连接 {host}:{port} 失败（{proxy_err}），且直连也失败",
+                            proxy.host, proxy.port
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    let tcp = connect_direct(host, port, connect_timeout, io_timeout).map_err(TlsConnectError::Tcp)?;
+    connector
+        .connect(host, tcp)
+        .map_err(|err| TlsConnectError::Tls(err.to_string()))
+}
+
 /// 直连目标 TCP 端口（在总 `connect_timeout` 预算内尝试解析出的地址，兼容 IPv4/IPv6 双栈）
 fn connect_direct(
     host: &str,
@@ -88,13 +193,15 @@ fn connect_direct(
     connect_timeout: Duration,
     io_timeout: Duration,
 ) -> Result<TcpStream, String> {
-    let addrs: Vec<_> = (host, port)
+    let mut addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .map_err(|err| format!("解析主机 {host}:{port} 失败: {err}"))?
         .collect();
     if addrs.is_empty() {
         return Err(format!("无法解析主机 {host}"));
     }
+    // Windows 双栈环境下 DNS 常把 IPv6 排在前面但本地无公网 IPv6 路由，优先尝试 IPv4 降低首连等待
+    addrs.sort_by_key(|addr| if addr.is_ipv4() { 0u8 } else { 1u8 });
 
     let deadline = Instant::now() + connect_timeout;
     let mut last_err = None;
@@ -137,6 +244,20 @@ fn configure_timeouts(stream: &TcpStream, io_timeout: Duration) -> Result<(), St
 
 /// 探测对指定目标主机应使用的代理端点（本地/私有内网地址与绕过规则一律返回 None）
 pub fn detect_proxy_for_host(target_host: &str) -> Option<ProxyEndpoint> {
+    detect_proxy_for_host_with_mode(target_host, false)
+}
+
+/// 面向 HTTP/HTTPS 客户端的代理探测：
+/// 在 Windows 分协议注册表（如 `http=...;socks=...`）下优先按 `https` -> `http` -> `socks` 选取，
+/// 避免纯 HTTP 代理可用时被 SOCKS 抢占，同时在仅配置 SOCKS5 时正常回落 `ProxyKind::Socks5`。
+pub fn detect_http_proxy(target_host: &str) -> Option<ProxyEndpoint> {
+    detect_proxy_for_host_with_mode(target_host, true)
+}
+
+fn detect_proxy_for_host_with_mode(
+    target_host: &str,
+    prefer_http_over_socks: bool,
+) -> Option<ProxyEndpoint> {
     let no_proxy = std::env::var("NO_PROXY")
         .or_else(|_| std::env::var("no_proxy"))
         .unwrap_or_default();
@@ -145,7 +266,7 @@ pub fn detect_proxy_for_host(target_host: &str) -> Option<ProxyEndpoint> {
         .filter_map(|var| std::env::var(var).ok())
         .collect();
     resolve_proxy_endpoint(target_host, &no_proxy, &env_values, || {
-        detect_windows_system_proxy(target_host)
+        detect_windows_system_proxy_with_mode(target_host, prefer_http_over_socks)
     })
 }
 
@@ -382,9 +503,21 @@ pub fn parse_proxy_url(raw: &str) -> Option<ProxyEndpoint> {
     })
 }
 
-/// 解析 Windows 注册表 `ProxyServer` 值：
+/// 解析 Windows 注册表 `ProxyServer` 值（面向原始 TCP 隧道：优先 `https` -> `socks` -> `http`）：
 /// 支持单值（`127.0.0.1:7890`）以及分协议映射（`http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891`）
 pub fn parse_windows_proxy_server(raw: &str) -> Option<ProxyEndpoint> {
+    parse_windows_proxy_server_inner(raw, false)
+}
+
+/// 解析 Windows 注册表 `ProxyServer` 值（面向 HTTP/HTTPS 客户端：优先 `https` -> `http` -> `socks`）
+pub fn parse_windows_http_proxy_server(raw: &str) -> Option<ProxyEndpoint> {
+    parse_windows_proxy_server_inner(raw, true)
+}
+
+fn parse_windows_proxy_server_inner(
+    raw: &str,
+    prefer_http_over_socks: bool,
+) -> Option<ProxyEndpoint> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -418,7 +551,11 @@ pub fn parse_windows_proxy_server(raw: &str) -> Option<ProxyEndpoint> {
             _ => {}
         }
     }
-    https_ep.or(socks_ep).or(http_ep)
+    if prefer_http_over_socks {
+        https_ep.or(http_ep).or(socks_ep)
+    } else {
+        https_ep.or(socks_ep).or(http_ep)
+    }
 }
 
 /// 校验目标主机名无控制字符/空白（防 HTTP 头注入），返回规范化后的纯主机名
@@ -639,7 +776,10 @@ fn handshake_socks5(
 
 /// 读取 Windows 当前用户的系统代理设置（Internet Settings）
 #[cfg(windows)]
-fn detect_windows_system_proxy(target_host: &str) -> Option<ProxyEndpoint> {
+fn detect_windows_system_proxy_with_mode(
+    target_host: &str,
+    prefer_http_over_socks: bool,
+) -> Option<ProxyEndpoint> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::RegCloseKey;
     use windows::Win32::System::Registry::RegOpenKeyExW;
@@ -737,7 +877,7 @@ fn detect_windows_system_proxy(target_host: &str) -> Option<ProxyEndpoint> {
             }
         }
         let server = read_string(hkey, "ProxyServer")?;
-        parse_windows_proxy_server(&server)
+        parse_windows_proxy_server_inner(&server, prefer_http_over_socks)
     })();
 
     unsafe {
@@ -747,7 +887,10 @@ fn detect_windows_system_proxy(target_host: &str) -> Option<ProxyEndpoint> {
 }
 
 #[cfg(not(windows))]
-fn detect_windows_system_proxy(_target_host: &str) -> Option<ProxyEndpoint> {
+fn detect_windows_system_proxy_with_mode(
+    _target_host: &str,
+    _prefer_http_over_socks: bool,
+) -> Option<ProxyEndpoint> {
     None
 }
 
@@ -782,6 +925,31 @@ mod tests {
         let win_socks = parse_windows_proxy_server("socks=127.0.0.1:1080").unwrap();
         assert_eq!(win_socks.kind, ProxyKind::Socks5);
         assert_eq!(win_socks.port, 1080);
+
+        // HTTP 优先模式在 http=...;socks=... 下优先返回 HTTP 代理，纯 socks 时仍回落 SOCKS5
+        let win_http_pref =
+            parse_windows_http_proxy_server("http=127.0.0.1:8080;socks=127.0.0.1:1080").unwrap();
+        assert_eq!(win_http_pref.kind, ProxyKind::HttpConnect);
+        assert_eq!(win_http_pref.port, 8080);
+
+        let win_http_fallback_socks =
+            parse_windows_http_proxy_server("socks=127.0.0.1:1080").unwrap();
+        assert_eq!(win_http_fallback_socks.kind, ProxyKind::Socks5);
+        assert_eq!(win_http_fallback_socks.port, 1080);
+    }
+
+    #[test]
+    fn distinguishes_tls_transport_drop_from_certificate_errors() {
+        assert!(is_tls_transport_drop_message("unexpected EOF"));
+        assert!(is_tls_transport_drop_message(
+            "An existing connection was forcibly closed by the remote host (os error 10054)"
+        ));
+        assert!(!is_tls_transport_drop_message(
+            "certificate CN does not match hostname (-2146762481)"
+        ));
+        assert!(!is_tls_transport_drop_message(
+            "The certificate chain was issued by an authority that is not trusted"
+        ));
     }
 
     #[test]

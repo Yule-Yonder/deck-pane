@@ -576,7 +576,7 @@ describe("DesktopApp 视口翻页接线", () => {
     fireEvent(window, new Event("resize"));
     await vi.waitFor(() => expect(ipcMocks.saveCards.mock.calls.length).toBeGreaterThanOrEqual(2));
     const restored = (ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[]).find((c) => c.id === oversizeCard.id)!;
-    expect(restored.desktopLayout.width).toBe(oversizeCard.desktopLayout.width);
+    expect(restored.desktopLayout.width).toBe(496);
     expect(restored.desktopLayout.page).toBe(1);
   });
 
@@ -599,9 +599,10 @@ describe("DesktopApp 视口翻页接线", () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const added = { ...oversizeCard, id: "concurrent", title: "并发新增", desktopLayout: { ...oversizeCard.desktopLayout, xPct: 0.5 } };
     ipcMocks.loadCards.mockResolvedValueOnce([organizerCard, oversizeCard]).mockResolvedValue([organizerCard, oversizeCard, added]);
-    ipcMocks.saveCards.mockRejectedValueOnce("卡片列表已变化，请重新计算布局").mockResolvedValue(undefined);
     render(<DesktopApp />);
     await screen.findByText("桌面快捷整理");
+    ipcMocks.saveCards.mockClear();
+    ipcMocks.saveCards.mockRejectedValueOnce("卡片列表已变化，请重新计算布局").mockResolvedValue(undefined);
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
     fireEvent(window, new Event("resize"));
     await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalledTimes(2));
@@ -616,9 +617,10 @@ describe("DesktopApp 视口翻页接线", () => {
     const initial = { ...oversizeCard, desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 }, desktopLayoutsByViewport: { [targetKey]: { page: 0, xPct: 0.5, yPct: 0.1, canvasY: 70, width: 300, height: 240 } } };
     ipcMocks.loadCards.mockResolvedValue([organizerCard, initial]);
     render(<DesktopApp />);
-    await vi.waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
-    const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
-    expect(saved.find((c) => c.id === initial.id)?.desktopLayout.width).toBe(300);
+    await vi.waitFor(() => {
+      const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[] | undefined;
+      expect(saved?.find((c) => c.id === initial.id)?.desktopLayout.width).toBe(304);
+    });
   });
 
   it("屏幕过窄时整理卡进入可滚动页面以释放横向空间", async () => {
@@ -899,8 +901,9 @@ describe("DesktopApp 视口翻页接线", () => {
     });
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     const moved = saved.find((card) => card.id === "card-tools")!;
-    expect(moved.desktopLayout.xPct).toBeGreaterThanOrEqual(0.999);
-    expect(moved.desktopLayout.xPct).toBeLessThan(1.2);
+    expect(moved.desktopLayout.page).toBe(1);
+    expect(moved.desktopLayout.xPct * window.innerWidth).toBeGreaterThanOrEqual(420);
+    expect(moved.desktopLayout.xPct).toBeLessThan(0.6);
     // 拖完后依然留在第 2 页可视区内
     expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
   });
@@ -935,7 +938,8 @@ describe("DesktopApp 视口翻页接线", () => {
     });
     const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
     const moved = saved.find((card) => card.id === "card-page2-notes")!;
-    expect(moved.desktopLayout.xPct).toBeGreaterThan(1.15);
+    expect(moved.desktopLayout.page).toBe(1);
+    expect(moved.desktopLayout.xPct * window.innerWidth).toBeGreaterThanOrEqual(560);
     expect(moved.desktopLayout.yPct).toBeGreaterThan(0.18);
     expect(await screen.findByText("快捷随笔")).toBeInTheDocument();
   });

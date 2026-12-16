@@ -360,6 +360,33 @@ export function ContainerCard({
                     items: card.items.filter((i) => i.id !== itemId),
                   })
                 }
+                onRenameLocalPath={(targetItem, nextPath, nextDisplayName) => {
+                  const latest = cardRef.current;
+                  onUpdateCardRef.current({
+                    ...latest,
+                    items: latest.items.map((entry) => {
+                      if (entry.id !== targetItem.id) {
+                        return entry;
+                      }
+                      const now = new Date().toISOString();
+                      if (entry.type === "tool" && entry.toolConfig) {
+                        return {
+                          ...entry,
+                          title: nextDisplayName,
+                          targetPath: entry.targetPath ? nextPath : entry.targetPath,
+                          toolConfig: { ...entry.toolConfig, path: nextPath },
+                          updatedAt: now,
+                        };
+                      }
+                      return {
+                        ...entry,
+                        title: nextDisplayName,
+                        targetPath: nextPath,
+                        updatedAt: now,
+                      };
+                    }),
+                  });
+                }}
               />
             )}
           </div>

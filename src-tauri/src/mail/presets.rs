@@ -226,7 +226,16 @@ pub fn provider_error_hint(provider_id: &str, message: &str) -> Option<&'static 
     }
     if lowered.contains("application-specific password") {
         return Some(
-            "Gmail 要求应用专用密码：请在开启两步验证后生成应用专用密码，或改用 OAuth2 浏览器授权",
+            "Gmail 要求应用专用密码：请在开启两步验证后生成应用专用密码，或改用 OAuth2 浏览器授权（走 HTTPS 443）",
+        );
+    }
+    if preset_for(provider_id).provider_id == "gmail"
+        && (lowered.contains("993")
+            || lowered.contains("unexpected eof")
+            || lowered.contains("放行 993 端口"))
+    {
+        return Some(
+            "多数代理节点会封禁 IMAP 993 邮件端口；可将登录方式切换为「OAuth2（走 HTTPS 443）」彻底绕过邮件端口限制",
         );
     }
     if lowered.contains("authenticationfailed")

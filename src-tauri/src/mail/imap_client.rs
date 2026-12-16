@@ -7,6 +7,8 @@ use crate::mail::presets::TlsMode;
 use crate::storage::mail_db::{MailAttachmentData, MailAttachmentMeta};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use chrono::DateTime as ChronoDateTime;
+use chrono::Local;
 use imap::types::Flag;
 use imap::types::NameAttribute;
 use imap::Authenticator;
@@ -40,6 +42,9 @@ const IO_TIMEOUT_SECS: u64 = 60;
 
 /// 单批拉取的最大邮件数（控制解析峰值内存）
 const FETCH_BATCH_SIZE: usize = 8;
+
+/// 列表同步阶段单封邮件最多预读的原始字节数（涵盖完整邮件头与正文摘要，避免下载几十 MB 附件拖超时）
+const HEADER_PREVIEW_BYTES: usize = 32 * 1024;
 
 /// 列表摘要最大字符数
 pub(crate) const SNIPPET_MAX_CHARS: usize = 140;
@@ -512,10 +517,19 @@ fn connect(target: &ImapTarget) -> Result<(MailClient, Arc<AtomicBool>, bool), S
     let id_filter = Arc::new(AtomicBool::new(false));
     match target.tls_mode {
         TlsMode::Ssl => {
-            let tcp = open_tcp(&target.host, target.port)?;
-            let tls = connector
-                .connect(&target.host, tcp)
-                .map_err(|err| format!("TLS 握手失败（{}:{}）: {err}", target.host, target.port))?;
+            let tls = crate::mail::proxy::connect_tls(
+                &target.host,
+                target.port,
+                Duration::from_secs(CONNECT_TIMEOUT_SECS),
+                Duration::from_secs(IO_TIMEOUT_SECS),
+                &connector,
+            )
+            .map_err(|err| match err {
+                crate::mail::proxy::TlsConnectError::Tcp(msg) => msg,
+                crate::mail::proxy::TlsConnectError::Tls(msg) => {
+                    format!("TLS 握手失败（{}:{}）: {msg}", target.host, target.port)
+                }
+            })?;
             Ok((
                 Client::new(ImapStream::new(tls, Arc::clone(&id_filter))),
                 id_filter,
@@ -567,10 +581,10 @@ fn run_session_on<S: Read + Write, R>(
             .map_err(|(err, _)| SessionFailure::login("XOAUTH2 认证失败", &err))?,
     };
 
-    // 腾讯 QQ 与网易 163/126 要求客户端「登录成功后立即」声明身份（RFC 2971 ID）：
+    // 腾讯 QQ、网易 163/126 及国内主流企业邮要求客户端「登录成功后立即」声明身份（RFC 2971 ID）：
     // 开启 id_filter 过滤不被 imap-proto 识别的 `* ID (...)` 行，确保 `a2 OK` 被正确消费，
     // 彻底避免残留 tag 造成下一条命令（如 SELECT）panic。
-    if preset_for(&target.provider).send_imap_id {
+    if should_send_imap_id(target) {
         id_filter.store(true, Ordering::Release);
         let _ = session.run_command_and_check_ok(build_imap_id_command());
         id_filter.store(false, Ordering::Release);
@@ -772,48 +786,57 @@ fn is_sent_folder_name(name: &str) -> bool {
     lowered.contains("sent") || name.contains("已发送")
 }
 
-/// 在已登录会话的指定文件夹中按 UID 倒序拉取最近若干封邮件（分批拉取控制内存）
+/// 判断当前连接目标是否应在登录后发送 RFC 2971 `ID` 客户端身份声明
+///
+/// 除内置 QQ / 163 预设外，挂在「企业邮箱」下的网易企业邮 / 腾讯企业邮同样强制要求 ID 握手。
+fn should_send_imap_id(target: &ImapTarget) -> bool {
+    if preset_for(&target.provider).send_imap_id {
+        return true;
+    }
+    let host = target.host.trim().to_ascii_lowercase();
+    host.ends_with(".163.com")
+        || host.ends_with(".126.com")
+        || host.ends_with(".yeah.net")
+        || host.ends_with(".netease.com")
+        || host.ends_with(".qq.com")
+}
+
+/// 在已登录会话的指定文件夹中按序号倒序拉取最近若干封邮件（轻量预读 + INTERNALDATE + 分批控制内存）
 fn fetch_recent_in_session(
     session: &mut MailSession,
     mailbox: &str,
     limit: usize,
 ) -> Result<Vec<FetchedMessage>, String> {
-    session
+    let mailbox_info = session
         .select(mailbox)
         .map_err(|err| format!("打开邮箱文件夹（{mailbox}）失败: {err}"))?;
 
-    let mut uids: Vec<u32> = session
-        .uid_search("ALL")
-        .map_err(|err| format!("查询文件夹（{mailbox}）邮件 UID 失败: {err}"))?
-        .into_iter()
-        .collect();
-    if uids.is_empty() {
+    let exists = mailbox_info.exists;
+    if exists == 0 {
         return Ok(Vec::new());
     }
-    uids.sort_unstable();
 
-    let take = limit.clamp(1, uids.len());
-    let selected = &uids[uids.len() - take..];
-    let mut messages: Vec<FetchedMessage> = Vec::with_capacity(take);
+    // RFC 3501 §2.3.1.1 规定文件夹内序号与 UID 严格同序递增：
+    // 直接按 `start..=exists` 取最新 N 封，避免大邮箱 `UID SEARCH ALL` 返回数万 UID 导致超时或解析异常。
+    let take = limit.clamp(1, exists as usize) as u32;
+    let start_seq = exists.saturating_sub(take).saturating_add(1);
+    let mut messages: Vec<FetchedMessage> = Vec::with_capacity(take as usize);
+    let preview_query = format!("(UID FLAGS INTERNALDATE BODY.PEEK[]<0.{HEADER_PREVIEW_BYTES}>)");
 
-    for chunk in selected.chunks(FETCH_BATCH_SIZE) {
-        let uid_set = chunk
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<String>>()
-            .join(",");
-        let fetches = session
-            .uid_fetch(uid_set.as_str(), "(UID FLAGS BODY.PEEK[])")
-            .map_err(|err| format!("拉取邮件内容失败: {err}"))?;
-        for fetch in fetches.iter() {
-            let Some(uid) = fetch.uid else {
-                continue;
-            };
-            let seen = fetch.flags().iter().any(|flag| matches!(flag, Flag::Seen));
-            if let Some(raw) = fetch.body() {
-                messages.push(parse_raw_message(uid, raw, seen));
-            }
+    // 从最新邮件往较旧邮件分批拉取，每批仅预读前 32KB 避免大附件拖垮列表同步
+    let mut batch_end = exists;
+    loop {
+        let batch_start = batch_end
+            .saturating_sub(FETCH_BATCH_SIZE as u32 - 1)
+            .max(start_seq);
+        let seq_range = format!("{batch_start}:{batch_end}");
+        let mut batch_items = fetch_header_batch(session, &seq_range, &preview_query)?;
+        messages.append(&mut batch_items);
+
+        if batch_start <= start_seq {
+            break;
         }
+        batch_end = batch_start - 1;
     }
 
     messages.sort_by(|left, right| {
@@ -823,6 +846,113 @@ fn fetch_recent_in_session(
             .then_with(|| right.uid.cmp(&left.uid))
     });
     Ok(messages)
+}
+
+/// 判断 `BODY.PEEK[]<0.N>` 失败后是否值得降级到 `BODY.PEEK[HEADER]`：
+/// 仅协议拒绝或解析错误才降级；IO/超时/断连错误直接返回，避免消耗双倍 60s 超时。
+fn should_fallback_to_header_fetch(err: &imap::Error) -> bool {
+    matches!(
+        err,
+        imap::Error::Bad(_) | imap::Error::No(_) | imap::Error::Parse(_)
+    )
+}
+
+/// 判断预读字节流中是否已包含 RFC 5322 头/正文分隔空行（`\r\n\r\n` 或 `\n\n`）
+fn has_header_body_separator(raw: &[u8]) -> bool {
+    raw.windows(4).any(|w| w == b"\r\n\r\n") || raw.windows(2).any(|w| w == b"\n\n")
+}
+
+/// 拉取单批邮件的列表元数据：优先预读前 32KB 原文（兼顾头信息与列表摘要），
+/// 若服务端不支持 partial fetch（`<0.N>`）导致协议/解析错误或空结果，自动降级为 `BODY.PEEK[HEADER]`；
+/// 若个别超长头邮件在 32KB 截断前未出现头尾分隔符，单独补拉完整 `BODY.PEEK[HEADER]`。
+fn fetch_header_batch(
+    session: &mut MailSession,
+    seq_range: &str,
+    preview_query: &str,
+) -> Result<Vec<FetchedMessage>, String> {
+    let parsed_preview = match session.fetch(seq_range, preview_query) {
+        Ok(fetches) => {
+            let mut items = parse_fetch_headers(fetches.iter());
+            if !items.is_empty() {
+                // 检测超长邮件头（>32KB 且未读到头尾空行分隔符）并按 UID 补拉一次完整邮件头
+                let truncated_uids: Vec<u32> = fetches
+                    .iter()
+                    .filter_map(|fetch| {
+                        let uid = fetch.uid?;
+                        let raw = fetch.body()?;
+                        if raw.len() >= HEADER_PREVIEW_BYTES && !has_header_body_separator(raw) {
+                            Some(uid)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if !truncated_uids.is_empty() {
+                    let uid_list = truncated_uids
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    if let Ok(full_headers) =
+                        session.uid_fetch(&uid_list, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
+                    {
+                        let replacements: std::collections::HashMap<u32, FetchedMessage> =
+                            parse_fetch_headers(full_headers.iter())
+                                .into_iter()
+                                .map(|msg| (msg.uid, msg))
+                                .collect();
+                        for item in &mut items {
+                            if let Some(fixed) = replacements.get(&item.uid) {
+                                *item = fixed.clone();
+                            }
+                        }
+                    }
+                }
+                return Ok(items);
+            }
+            None
+        }
+        Err(err) => {
+            if !should_fallback_to_header_fetch(&err) {
+                return Err(format!("拉取邮件内容失败: {err}"));
+            }
+            Some(err)
+        }
+    };
+
+    // 兜底：部分老旧或定制 IMAP 服务器不支持 `BODY.PEEK[]<0.N>`，回退到标准 `BODY.PEEK[HEADER]`
+    let fallback = session
+        .fetch(seq_range, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
+        .map_err(|fallback_err| match parsed_preview {
+            Some(primary_err) => {
+                format!("拉取邮件内容失败: {primary_err}（降级拉取邮件头仍失败: {fallback_err}）")
+            }
+            None => format!("拉取邮件头失败: {fallback_err}"),
+        })?;
+    Ok(parse_fetch_headers(fallback.iter()))
+}
+
+/// 将 IMAP `FETCH` 响应集合解析为列表元数据（兼容 partial body 与 header-only）
+fn parse_fetch_headers<'a>(
+    fetches: impl Iterator<Item = &'a imap::types::Fetch>,
+) -> Vec<FetchedMessage> {
+    let mut items = Vec::new();
+    for fetch in fetches {
+        let Some(uid) = fetch.uid else {
+            continue;
+        };
+        let seen = fetch.flags().iter().any(|flag| matches!(flag, Flag::Seen));
+        let internal_date_ts = fetch.internal_date().map(|dt| dt.timestamp());
+        if let Some(raw) = fetch.body().or_else(|| fetch.header()) {
+            items.push(parse_raw_message_with_internal_date(
+                uid,
+                raw,
+                seen,
+                internal_date_ts,
+            ));
+        }
+    }
+    items
 }
 
 /// 在已登录会话的指定文件夹中按 UID 拉取正文
@@ -867,8 +997,21 @@ fn store_seen_in_session(
 
 /// 解析单封原始邮件为列表元数据（主题、收发件人、摘要、时间与已读状态）
 pub fn parse_raw_message(uid: u32, raw: &[u8], seen: bool) -> FetchedMessage {
+    parse_raw_message_with_internal_date(uid, raw, seen, None)
+}
+
+/// 解析单封原始邮件为列表元数据；若提供服务器 `INTERNALDATE` 时间戳则优先作为收信时间基准，
+/// 彻底规避发件端时区错乱、`CST` (-0600/+0800) 歧义与伪造未来时间把新邮件顶出列表。
+pub fn parse_raw_message_with_internal_date(
+    uid: u32,
+    raw: &[u8],
+    seen: bool,
+    internal_date_ts: Option<i64>,
+) -> FetchedMessage {
     let Some(message) = MessageParser::new().parse(raw) else {
-        let (date_ts, date_display) = current_timestamp();
+        let (date_ts, date_display) = internal_date_ts
+            .map(|ts| (ts, format_local_timestamp(ts)))
+            .unwrap_or_else(current_timestamp);
         return FetchedMessage {
             uid,
             message_id: None,
@@ -888,11 +1031,17 @@ pub fn parse_raw_message(uid: u32, raw: &[u8], seen: bool) -> FetchedMessage {
         .filter(|value| !value.is_empty())
         .unwrap_or(EMPTY_SUBJECT)
         .to_string();
-    let (date_ts, date_display) = message
-        .date()
-        .filter(DateTime::is_valid)
-        .map(|date| (date.to_timestamp(), format_datetime(&date)))
-        .unwrap_or_else(current_timestamp);
+    let (date_ts, date_display) = match internal_date_ts {
+        Some(ts) => (ts, format_local_timestamp(ts)),
+        None => message
+            .date()
+            .filter(DateTime::is_valid)
+            .map(|date| {
+                let ts = date.to_timestamp();
+                (ts, format_local_timestamp(ts))
+            })
+            .unwrap_or_else(current_timestamp),
+    };
 
     FetchedMessage {
         uid,
@@ -1186,22 +1335,28 @@ fn format_address_list(list: Option<AddressList<'_>>) -> String {
     parts.join(", ")
 }
 
-/// 将邮件时间格式化为 `YYYY-MM-DD HH:MM` 展示串
-fn format_datetime(date: &DateTime) -> String {
+/// 将 Unix 秒级时间戳按本机时区格式化为 `YYYY-MM-DD HH:MM` 展示串
+pub(crate) fn format_local_timestamp(ts: i64) -> String {
+    if let Some(utc) = ChronoDateTime::from_timestamp(ts, 0) {
+        return utc
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+    }
+    let fallback = DateTime::from_timestamp(ts);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}",
-        date.year, date.month, date.day, date.hour, date.minute
+        fallback.year, fallback.month, fallback.day, fallback.hour, fallback.minute
     )
 }
 
-/// 读取当前本地时间戳与其展示串（邮件缺失 Date 头时的兜底）
+/// 读取当前本地时间戳与其展示串（邮件缺失 Date 头且无 INTERNALDATE 时的兜底）
 fn current_timestamp() -> (i64, String) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let date = DateTime::from_timestamp(now);
-    (now, format_datetime(&date))
+    (now, format_local_timestamp(now))
 }
 
 #[cfg(test)]
@@ -1322,8 +1477,9 @@ PGh0bWw+PGJvZHk+PHA+SFRNTCDmraPmlofmrrXokL08L3A+PC9ib2R5PjwvaHRtbD4=\r\n\
         // mail-parser 返回的 Message-ID 已剥离尖括号
         assert_eq!(parsed.message_id.as_deref(), Some("abc123@example.com"));
         assert!(parsed.seen);
-        // 2026-12-02 16:45:00 +0800 => 2026-12-02 08:45:00 UTC
-        assert_eq!(parsed.date_display, "2026-12-02 16:45");
+        // 2026-12-02 16:45:00 +0800 => 2026-12-02 08:45:00 UTC（展示串应随本机时区格式化）
+        assert_eq!(parsed.date_ts, 1_796_201_100);
+        assert_eq!(parsed.date_display, format_local_timestamp(parsed.date_ts));
         assert!(parsed.snippet.contains("这是纯文本正文"));
         assert!(!parsed.snippet.contains("<p>"));
 
@@ -1606,5 +1762,75 @@ Content-ID: <logo1@local>\r\n\
         // continuation 行应视为非结束行，不提前关闭 ID 过滤
         assert!(is_untagged_line(b"+ continue\r\n"));
         assert!(!is_untagged_line(b"a2 OK ID completed\r\n"));
+    }
+
+    #[test]
+    fn converts_non_local_timezone_headers_to_local_display_and_prefers_internal_date() {
+        let utc_raw = b"From: bot@github.com\r\n\
+Subject: UTC mail\r\n\
+Date: Wed, 16 Dec 2026 06:00:00 +0000\r\n\
+\r\n\
+hello\r\n";
+        let pdt_raw = b"From: bot@github.com\r\n\
+Subject: PST mail\r\n\
+Date: Tue, 15 Dec 2026 22:00:00 -0800\r\n\
+\r\n\
+hello\r\n";
+        let utc_parsed = parse_raw_message(1, utc_raw, false);
+        let pst_parsed = parse_raw_message(2, pdt_raw, false);
+
+        // 同一时刻不同时区头必须算出相同时间戳与相同的本机时区展示串
+        assert_eq!(utc_parsed.date_ts, pst_parsed.date_ts);
+        assert_eq!(
+            utc_parsed.date_display,
+            format_local_timestamp(utc_parsed.date_ts)
+        );
+        assert_eq!(utc_parsed.date_display, pst_parsed.date_display);
+
+        // 带 CST 歧义或伪造未来年份的邮件头，传入服务器 INTERNALDATE 后必须以 INTERNALDATE 为准
+        let future_cst_raw = b"From: legacy@example.cn\r\n\
+Subject: CST mail\r\n\
+Date: Wed, 16 Dec 2099 14:00:00 CST\r\n\
+\r\n\
+body\r\n";
+        let server_ts = utc_parsed.date_ts;
+        let corrected = parse_raw_message_with_internal_date(3, future_cst_raw, false, Some(server_ts));
+        assert_eq!(corrected.date_ts, server_ts);
+        assert_eq!(corrected.date_display, format_local_timestamp(server_ts));
+    }
+
+    #[test]
+    fn sends_imap_id_for_chinese_enterprise_mail_hosts() {
+        let make_target = |provider: &str, host: &str| ImapTarget {
+            provider: provider.to_string(),
+            email: "a@corp.com".to_string(),
+            username: "a@corp.com".to_string(),
+            host: host.to_string(),
+            port: 993,
+            tls_mode: TlsMode::Ssl,
+        };
+        assert!(should_send_imap_id(&make_target("enterprise", "imap.qiye.163.com")));
+        assert!(should_send_imap_id(&make_target("enterprise", "imap.exmail.qq.com")));
+        assert!(!should_send_imap_id(&make_target("enterprise", "mail.corp.internal")));
+    }
+
+    #[test]
+    fn imap_header_fallback_skips_io_errors_and_detects_truncated_headers() {
+        assert!(should_fallback_to_header_fetch(&imap::Error::Bad(
+            "partial fetch unsupported".to_string()
+        )));
+        assert!(should_fallback_to_header_fetch(&imap::Error::No(
+            "cannot fetch partial".to_string()
+        )));
+        assert!(!should_fallback_to_header_fetch(&imap::Error::ConnectionLost));
+        assert!(!should_fallback_to_header_fetch(&imap::Error::Io(
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out")
+        )));
+
+        assert!(has_header_body_separator(b"Subject: hi\r\n\r\nbody"));
+        assert!(has_header_body_separator(b"Subject: hi\n\nbody"));
+        assert!(!has_header_body_separator(
+            b"Received: from a\r\nReceived: from b\r\nX-Huge: 12345"
+        ));
     }
 }

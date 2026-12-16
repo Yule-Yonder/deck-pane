@@ -1,6 +1,7 @@
 // 桌面可拖拽悬浮球与五向扇形快捷菜单组件（56px 大号控制球 + 不遮挡主题化气泡提示 + 纯净桌面开关）
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import { createRafThrottle } from "../shared/rafScheduler";
 
 interface Props {
   xPct: number;
@@ -162,10 +163,24 @@ export function FloatingOrb({
   const [hovered, setHovered] = useState(false);
   const [hoveredTarget, setHoveredTarget] = useState<HoverTarget | null>(null);
   const latestPosRef = useRef({ xPct, yPct });
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+  const onMoveEndRef = useRef(onMoveEnd);
+  onMoveEndRef.current = onMoveEnd;
   const isNearLeftEdge = xPct < 0.25;
+
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    },
+    [],
+  );
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     const startX = e.clientX;
     const startY = e.clientY;
     const vpW = Math.max(window.innerWidth, 320);
@@ -174,6 +189,9 @@ export function FloatingOrb({
     const baseTop = yPct * vpH;
     latestPosRef.current = { xPct, yPct };
     let dragged = false;
+    const throttledMove = createRafThrottle((nx: number, ny: number) => {
+      onMoveRef.current(nx, ny);
+    });
 
     const onMouseMove = (mv: MouseEvent) => {
       const dx = mv.clientX - startX;
@@ -187,17 +205,27 @@ export function FloatingOrb({
       const nextXPct = Number((nextX / vpW).toFixed(4));
       const nextYPct = Number((nextY / vpH).toFixed(4));
       latestPosRef.current = { xPct: nextXPct, yPct: nextYPct };
-      onMove(nextXPct, nextYPct);
+      throttledMove.schedule(nextXPct, nextYPct);
     };
 
-    const onMouseUp = () => {
+    const cleanupDrag = () => {
+      throttledMove.cancel();
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
-      if (dragged) {
-        onMoveEnd(latestPosRef.current.xPct, latestPosRef.current.yPct);
+      if (dragCleanupRef.current === cleanupDrag) {
+        dragCleanupRef.current = null;
       }
     };
 
+    const onMouseUp = () => {
+      cleanupDrag();
+      if (dragged) {
+        onMoveRef.current(latestPosRef.current.xPct, latestPosRef.current.yPct);
+        onMoveEndRef.current(latestPosRef.current.xPct, latestPosRef.current.yPct);
+      }
+    };
+
+    dragCleanupRef.current = cleanupDrag;
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
   };

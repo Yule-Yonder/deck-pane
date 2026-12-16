@@ -94,6 +94,8 @@
   position: absolute;
   inset: 14% 18% 11%;
   isolation: isolate;
+  contain: layout style;
+  backface-visibility: hidden;
   display: flex;
   flex-direction: column;
   padding: 12px;

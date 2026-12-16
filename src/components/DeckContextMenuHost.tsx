@@ -5,7 +5,9 @@ import {
   Check,
   ChevronRight,
   Copy,
+  CopyPlus,
   ExternalLink,
+  FileArchive,
   FileText,
   Folder,
   FolderOpen,
@@ -15,11 +17,13 @@ import {
   KeyRound,
   Link2,
   MoreHorizontal,
+  Pencil,
   Scissors,
   Shield,
   StickyNote,
   Terminal,
   Trash2,
+  Type,
   X,
 } from "lucide-react";
 import {
@@ -30,16 +34,21 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ReactNode } from "react";
-import { executeContextMenuAction } from "../shared/ipc";
-import { resolveShortcutIconSrc } from "../shared/ipc";
+import type { FormEvent, ReactNode } from "react";
+import {
+  executeContextMenuAction,
+  renameLocalPath,
+  resolveShortcutIconSrc,
+} from "../shared/ipc";
 import type { ContextMenuAction } from "../shared/ipc";
 import {
   openNativeShellContextMenu,
   parseContextPathMeta,
   registerContextMenuHost,
   setDeckContextMenuOpenState,
+  splitEditableFileName,
   supportsRunAsAdminPath,
+  validateLocalFileName,
 } from "../shared/nativeContextMenu";
 import type {
   CustomContextMenuAction,
@@ -64,7 +73,18 @@ interface ToastState {
 }
 
 const VIEWPORT_PADDING = 8;
-const DEFAULT_MENU_WIDTH = 248;
+const DEFAULT_MENU_WIDTH = 276;
+
+/** 统一提取前端 Error 或 Tauri Rust Err(String) 返回的错误文案 */
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  if (typeof err === "string" && err.trim()) {
+    return err;
+  }
+  return fallback;
+}
 
 function renderCustomActionIcon(
   iconKind: CustomContextMenuAction["icon"],
@@ -99,10 +119,20 @@ export function DeckContextMenuHost() {
     origin: string;
   }>({ left: 0, top: 0, origin: "top left" });
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [renameMode, setRenameMode] = useState<{
+    draft: string;
+    hiddenExt: string;
+    selectionEnd: number;
+    error: string | null;
+    submitting: boolean;
+  } | null>(null);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  // 每次打开新菜单或关闭菜单时递增，隔离异步重命名 IPC 与后续菜单会话
+  const requestTokenRef = useRef(0);
 
   const showToast = useCallback((message: string, isError = false) => {
     if (toastTimerRef.current !== null) {
@@ -116,15 +146,19 @@ export function DeckContextMenuHost() {
   }, []);
 
   const closeMenu = useCallback(() => {
+    requestTokenRef.current += 1;
     setRequest(null);
     setActiveIndex(-1);
+    setRenameMode(null);
     setDeckContextMenuOpenState(false);
   }, []);
 
   useEffect(() => {
     const unregister = registerContextMenuHost((nextReq) => {
+      requestTokenRef.current += 1;
       setRequest(nextReq);
       setActiveIndex(-1);
+      setRenameMode(null);
       setDeckContextMenuOpenState(Boolean(nextReq));
     });
     return () => {
@@ -134,6 +168,95 @@ export function DeckContextMenuHost() {
       }
     };
   }, []);
+
+  /** 进入就地重命名态，智能拆分保护后缀并预选文件名主体 */
+  const enterRenameMode = useCallback(
+    (req: Extract<DeckContextMenuRequest, { kind: "local-path" }>) => {
+      const meta = parseContextPathMeta(req.path);
+      const { editableName, hiddenExt, selectionEnd } = splitEditableFileName(
+        meta.fileName,
+        req.isDir,
+      );
+      setRenameMode({
+        draft: editableName,
+        hiddenExt,
+        selectionEnd,
+        error: null,
+        submitting: false,
+      });
+    },
+    [],
+  );
+
+  // 进入重命名模式时自动聚焦输入框并仅选中文件名主体（不含扩展名）
+  useEffect(() => {
+    if (!renameMode) {
+      return;
+    }
+    const input = renameInputRef.current;
+    if (!input) {
+      return;
+    }
+    input.focus();
+    const end = Math.max(0, Math.min(renameMode.selectionEnd, input.value.length));
+    try {
+      input.setSelectionRange(0, end);
+    } catch {
+      input.select();
+    }
+    // 仅在首次打开重命名态时自动聚焦预选，不在输入过程中重置光标
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(renameMode)]);
+
+  const handleRenameSubmit = useCallback(
+    async (event: FormEvent) => {
+      event.preventDefault();
+      if (!request || request.kind !== "local-path" || !renameMode || renameMode.submitting) {
+        return;
+      }
+      const trimmedDraft = renameMode.draft.trim();
+      const fullNextName = `${trimmedDraft}${renameMode.hiddenExt}`;
+      const validationErr = validateLocalFileName(
+        renameMode.hiddenExt ? trimmedDraft : fullNextName,
+      );
+      if (validationErr) {
+        setRenameMode((prev) => (prev ? { ...prev, error: validationErr } : null));
+        return;
+      }
+
+      const currentMeta = parseContextPathMeta(request.path);
+      if (fullNextName === currentMeta.fileName) {
+        closeMenu();
+        return;
+      }
+
+      const token = requestTokenRef.current;
+      setRenameMode((prev) => (prev ? { ...prev, error: null, submitting: true } : null));
+      try {
+        const res = await renameLocalPath(request.path, fullNextName);
+        const displayName =
+          renameMode.hiddenExt &&
+          res.newName.toLowerCase().endsWith(renameMode.hiddenExt.toLowerCase())
+            ? res.newName.slice(0, -renameMode.hiddenExt.length)
+            : res.newName;
+        // 仅当本次菜单会话仍有效时关闭菜单，避免误关提交期间新打开的其他菜单
+        if (requestTokenRef.current === token) {
+          closeMenu();
+        }
+        request.onRenamed?.(res);
+        request.onExecuted?.("rename");
+        showToast(`已重命名为「${displayName}」`);
+      } catch (err) {
+        const msg = extractErrorMessage(err, "重命名失败");
+        if (requestTokenRef.current === token) {
+          setRenameMode((prev) =>
+            prev ? { ...prev, error: msg, submitting: false } : null,
+          );
+        }
+      }
+    },
+    [closeMenu, renameMode, request, showToast],
+  );
 
   const runLocalAction = useCallback(
     async (
@@ -152,10 +275,7 @@ export function DeckContextMenuHost() {
         }
       } catch (err) {
         req.onError?.(err);
-        showToast(
-          err instanceof Error ? err.message : "执行系统菜单操作失败",
-          true,
-        );
+        showToast(extractErrorMessage(err, "执行系统菜单操作失败"), true);
       }
     },
     [closeMenu, showToast],
@@ -173,10 +293,7 @@ export function DeckContextMenuHost() {
         }
       } catch (err) {
         req.onError?.(err);
-        showToast(
-          err instanceof Error ? err.message : "打开系统扩展菜单失败",
-          true,
-        );
+        showToast(extractErrorMessage(err, "打开系统扩展菜单失败"), true);
       }
     },
     [closeMenu, showToast],
@@ -219,10 +336,7 @@ export function DeckContextMenuHost() {
                 showToast(action.feedbackText);
               }
             } catch (err) {
-              showToast(
-                err instanceof Error ? err.message : "执行操作失败",
-                true,
-              );
+              showToast(extractErrorMessage(err, "执行操作失败"), true);
             }
           },
         }),
@@ -289,6 +403,14 @@ export function DeckContextMenuHost() {
         onTrigger: () => runLocalAction(request, "copy", "已复制到剪贴板"),
       },
       {
+        id: "rename",
+        label: "重命名",
+        shortcut: "F2",
+        kind: "quick",
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onTrigger: () => enterRenameMode(request),
+      },
+      {
         id: "copyPath",
         label: "复制路径",
         kind: "quick",
@@ -298,6 +420,7 @@ export function DeckContextMenuHost() {
       {
         id: "delete",
         label: "删除",
+        shortcut: "Del",
         kind: "quick",
         danger: true,
         icon: <Trash2 className="w-3.5 h-3.5" />,
@@ -331,27 +454,56 @@ export function DeckContextMenuHost() {
       });
     }
 
-    if (request.isDir) {
+    if (!request.isDir) {
       primaryGroup.push({
-        id: "openTerminal",
-        label: "在终端中打开",
+        id: "openWith",
+        label: "打开方式...",
         kind: "item",
-        icon: <Terminal className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />,
-        onTrigger: () => runLocalAction(request, "openTerminal"),
-      });
-    } else {
-      primaryGroup.push({
-        id: "revealInExplorer",
-        label: "打开文件所在位置",
-        kind: "item",
-        icon: (
-          <FolderSearch className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />
-        ),
-        onTrigger: () => runLocalAction(request, "revealInExplorer"),
+        icon: <AppWindow className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />,
+        onTrigger: () => runLocalAction(request, "openWith"),
       });
     }
 
+    primaryGroup.push({
+      id: "revealInExplorer",
+      label: request.isDir ? "在资源管理器中定位" : "打开文件所在位置",
+      kind: "item",
+      icon: (
+        <FolderSearch className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />
+      ),
+      onTrigger: () => runLocalAction(request, "revealInExplorer"),
+    });
+
+    primaryGroup.push({
+      id: "openTerminal",
+      label: request.isDir ? "在终端中打开" : "在此处打开终端",
+      kind: "item",
+      icon: <Terminal className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />,
+      onTrigger: () => runLocalAction(request, "openTerminal"),
+    });
+
     const secondaryGroup: MenuCommandDescriptor[] = [
+      {
+        id: "copyName",
+        label: "复制名称",
+        kind: "item",
+        icon: <Type className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />,
+        onTrigger: () => runLocalAction(request, "copyName", "已复制名称"),
+      },
+      {
+        id: "duplicate",
+        label: "创建副本",
+        kind: "item",
+        icon: <CopyPlus className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />,
+        onTrigger: () => runLocalAction(request, "duplicate", "已创建副本"),
+      },
+      {
+        id: "compressZip",
+        label: "压缩为 ZIP",
+        kind: "item",
+        icon: <FileArchive className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />,
+        onTrigger: () => runLocalAction(request, "compressZip", "已压缩为 ZIP"),
+      },
       {
         id: "properties",
         label: "属性",
@@ -404,7 +556,14 @@ export function DeckContextMenuHost() {
       quickCommands: quick,
       mainSections: [primaryGroup, secondaryGroup, systemGroup],
     };
-  }, [closeMenu, request, runLocalAction, runMoreSystemOptions, showToast]);
+  }, [
+    closeMenu,
+    enterRenameMode,
+    request,
+    runLocalAction,
+    runMoreSystemOptions,
+    showToast,
+  ]);
 
   const allCommands = useMemo(
     () => [...quickCommands, ...mainSections.flat()],
@@ -419,7 +578,7 @@ export function DeckContextMenuHost() {
     const vpH = Math.max(window.innerHeight || 0, 240);
     const rect = menuRef.current?.getBoundingClientRect();
     const width = rect && rect.width > 0 ? rect.width : DEFAULT_MENU_WIDTH;
-    const height = rect && rect.height > 0 ? rect.height : 280;
+    const height = rect && rect.height > 0 ? rect.height : 390;
 
     const flipLeft = request.x + width + VIEWPORT_PADDING > vpW;
     const flipUp = request.y + height + VIEWPORT_PADDING > vpH;
@@ -443,6 +602,15 @@ export function DeckContextMenuHost() {
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (renameMode) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setRenameMode(null);
+        }
+        return;
+      }
+
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -450,8 +618,23 @@ export function DeckContextMenuHost() {
         return;
       }
 
+      if (event.key === "F2" && request.kind === "local-path") {
+        event.preventDefault();
+        event.stopPropagation();
+        enterRenameMode(request);
+        return;
+      }
+
+      if (event.key === "Delete" && request.kind === "local-path") {
+        event.preventDefault();
+        event.stopPropagation();
+        void runLocalAction(request, "delete");
+        return;
+      }
+
       if (event.altKey && event.key === "Enter" && request.kind === "local-path") {
         event.preventDefault();
+        event.stopPropagation();
         void runLocalAction(request, "properties");
         return;
       }
@@ -463,30 +646,35 @@ export function DeckContextMenuHost() {
 
       if (event.key === "ArrowDown" || event.key === "ArrowRight") {
         event.preventDefault();
+        event.stopPropagation();
         setActiveIndex((prev) => (prev < 0 ? 0 : (prev + 1) % count));
         return;
       }
 
       if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
         event.preventDefault();
+        event.stopPropagation();
         setActiveIndex((prev) => (prev <= 0 ? count - 1 : prev - 1));
         return;
       }
 
       if (event.key === "Home") {
         event.preventDefault();
+        event.stopPropagation();
         setActiveIndex(0);
         return;
       }
 
       if (event.key === "End") {
         event.preventDefault();
+        event.stopPropagation();
         setActiveIndex(count - 1);
         return;
       }
 
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
+        event.stopPropagation();
         const fallbackIdx = quickCommands.length > 0 ? quickCommands.length : 0;
         const target =
           allCommands[activeIndex >= 0 ? activeIndex : fallbackIdx];
@@ -512,7 +700,9 @@ export function DeckContextMenuHost() {
     activeIndex,
     allCommands,
     closeMenu,
+    enterRenameMode,
     quickCommands.length,
+    renameMode,
     request,
     runLocalAction,
   ]);
@@ -579,7 +769,7 @@ export function DeckContextMenuHost() {
               top: `${coords.top}px`,
               transformOrigin: coords.origin,
             }}
-            className="td-context-menu fixed z-[96] w-[248px] rounded-2xl p-1.5 select-none outline-none"
+            className="td-context-menu fixed z-[96] w-[276px] rounded-2xl p-1.5 select-none outline-none"
           >
             {/* 目标信息头 */}
             <div className="flex items-center gap-2 px-2 py-1.5">
@@ -601,79 +791,145 @@ export function DeckContextMenuHost() {
               </span>
             </div>
 
-            {/* 顶部高频快捷操作栏 */}
-            {quickCommands.length > 0 && (
+            {renameMode && request.kind === "local-path" ? (
               <>
                 <div className="td-context-menu-divider" />
-                <div className="grid grid-cols-4 gap-1 px-0.5 py-0.5">
-                  {quickCommands.map((cmd) => {
-                    const idx = commandCursor++;
-                    const isActive = activeIndex === idx;
-                    return (
-                      <button
-                        key={cmd.id}
-                        type="button"
-                        role="menuitem"
-                        title={cmd.label}
-                        aria-label={cmd.label}
-                        data-testid={`ctx-quick-${cmd.id}`}
-                        data-active={isActive ? "true" : "false"}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                        onClick={() => void cmd.onTrigger()}
-                        className={`td-context-menu-quick-btn flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer ${
-                          cmd.danger ? "td-context-menu-danger" : ""
-                        }`}
-                      >
-                        {cmd.icon}
-                        <span className="text-[0.5625rem] leading-none font-medium">
-                          {cmd.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                <form
+                  data-testid="deck-context-menu-rename-form"
+                  onSubmit={(e) => void handleRenameSubmit(e)}
+                  className="px-2 py-2 space-y-2"
+                >
+                  <div className="flex items-center justify-between text-[0.6875rem]">
+                    <span className="font-medium text-[var(--td-text-primary)]">
+                      重命名{request.isDir ? "文件夹" : "文件"}
+                    </span>
+                    {renameMode.hiddenExt && (
+                      <span className="text-[0.625rem] text-[var(--td-text-muted)]">
+                        保留 {renameMode.hiddenExt}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    data-testid="deck-context-menu-rename-input"
+                    value={renameMode.draft}
+                    disabled={renameMode.submitting}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setRenameMode((prev) =>
+                        prev ? { ...prev, draft: next, error: null } : null,
+                      );
+                    }}
+                    placeholder="输入新名称"
+                    className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-slate-900 outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
+                  />
+                  {renameMode.error && (
+                    <div
+                      data-testid="deck-context-menu-rename-error"
+                      className="text-[0.625rem] text-rose-500 leading-snug"
+                    >
+                      {renameMode.error}
+                    </div>
+                  )}
+                  <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      data-testid="deck-context-menu-rename-cancel"
+                      disabled={renameMode.submitting}
+                      onClick={() => setRenameMode(null)}
+                      className="px-2.5 py-1 rounded-lg text-[0.6875rem] td-surface-hover text-[var(--td-text-secondary)] cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="deck-context-menu-rename-submit"
+                      disabled={renameMode.submitting}
+                      className="px-3 py-1 rounded-lg text-[0.6875rem] font-medium bg-[var(--td-accent)] text-white hover:brightness-110 disabled:opacity-60 cursor-pointer"
+                    >
+                      {renameMode.submitting ? "保存中..." : "确定"}
+                    </button>
+                  </div>
+                </form>
+              </>
+            ) : (
+              <>
+                {/* 顶部高频快捷操作栏（5 键） */}
+                {quickCommands.length > 0 && (
+                  <>
+                    <div className="td-context-menu-divider" />
+                    <div className="grid grid-cols-5 gap-1 px-0.5 py-0.5">
+                      {quickCommands.map((cmd) => {
+                        const idx = commandCursor++;
+                        const isActive = activeIndex === idx;
+                        return (
+                          <button
+                            key={cmd.id}
+                            type="button"
+                            role="menuitem"
+                            title={cmd.shortcut ? `${cmd.label} (${cmd.shortcut})` : cmd.label}
+                            aria-label={cmd.label}
+                            data-testid={`ctx-quick-${cmd.id}`}
+                            data-active={isActive ? "true" : "false"}
+                            onMouseEnter={() => setActiveIndex(idx)}
+                            onClick={() => void cmd.onTrigger()}
+                            className={`td-context-menu-quick-btn flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer ${
+                              cmd.danger ? "td-context-menu-danger" : ""
+                            }`}
+                          >
+                            {cmd.icon}
+                            <span className="text-[0.5625rem] leading-none font-medium whitespace-nowrap">
+                              {cmd.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                {/* 分组主菜单项 */}
+                {mainSections.map((section, sectionIdx) => (
+                  <div key={`section-${sectionIdx}`}>
+                    <div className="td-context-menu-divider" />
+                    <div className="space-y-1 py-0.5">
+                      {section.map((cmd) => {
+                        const idx = commandCursor++;
+                        const isActive = activeIndex === idx;
+                        return (
+                          <button
+                            key={cmd.id}
+                            type="button"
+                            role="menuitem"
+                            data-testid={`ctx-item-${cmd.id}`}
+                            data-active={isActive ? "true" : "false"}
+                            onMouseEnter={() => setActiveIndex(idx)}
+                            onClick={() => void cmd.onTrigger()}
+                            className={`td-context-menu-item w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl text-left text-xs cursor-pointer ${
+                              cmd.danger ? "td-context-menu-danger" : ""
+                            } ${cmd.primary ? "font-semibold" : "font-normal"}`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span className="shrink-0">{cmd.icon}</span>
+                              <span className="truncate">{cmd.label}</span>
+                            </span>
+                            <span className="flex items-center gap-1 shrink-0">
+                              {cmd.shortcut && (
+                                <span className="text-[0.625rem] text-[var(--td-text-muted)] opacity-75">
+                                  {cmd.shortcut}
+                                </span>
+                              )}
+                              {cmd.trailing}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </>
             )}
-
-            {/* 分组主菜单项 */}
-            {mainSections.map((section, sectionIdx) => (
-              <div key={`section-${sectionIdx}`}>
-                <div className="td-context-menu-divider" />
-                <div className="space-y-1 py-0.5">
-                  {section.map((cmd) => {
-                    const idx = commandCursor++;
-                    const isActive = activeIndex === idx;
-                    return (
-                      <button
-                        key={cmd.id}
-                        type="button"
-                        role="menuitem"
-                        data-testid={`ctx-item-${cmd.id}`}
-                        data-active={isActive ? "true" : "false"}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                        onClick={() => void cmd.onTrigger()}
-                        className={`td-context-menu-item w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl text-left text-xs cursor-pointer ${
-                          cmd.danger ? "td-context-menu-danger" : ""
-                        } ${cmd.primary ? "font-semibold" : "font-normal"}`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className="shrink-0">{cmd.icon}</span>
-                          <span className="truncate">{cmd.label}</span>
-                        </span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          {cmd.shortcut && (
-                            <span className="text-[0.625rem] text-[var(--td-text-muted)] opacity-75">
-                              {cmd.shortcut}
-                            </span>
-                          )}
-                          {cmd.trailing}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
           </div>
         </div>
       )}

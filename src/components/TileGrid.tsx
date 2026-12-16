@@ -19,6 +19,7 @@ interface TileGridProps {
   onOpenTerminal: (path: string) => void;
   onCopyVault: (vaultId: string) => void;
   onRemove?: (itemId: string) => void;
+  onRenameLocalPath?: (item: CardItem, nextPath: string, nextDisplayName: string) => void;
   onNativeContextMenuExecuted?: (item: CardItem) => void;
 }
 
@@ -34,6 +35,7 @@ export function TileGrid({
   onOpenTerminal,
   onCopyVault,
   onRemove,
+  onRenameLocalPath,
   onNativeContextMenuExecuted,
 }: TileGridProps) {
   const size = clampOrganizerTileSize(tileSize);
@@ -63,6 +65,7 @@ export function TileGrid({
           onOpenTerminal={onOpenTerminal}
           onCopyVault={onCopyVault}
           onRemove={onRemove}
+          onRenameLocalPath={onRenameLocalPath}
           onNativeContextMenuExecuted={onNativeContextMenuExecuted}
         />
       ))}

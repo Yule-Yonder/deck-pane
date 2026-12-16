@@ -734,6 +734,7 @@ pub fn run() {
                         apply_click_through(desktop_hwnd_raw, true);
                         handles.desktop_layer = Some(layer);
                         let wheel_app = app.handle().clone();
+                        let click_app = app.handle().clone();
                         if let Ok(hit_hook) = start_hit_test_hook(
                             desktop_hwnd_raw,
                             hit_tracker,
@@ -746,6 +747,17 @@ pub fn run() {
                                         "delta": delta,
                                         "screenX": screen_x,
                                         "screenY": screen_y,
+                                    }),
+                                );
+                            },
+                            move |screen_x, screen_y, occluded| {
+                                let _ = click_app.emit_to(
+                                    "desktop",
+                                    "desktop:outside-click",
+                                    serde_json::json!({
+                                        "screenX": screen_x,
+                                        "screenY": screen_y,
+                                        "occluded": occluded,
                                     }),
                                 );
                             },
@@ -873,6 +885,7 @@ pub fn run() {
             commands::open_folder_or_terminal,
             commands::show_native_context_menu,
             commands::execute_context_menu_action,
+            commands::rename_local_path,
             commands::fetch_url_metadata,
             commands::privacy_status,
             commands::privacy_touch,
@@ -886,6 +899,7 @@ pub fn run() {
             commands::restore_desktop_icons_if_dirty,
             commands::update_desktop_hit_rects,
             commands::update_desktop_hit_shapes,
+            commands::set_desktop_outside_click_watch,
             commands::toggle_drawer,
             commands::drawer_centered,
             commands::hide_drawer,

@@ -638,7 +638,7 @@ export function PluginMarketPanel({
                           style={{ background: "var(--td-item-bg)" }}
                         >
                           <div
-                            className="h-full transition-all"
+                            className="h-full transition-[width] duration-200 ease-out"
                             style={{
                               width: `${installing.percent}%`,
                               background: "var(--td-accent)",

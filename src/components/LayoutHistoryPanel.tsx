@@ -327,7 +327,7 @@ export function LayoutHistoryPanel({
                           data-testid={`layout-history-dot-${index}`}
                           aria-label={`第 ${index + 1} 页`}
                           onClick={() => setThumbPage(index)}
-                          className={`h-1.5 rounded-full transition-all ${index === Math.min(thumbPage, (selectedEntry.pageCount ?? 1) - 1) ? "w-4 bg-sky-500" : "w-1.5 bg-slate-300"}`}
+                          className={`h-1.5 rounded-full transition-[width,background-color] duration-150 ${index === Math.min(thumbPage, (selectedEntry.pageCount ?? 1) - 1) ? "w-4 bg-sky-500" : "w-1.5 bg-slate-300"}`}
                         />
                       ))}
                     </div>

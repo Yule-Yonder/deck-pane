@@ -2,7 +2,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { MAX_DESKTOP_PAGES } from "../shared/pagination";
+import { createRafThrottle } from "../shared/rafScheduler";
 import type { PageThumb } from "../shared/pageThumbs";
+import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 import "./FloatingStack.css";
 
 interface Props {
@@ -26,6 +28,7 @@ interface Props {
   onNewCard: () => void;
   onCycleTheme: () => void;
   onAlignDesktop: () => void;
+  onResetRecommendedSizes?: () => void;
   onToggleHideAllCards: () => void;
   onOpenSettings: () => void;
 }
@@ -34,6 +37,7 @@ type ActionId =
   | "new-card"
   | "cycle-theme"
   | "align-desktop"
+  | "reset-recommended-sizes"
   | "toggle-hide-all"
   | "open-settings";
 
@@ -133,6 +137,7 @@ export function FloatingStack({
   onNewCard,
   onCycleTheme,
   onAlignDesktop,
+  onResetRecommendedSizes,
   onToggleHideAllCards,
   onOpenSettings,
 }: Props) {
@@ -174,31 +179,20 @@ export function FloatingStack({
     [clearHoverCloseTimer],
   );
 
-  // 点击锁定态或编辑重命名态时监听外部点击 / Esc 收起，空闲态零全局监听
-  useEffect(() => {
-    if (!open || (!pinned && editingPage === null)) {
-      return;
-    }
-    const handleOutside = (evt: MouseEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(evt.target as Node)) {
-        setPinned(false);
-        setOpen(false);
-        setEditingPage(null);
-      }
-    };
-    const handleKeyDown = (evt: KeyboardEvent) => {
-      if (evt.key === "Escape" && editingPage === null) {
-        setPinned(false);
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, pinned, editingPage]);
+  const dismissPanel = useCallback(() => {
+    clearHoverCloseTimer();
+    setPinned(false);
+    setOpen(false);
+    setEditingPage(null);
+  }, [clearHoverCloseTimer]);
+
+  // 面板展开态（含悬停展开、点击锁定、重命名编辑）统一监听外部点击（捕获阶段）、窗口失焦、桌面穿透区点击与 Esc，空闲态零全局监听
+  useDesktopOutsideDismiss({
+    active: open,
+    containerRef: anchorRef,
+    onDismiss: dismissPanel,
+    closeOnEscape: editingPage === null,
+  });
 
   const safePage = Math.max(0, Math.min(currentPage, pageCount - 1));
   const nextPage = safePage + 1;
@@ -212,7 +206,10 @@ export function FloatingStack({
     () => [
       { id: "new-card", label: "新建卡片", icon: <span>＋</span>, run: onNewCard },
       { id: "cycle-theme", label: "切换主题外观", icon: <span>◐</span>, run: onCycleTheme },
-      { id: "align-desktop", label: "重置布局", icon: <span>▦</span>, run: onAlignDesktop },
+      { id: "align-desktop", label: "整理布局", icon: <span>▦</span>, run: onAlignDesktop },
+      ...(onResetRecommendedSizes
+        ? [{ id: "reset-recommended-sizes" as const, label: "恢复推荐尺寸", icon: <span>◫</span>, run: onResetRecommendedSizes }]
+        : []),
       {
         id: "toggle-hide-all",
         label: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",
@@ -226,6 +223,7 @@ export function FloatingStack({
       onNewCard,
       onCycleTheme,
       onAlignDesktop,
+  onResetRecommendedSizes,
       onToggleHideAllCards,
       onOpenSettings,
     ],
@@ -258,6 +256,9 @@ export function FloatingStack({
     const baseY = yPct * height;
     let moved = false;
     let latest = { xPct, yPct };
+    const throttledMove = createRafThrottle((nx: number, ny: number) => {
+      onMove(nx, ny);
+    });
 
     const move = (e: MouseEvent) => {
       const dx = e.clientX - startX;
@@ -276,10 +277,11 @@ export function FloatingStack({
         xPct: Number((x / width).toFixed(4)),
         yPct: Number((y / height).toFixed(4)),
       };
-      onMove(latest.xPct, latest.yPct);
+      throttledMove.schedule(latest.xPct, latest.yPct);
     };
 
     const up = () => {
+      throttledMove.cancel();
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       dragCleanup.current = null;
@@ -298,6 +300,7 @@ export function FloatingStack({
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up, { once: true });
     dragCleanup.current = () => {
+      throttledMove.cancel();
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
     };

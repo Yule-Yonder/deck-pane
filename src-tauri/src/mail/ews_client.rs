@@ -24,10 +24,10 @@ use crate::mail::ntlm::{
 use crate::storage::mail_db::{MailAttachmentData, MailAttachmentMeta};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use native_tls::TlsStream;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 默认 HTTPS 端口
@@ -81,6 +81,17 @@ impl std::fmt::Debug for EwsAuth {
 pub struct EwsMessageRecord {
     pub header: FetchedMessage,
     pub remote_id: String,
+}
+
+/// EWS 文件夹拉取结果：区分完整快照与部分拉取失败，防止上层清缓存丢信
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EwsFetchResult {
+    pub records: Vec<EwsMessageRecord>,
+    /// 本次批量 GetItem 是否完整（仅 ErrorItemNotFound 等单条缺失不破坏完整性；
+    /// 出现 ErrorServerBusy / 超时 / 权限失败等错误时为 false，严禁上层执行 prune 清缓存）
+    pub complete: bool,
+    /// 首个导致快照不完整的错误说明
+    pub first_error: Option<String>,
 }
 
 /// EWS 解析到的联系人（个人联系人或 GAL 全局地址簿）
@@ -199,7 +210,7 @@ pub fn fetch_recent_in_folder(
     auth: &EwsAuth,
     folder: &str,
     limit: u32,
-) -> Result<Vec<EwsMessageRecord>, String> {
+) -> Result<EwsFetchResult, String> {
     let distinguished = if folder.trim().eq_ignore_ascii_case("sent") {
         "sentitems"
     } else {
@@ -234,7 +245,11 @@ pub fn fetch_recent_in_folder(
         .filter(|id| !id.is_empty())
         .collect();
     if item_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(EwsFetchResult {
+            records: Vec::new(),
+            complete: true,
+            first_error: None,
+        });
     }
 
     let id_elements: String = item_ids
@@ -261,7 +276,79 @@ pub fn fetch_recent_in_folder(
 </m:GetItem>"#
     );
     let get_doc = execute_soap(target, auth, &get_body)?;
-    Ok(parse_message_headers(&get_doc))
+    let mut inspection = inspect_get_item_batch(&get_doc, &item_ids);
+
+    // PostItem 等非标准 Message 条目不支持 message:IsRead 等属性时会返回 ErrorInvalidPropertyRequest：
+    // 单独用通用 item:* 最小属性集补拉，绝不中断同文件夹其他正常邮件。
+    if !inspection.invalid_property_ids.is_empty() {
+        let fallback_id_elements: String = inspection
+            .invalid_property_ids
+            .iter()
+            .map(|id| format!(r#"<t:ItemId Id="{}"/>"#, xml_escape(id)))
+            .collect::<Vec<_>>()
+            .join("");
+        let fallback_body = format!(
+            r#"<m:GetItem>
+  <m:ItemShape>
+    <t:BaseShape>IdOnly</t:BaseShape>
+    <t:BodyType>Text</t:BodyType>
+    <t:AdditionalProperties>
+      <t:FieldURI FieldURI="item:Subject"/>
+      <t:FieldURI FieldURI="item:DateTimeReceived"/>
+      <t:FieldURI FieldURI="item:Body"/>
+    </t:AdditionalProperties>
+  </m:ItemShape>
+  <m:ItemIds>{fallback_id_elements}</m:ItemIds>
+</m:GetItem>"#
+        );
+        match execute_soap(target, auth, &fallback_body) {
+            Ok(fallback_doc) => {
+                let fallback =
+                    inspect_get_item_batch(&fallback_doc, &inspection.invalid_property_ids);
+                let mut seen: std::collections::HashSet<String> = inspection
+                    .records
+                    .iter()
+                    .map(|rec| rec.remote_id.clone())
+                    .collect();
+                for rec in fallback.records {
+                    if seen.insert(rec.remote_id.clone()) {
+                        inspection.records.push(rec);
+                    }
+                }
+                if !fallback.complete {
+                    inspection.complete = false;
+                    if inspection.first_error.is_none() {
+                        inspection.first_error = fallback.first_error;
+                    }
+                }
+            }
+            Err(err) => {
+                inspection.complete = false;
+                if inspection.first_error.is_none() {
+                    inspection.first_error = Some(err);
+                }
+            }
+        }
+    }
+
+    if inspection.records.is_empty() {
+        if let Some(err) = inspection.first_error.take() {
+            return Err(err);
+        }
+    }
+
+    inspection.records.sort_by(|left, right| {
+        right
+            .header
+            .date_ts
+            .cmp(&left.header.date_ts)
+            .then_with(|| right.header.uid.cmp(&left.header.uid))
+    });
+    Ok(EwsFetchResult {
+        records: inspection.records,
+        complete: inspection.complete,
+        first_error: inspection.first_error,
+    })
 }
 
 /// 拉取收件箱最近 `limit` 封邮件头（FindItem + 批量 GetItem）
@@ -269,7 +356,7 @@ pub fn fetch_recent(
     target: &EwsTarget,
     auth: &EwsAuth,
     limit: u32,
-) -> Result<Vec<EwsMessageRecord>, String> {
+) -> Result<EwsFetchResult, String> {
     fetch_recent_in_folder(target, auth, "inbox", limit)
 }
 
@@ -830,22 +917,21 @@ fn execute_soap(target: &EwsTarget, auth: &EwsAuth, body: &str) -> Result<XmlNod
     Ok(root)
 }
 
-/// 打开系统原生 TLS 流（Windows 走 SChannel）
+/// 打开系统原生 TLS 流（自动适配系统/环境代理，代理建连或 TLS 阶段断开时回退直连，Windows 走 SChannel）
 fn open_tls(target: &EwsTarget) -> Result<TlsStream<TcpStream>, String> {
     let connector = build_tls_connector_with_options(target.accept_invalid_hostnames)?;
-    let address = (target.host.as_str(), target.port)
-        .to_socket_addrs()
-        .map_err(|err| format!("解析 Exchange 主机失败：{err}"))?
-        .next()
-        .ok_or_else(|| "无法解析 Exchange 主机地址".to_string())?;
-    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .map_err(|err| format!("连接 Exchange 服务器失败：{err}"))?;
-    tcp.set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| format!("设置读取超时失败：{err}"))?;
-    tcp.set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
-        .map_err(|err| format!("设置写入超时失败：{err}"))?;
-    connector.connect(&target.host, tcp).map_err(|err| {
-        format_tls_handshake_error(&err.to_string(), target.accept_invalid_hostnames)
+    crate::mail::proxy::connect_tls(
+        &target.host,
+        target.port,
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        Duration::from_secs(IO_TIMEOUT_SECS),
+        &connector,
+    )
+    .map_err(|err| match err {
+        crate::mail::proxy::TlsConnectError::Tcp(msg) => format!("连接 Exchange 服务器失败：{msg}"),
+        crate::mail::proxy::TlsConnectError::Tls(msg) => {
+            format_tls_handshake_error(&msg, target.accept_invalid_hostnames)
+        }
     })
 }
 
@@ -1277,9 +1363,88 @@ fn ensure_ews_success(node: &XmlNode, context: &str) -> Result<(), String> {
     Err(format!("{context}：{message} ({code})"))
 }
 
+/// 判断 EWS 节点是否属于可展示的邮件类条目（含普通邮件、会议邀请/回执/取消与共享通知）
+fn is_ews_mail_item_tag(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Message")
+        || name.eq_ignore_ascii_case("MeetingRequest")
+        || name.eq_ignore_ascii_case("MeetingResponse")
+        || name.eq_ignore_ascii_case("MeetingCancellation")
+        || name.eq_ignore_ascii_case("MeetingMessage")
+        || name.eq_ignore_ascii_case("PostItem")
+        || name.eq_ignore_ascii_case("SharingMessage")
+}
+
+/// 按文档顺序收集所有邮件类条目节点（进入条目后不再向下递归，避免重复抓取嵌套节点）
+fn collect_ews_mail_items<'a>(node: &'a XmlNode, out: &mut Vec<&'a XmlNode>) {
+    if is_ews_mail_item_tag(&node.name) {
+        out.push(node);
+        return;
+    }
+    for child in &node.children {
+        collect_ews_mail_items(child, out);
+    }
+}
+
+/// 批量 `GetItem` 响应检查结果
+struct GetItemBatchInspection {
+    records: Vec<EwsMessageRecord>,
+    /// 返回 `ErrorInvalidPropertyRequest` 的条目 ID（如 PostItem 不支持 message:* 属性）
+    invalid_property_ids: Vec<String>,
+    /// 是否为完整远端快照（除 ErrorItemNotFound 与可降级属性不兼容外，任意错误均置 false）
+    complete: bool,
+    first_error: Option<String>,
+}
+
+/// 检查批量 `GetItemResponseMessage` 的每项状态，区分单条已删、属性不兼容（PostItem）与真正拉取失败
+fn inspect_get_item_batch(get_doc: &XmlNode, requested_ids: &[String]) -> GetItemBatchInspection {
+    let records = parse_message_headers(get_doc);
+    let mut invalid_property_ids = Vec::new();
+    let mut complete = true;
+    let mut first_error = None;
+
+    for (idx, resp) in get_doc
+        .descendants("GetItemResponseMessage")
+        .into_iter()
+        .enumerate()
+    {
+        let class = resp.attr("ResponseClass").unwrap_or("Success");
+        if class.eq_ignore_ascii_case("Success") {
+            continue;
+        }
+        let code = resp.descendant_text("ResponseCode").unwrap_or("").trim();
+        if code.eq_ignore_ascii_case("ErrorItemNotFound") {
+            // 单条邮件在 FindItem 与 GetItem 间隙被远端删除，不影响其余快照完整性
+            continue;
+        }
+        if code.eq_ignore_ascii_case("ErrorInvalidPropertyRequest") {
+            // PostItem 等条目不支持 message:IsRead 等属性：留待最小属性集兜底，不破坏同批正常邮件
+            if let Some(id) = requested_ids.get(idx) {
+                invalid_property_ids.push(id.clone());
+            }
+            continue;
+        }
+        complete = false;
+        if first_error.is_none() {
+            if let Err(err) = ensure_ews_success(resp, "读取 Exchange 邮件头失败") {
+                first_error = Some(err);
+            }
+        }
+    }
+
+    GetItemBatchInspection {
+        records,
+        invalid_property_ids,
+        complete,
+        first_error,
+    }
+}
+
 fn parse_message_headers(doc: &XmlNode) -> Vec<EwsMessageRecord> {
     let mut output = Vec::new();
-    for msg in doc.descendants("Message") {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    collect_ews_mail_items(doc, &mut items);
+    for msg in items {
         let Some(item_id) = msg
             .find_descendant("ItemId")
             .and_then(|node| node.attr("Id"))
@@ -1288,6 +1453,9 @@ fn parse_message_headers(doc: &XmlNode) -> Vec<EwsMessageRecord> {
         else {
             continue;
         };
+        if !seen_ids.insert(item_id.clone()) {
+            continue;
+        }
         let uid = stable_ews_uid(&item_id);
         let message_id = msg
             .descendant_text("InternetMessageId")
@@ -1301,6 +1469,7 @@ fn parse_message_headers(doc: &XmlNode) -> Vec<EwsMessageRecord> {
             .unwrap_or_else(|| "(无主题)".to_string());
         let sender = msg
             .find_descendant("From")
+            .or_else(|| msg.find_descendant("Sender"))
             .and_then(|node| node.find_descendant("Mailbox"))
             .map(format_mailbox_node)
             .filter(|v| !v.is_empty())
@@ -1361,12 +1530,23 @@ fn format_mailbox_node(mailbox: &XmlNode) -> String {
 }
 
 fn parse_ews_datetime(raw: &str) -> Option<(i64, String)> {
-    let parsed = DateTime::parse_from_rfc3339(raw.trim()).ok()?;
-    let local: DateTime<Local> = parsed.with_timezone(&Local);
-    Some((
-        parsed.timestamp(),
-        local.format("%Y-%m-%d %H:%M").to_string(),
-    ))
+    let trimmed = raw.trim();
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) {
+        let local: DateTime<Local> = parsed.with_timezone(&Local);
+        return Some((
+            parsed.timestamp(),
+            local.format("%Y-%m-%d %H:%M").to_string(),
+        ));
+    }
+    // 兼容部分旧版 Exchange 返回省略 `Z` 的 UTC ISO 时间（如 `2026-12-16T06:00:00`）
+    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            let utc = Utc.from_utc_datetime(&naive);
+            let local: DateTime<Local> = utc.with_timezone(&Local);
+            return Some((utc.timestamp(), local.format("%Y-%m-%d %H:%M").to_string()));
+        }
+    }
+    None
 }
 
 fn current_local_timestamp() -> (i64, String) {
@@ -1994,5 +2174,121 @@ mod tests {
         assert_eq!(payloads[0].name, "方案.pdf");
         assert_eq!(payloads[0].data_base64, "JVBERi0xLjQK");
         assert!(!payloads[0].too_large);
+    }
+
+    #[test]
+    fn parses_meeting_request_items_and_naive_utc_ews_timestamps() {
+        let meeting_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+  <s:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:Items>
+            <t:MeetingRequest>
+              <t:ItemId Id="AAMkMeet1" ChangeKey="ck1"/>
+              <t:Subject>项目评审会</t:Subject>
+              <t:DateTimeReceived>2026-12-16T06:00:00</t:DateTimeReceived>
+              <t:From><t:Mailbox><t:Name>赵六</t:Name><t:EmailAddress>zl@example.com</t:EmailAddress></t:Mailbox></t:From>
+              <t:IsRead>false</t:IsRead>
+            </t:MeetingRequest>
+          </m:Items>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </s:Body>
+</s:Envelope>"#;
+        let nodes = parse_xml(meeting_xml).unwrap();
+        let records = parse_message_headers(&nodes[0]);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].remote_id, "AAMkMeet1");
+        assert_eq!(records[0].header.subject, "项目评审会");
+        let (expected_ts, expected_display) = parse_ews_datetime("2026-12-16T06:00:00Z").unwrap();
+        assert_eq!(records[0].header.date_ts, expected_ts);
+        assert_eq!(records[0].header.date_display, expected_display);
+    }
+
+    #[test]
+    fn inspects_partial_get_item_failures_and_post_item_property_errors() {
+        let partial_busy_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+  <s:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:ResponseCode>NoError</m:ResponseCode>
+          <m:Items>
+            <t:Message>
+              <t:ItemId Id="id-ok" ChangeKey="ck1"/>
+              <t:Subject>正常邮件</t:Subject>
+              <t:DateTimeReceived>2026-12-16T06:00:00Z</t:DateTimeReceived>
+              <t:IsRead>true</t:IsRead>
+            </t:Message>
+          </m:Items>
+        </m:GetItemResponseMessage>
+        <m:GetItemResponseMessage ResponseClass="Error">
+          <m:ResponseCode>ErrorItemNotFound</m:ResponseCode>
+          <m:MessageText>The specified object was not found.</m:MessageText>
+        </m:GetItemResponseMessage>
+        <m:GetItemResponseMessage ResponseClass="Error">
+          <m:ResponseCode>ErrorInvalidPropertyRequest</m:ResponseCode>
+          <m:MessageText>Property is not valid for PostItem.</m:MessageText>
+        </m:GetItemResponseMessage>
+        <m:GetItemResponseMessage ResponseClass="Error">
+          <m:ResponseCode>ErrorServerBusy</m:ResponseCode>
+          <m:MessageText>The server cannot service this request right now.</m:MessageText>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </s:Body>
+</s:Envelope>"#;
+        let nodes = parse_xml(partial_busy_xml).unwrap();
+        let req_ids = vec![
+            "id-ok".to_string(),
+            "id-gone".to_string(),
+            "id-post".to_string(),
+            "id-busy".to_string(),
+        ];
+        let inspection = inspect_get_item_batch(&nodes[0], &req_ids);
+        assert_eq!(inspection.records.len(), 1);
+        assert_eq!(inspection.records[0].remote_id, "id-ok");
+        assert_eq!(inspection.invalid_property_ids, vec!["id-post".to_string()]);
+        assert!(!inspection.complete);
+        assert!(inspection
+            .first_error
+            .as_deref()
+            .is_some_and(|e| e.contains("ErrorServerBusy")));
+
+        // PostItem 经最小属性集拉取（含 Sender、无 IsRead）也能正常解析
+        let post_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+  <s:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:ResponseCode>NoError</m:ResponseCode>
+          <m:Items>
+            <t:PostItem>
+              <t:ItemId Id="id-post" ChangeKey="ck2"/>
+              <t:Subject>公告贴</t:Subject>
+              <t:Body BodyType="Text">系统维护通知</t:Body>
+              <t:DateTimeReceived>2026-12-16T07:00:00Z</t:DateTimeReceived>
+              <t:Sender><t:Mailbox><t:Name>运维组</t:Name><t:EmailAddress>ops@example.com</t:EmailAddress></t:Mailbox></t:Sender>
+            </t:PostItem>
+          </m:Items>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </s:Body>
+</s:Envelope>"#;
+        let post_nodes = parse_xml(post_xml).unwrap();
+        let post_inspection = inspect_get_item_batch(&post_nodes[0], &["id-post".to_string()]);
+        assert!(post_inspection.complete);
+        assert_eq!(post_inspection.records.len(), 1);
+        assert_eq!(post_inspection.records[0].header.subject, "公告贴");
+        assert_eq!(
+            post_inspection.records[0].header.sender,
+            "运维组 <ops@example.com>"
+        );
     }
 }

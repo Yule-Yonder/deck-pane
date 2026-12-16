@@ -25,12 +25,25 @@ import { findEmptyDesktopSlot, type SafeInsets, type SlotBounds } from "./layout
 import { switchViewportLayout } from "./responsiveLayout";
 import {
   arrangeClassicBentoLayout,
+  arrangeCompactPagedLayout,
   arrangeMinimalSymmetricLayout,
   findCrossPageSlot,
   MAX_DESKTOP_PAGES,
   PAGE_BAR_RESERVE_PX,
   resolveCardPage,
 } from "./pagination";
+import {
+  buildGridDesktopRect,
+  computeGridFrame,
+  GAP,
+  MARGIN_MIN,
+  migrateCardsToPitchGrid,
+  MIN_STANDARD_CARD_WIDTH,
+  PITCH,
+  pxToSpan,
+  snapSize,
+  spanToPx,
+} from "./layoutTokens";
 import { removeCardWithoutReflow } from "./layoutEngine";
 import {
   appendLayoutHistorySnapshot,
@@ -63,48 +76,49 @@ const HIDE_MANUAL_LAYOUT_NOTICE_KEY = "td_hide_manual_layout_notice";
 const MANUAL_NOTICE_COOLDOWN_MS = 60_000;
 
 /**
- * 根据当前屏幕视口生成左侧大菜单卡 + 右侧非等高错落 14px 紧致布局模板（仍支持任意自由拖拽与缩放）
+ * 根据当前屏幕视口生成左侧大菜单卡 + 右侧严格对齐 32px 节距 / 16px 间距的对称布局模板
  */
 export function buildStarterTemplates(vp: { width: number; height: number }) {
-  const vpW = Math.max(vp.width, 960);
-  const vpH = Math.max(vp.height, 640);
-  const snap16 = (val: number) => Math.max(16, Math.round(val / 16) * 16);
-  const clamp = (val: number, min: number, max: number) =>
-    Math.max(min, Math.min(max, val));
+  const frame = computeGridFrame({
+    width: Math.max(vp.width, 960),
+    height: Math.max(vp.height, 640),
+  });
+  const vpW = frame.viewportWidth;
+  const vpH = frame.viewportHeight;
 
-  const margin = 20;
-  const gap = 14;
-  const leftW = snap16(clamp(vpW * 0.46, 448, Math.max(448, vpW - 560)));
-  const leftH = snap16(clamp(vpH - 64, 480, vpH - 48));
+  const leftCols = Math.max(12, Math.min(20, Math.floor(frame.cols * 0.44)));
+  const leftRows = frame.rows;
+  const rightStartCol = leftCols;
+  const rightCols = Math.max(8, frame.cols - leftCols);
+  const colSpanStd = Math.max(8, Math.min(12, Math.floor(rightCols / 2)));
+  const col2StartCol = rightStartCol + colSpanStd;
 
-  const rightX = margin + leftW + gap;
-  const colW = snap16(Math.max(240, (vpW - rightX - margin - gap) / 2));
-  const rightCol2X = rightX + colW + gap;
-
-  // 按卡片类型天然尺寸设定非等高错落高度，避免机械均分且上下严格保持 14px 间隙
-  const toolsH = snap16(clamp(vpH * 0.48, 288, 416));
-  const notesTop = margin + toolsH + gap;
-  const notesH = snap16(
-    clamp(vpH * 0.27, 208, Math.max(208, vpH - notesTop - 24)),
-  );
-
-  const todoH = snap16(clamp(vpH * 0.37, 256, 336));
-  const clipTop = margin + todoH + gap;
-  const clipH = snap16(
-    clamp(vpH * 0.27, 208, Math.max(208, vpH - clipTop - 96)),
-  );
+  const toolsRows = Math.min(12, Math.max(8, Math.floor(frame.rows * 0.5)));
+  const notesRows = Math.max(6, Math.min(8, frame.rows - toolsRows));
+  const todoRows = Math.min(10, Math.max(8, Math.floor(frame.rows * 0.42)));
+  const clipRows = Math.max(6, Math.min(8, frame.rows - todoRows));
 
   const toRect = (
-    px: number,
-    py: number,
-    width: number,
-    height: number,
-  ): DesktopRect => ({
-    xPct: Number((px / vpW).toFixed(4)),
-    yPct: Number((py / vpH).toFixed(4)),
-    width,
-    height,
-  });
+    col: number,
+    row: number,
+    colSpan: number,
+    rowSpan: number,
+  ): DesktopRect => {
+    const px = frame.originX + col * PITCH;
+    const py = frame.originY + row * PITCH;
+    return {
+      page: 0,
+      col,
+      row,
+      colSpan,
+      rowSpan,
+      xPct: Number((px / vpW).toFixed(6)),
+      yPct: Number((py / vpH).toFixed(6)),
+      canvasY: py,
+      width: spanToPx(colSpan),
+      height: spanToPx(rowSpan),
+    };
+  };
 
   return [
     {
@@ -115,7 +129,7 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
       pluginConfig: { hideSystemIcons: true },
       hiddenInDrawer: true,
       drawerOrder: 0,
-      preferredLayout: toRect(margin, margin, leftW, leftH),
+      preferredLayout: toRect(0, 0, leftCols, leftRows),
     },
     {
       id: "starter-tools",
@@ -123,7 +137,7 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
       title: "开发工具 & 入口",
       hiddenInDrawer: false,
       drawerOrder: 1,
-      preferredLayout: toRect(rightX, margin, colW, toolsH),
+      preferredLayout: toRect(rightStartCol, 0, colSpanStd, toolsRows),
     },
     {
       id: "starter-todo",
@@ -133,7 +147,7 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
       pluginConfig: { defaultPriority: "medium" },
       hiddenInDrawer: false,
       drawerOrder: 2,
-      preferredLayout: toRect(rightCol2X, margin, colW, todoH),
+      preferredLayout: toRect(col2StartCol, 0, colSpanStd, todoRows),
     },
     {
       id: "starter-notes",
@@ -141,7 +155,7 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
       title: "随笔速记",
       hiddenInDrawer: false,
       drawerOrder: 3,
-      preferredLayout: toRect(rightX, notesTop, colW, notesH),
+      preferredLayout: toRect(rightStartCol, toolsRows, colSpanStd, notesRows),
     },
     {
       id: "starter-clipboard",
@@ -151,7 +165,7 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
       pluginConfig: { maxText: 200, maxImages: 30 },
       hiddenInDrawer: false,
       drawerOrder: 4,
-      preferredLayout: toRect(rightCol2X, clipTop, colW, clipH),
+      preferredLayout: toRect(col2StartCol, todoRows, colSpanStd, clipRows),
     },
   ];
 }
@@ -307,7 +321,11 @@ export function useCardWorkspace({
   getViewportSize,
   onAfterInitialLoad,
 }: UseCardWorkspaceOptions) {
-  const saveCards = (items: CardInstance[], preserveDesktop = !enableLayoutHistory) => preserveDesktop ? saveCardsIpc(items, { preserveDesktop: true }) : saveCardsIpc(items);
+  const saveCards = useCallback(
+    (items: CardInstance[], preserveDesktop = !enableLayoutHistory) =>
+      preserveDesktop ? saveCardsIpc(items, { preserveDesktop: true }) : saveCardsIpc(items),
+    [enableLayoutHistory],
+  );
   const [cards, setCards] = useState<CardInstance[]>(initialCards ?? []);
   const [viewportError, setViewportError] = useState<string | null>(null);
   const [settings, setSettings] = useState<DockSettings>(
@@ -368,8 +386,13 @@ export function useCardWorkspace({
         listPlugins(),
         loadHistorySafe,
       ]);
-    // 历史 kind:"mail" 卡片归一为内置扩展插件（builtin.mail），并补齐其启用状态
-    const loadedCards = normalizeLegacyCards(rawCards);
+    // 历史 kind:"mail" 卡片归一为内置扩展插件（builtin.mail）；仅在桌面主控窗口执行一次性节距栅格尺寸迁移，
+    // 抽屉窗口保持原始 desktopLayout 原样不改动（既避免无效写盘循环，也保证抽屉拖拽排序不意外改写桌面几何）
+    const normalizedCards = normalizeLegacyCards(rawCards);
+    const legacyNormalized = JSON.stringify(normalizedCards) !== JSON.stringify(rawCards);
+    const { cards: loadedCards, changed: gridMigrated } = enableLayoutHistory
+      ? migrateCardsToPitchGrid(normalizedCards)
+      : { cards: normalizedCards, changed: false };
     const requiredPlugins = requiredPluginsForCards(rawCards).filter(
       (id) => !loadedSettingsRaw.enabledPlugins.includes(id),
     );
@@ -382,7 +405,8 @@ export function useCardWorkspace({
     if (requiredPlugins.length > 0) {
       void saveSettings(loadedSettings);
     }
-    if (JSON.stringify(loadedCards) !== JSON.stringify(rawCards)) {
+    // 仅在桌面主控窗口持久化节距栅格几何迁移，避免抽屉窗口每次唤起以 preserveDesktop 触发无效写盘循环
+    if (legacyNormalized || (enableLayoutHistory && gridMigrated)) {
       void saveCards(loadedCards);
     }
     if (!hasInitialCardsRef.current) {
@@ -416,7 +440,7 @@ export function useCardWorkspace({
       );
     }
     setWorkspaceReady(true);
-  }, [enableLayoutHistory]);
+  }, [enableLayoutHistory, saveCards]);
 
   useEffect(() => {
     let active = true;
@@ -474,6 +498,8 @@ export function useCardWorkspace({
     const unlistenPromises = [
       listenCardsUpdated((nextCards) => {
         if (active) {
+          // 外部窗口/后端更新抵达时清理未提交的旧拖拽基准会话，避免覆盖其他窗口的非几何修改
+          layoutSessionBeforeRef.current = null;
           cardsRef.current = nextCards;
           setCards(nextCards);
         }
@@ -709,7 +735,7 @@ export function useCardWorkspace({
         commitHistorySnapshot(prev, next, "card_change");
       }
     },
-    [commitHistorySnapshot],
+    [commitHistorySnapshot, saveCards],
   );
 
   const handleUpdateLayout = useCallback(
@@ -737,7 +763,7 @@ export function useCardWorkspace({
         commitHistorySnapshot(beforeSnapshot, next, reason);
       }
     },
-    [commitHistorySnapshot],
+    [commitHistorySnapshot, saveCards],
   );
 
   const handleDeleteCard = useCallback(
@@ -753,7 +779,7 @@ export function useCardWorkspace({
       void saveCards(next);
       commitHistorySnapshot(prev, next, "card_change");
     },
-    [commitHistorySnapshot],
+    [commitHistorySnapshot, saveCards],
   );
 
   /**
@@ -785,7 +811,36 @@ export function useCardWorkspace({
       void saveCards(next);
       commitHistorySnapshot(prev, next, reason);
     },
-    [commitHistorySnapshot],
+    [commitHistorySnapshot, saveCards],
+  );
+
+  // 实时拖拽避让预览：只刷新内存渲染态，并记住本轮拖拽开始前的干净快照（绝不写盘、不刷历史）
+  const handlePreviewCardsLayout = useCallback((next: CardInstance[]) => {
+    if (layoutSessionBeforeRef.current === null) {
+      layoutSessionBeforeRef.current = cardsRef.current;
+    }
+    cardsRef.current = next;
+    setCards(next);
+  }, []);
+
+  // 拖拽结束提交：一次性落盘并基于拖拽前快照记录单条撤销历史；若 rollback=true 则仅弹回原位不写盘
+  const handleCommitCardsLayout = useCallback(
+    (
+      next: CardInstance[],
+      reason: LayoutHistoryReason = "manual_drag",
+      options?: { rollback?: boolean },
+    ) => {
+      const beforeSnapshot = layoutSessionBeforeRef.current ?? cardsRef.current;
+      layoutSessionBeforeRef.current = null;
+      cardsRef.current = next;
+      setCards(next);
+      if (options?.rollback) {
+        return;
+      }
+      void saveCards(next);
+      commitHistorySnapshot(beforeSnapshot, next, reason);
+    },
+    [commitHistorySnapshot, saveCards],
   );
 
   // 恢复已隐藏卡片的显示状态并持久化（优先恢复在原页一屏内，放不下自动流转到有空位的页）
@@ -803,13 +858,13 @@ export function useCardWorkspace({
       }
       const organizer = prev.find((card) => !card.hidden && card.pluginTypeId === "desktop-organizer");
       const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
-      const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
+      const pane = vp.width >= candidate + GAP + MIN_STANDARD_CARD_WIDTH + MARGIN_MIN * 2 ? candidate : 0;
       const pageWidth = Math.max(320, vp.width - pane);
       const pageOf = (card: CardInstance) => resolveCardPage(card, vp.width, pane, pageWidth);
       const page = pageOf(target);
-      const left = pane ? pane + 14 : 0;
+      const reservedLeftPx = pane > 0 ? pane + GAP : 0;
       const toRect = (card: CardInstance) => ({
-        x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? pageOf(card) * pageWidth : 0) - left,
+        x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? pageOf(card) * pageWidth : 0),
         y: card.desktopLayout.canvasY ?? card.desktopLayout.yPct * vp.height,
         width: card.desktopLayout.width,
         height: card.desktopLayout.height,
@@ -826,36 +881,47 @@ export function useCardWorkspace({
           )
           .map(toRect);
       const occupied = getOccupied(page);
-      const usableHeight = Math.max(220, vp.height - PAGE_BAR_RESERVE_PX);
+      const frame = computeGridFrame(vp, { bottom: PAGE_BAR_RESERVE_PX });
+      const usableBottom = frame.originY + frame.contentHeight;
       const overlaps =
-        desired.y + desired.height > usableHeight ||
+        desired.x < reservedLeftPx ||
+        desired.y + desired.height > usableBottom ||
         occupied.some(
           (other) =>
-            desired.x < other.x + other.width + 14 &&
-            desired.x + desired.width + 14 > other.x &&
-            desired.y < other.y + other.height + 14 &&
-            desired.y + desired.height + 14 > other.y,
+            desired.x < other.x + other.width + GAP &&
+            desired.x + desired.width + GAP > other.x &&
+            desired.y < other.y + other.height + GAP &&
+            desired.y + desired.height + GAP > other.y,
         );
       let layout = target.desktopLayout;
       if (overlaps) {
         const cross = findCrossPageSlot({
           preferredPage: page,
-          pageWidth: vp.width - left,
-          pageHeight: usableHeight,
+          pageWidth: vp.width,
+          pageHeight: vp.height,
           getOccupied,
           desired: { width: desired.width, height: desired.height },
           maxPages: MAX_DESKTOP_PAGES,
+          safeInsets: { bottom: PAGE_BAR_RESERVE_PX },
+          reservedLeftPx,
         });
         if (!cross) {
           setViewportError("当前屏幕空间不足，无法安全恢复卡片；卡片数据已保留。");
           return;
         }
-        layout = {
-          ...layout,
+        const col = Math.max(0, Math.round((cross.slot.x - frame.originX) / PITCH));
+        const row = Math.max(0, Math.round((cross.slot.y - frame.originY) / PITCH));
+        const colSpan = pxToSpan(cross.slot.width);
+        const rowSpan = pxToSpan(cross.slot.height);
+        const nextRect = buildGridDesktopRect(layout, frame, {
           page: cross.page,
-          xPct: Number(((left + cross.slot.x) / vp.width).toFixed(4)),
-          yPct: Number((cross.slot.y / vp.height).toFixed(4)),
-          canvasY: cross.slot.y,
+          col,
+          row,
+          colSpan,
+          rowSpan,
+        });
+        layout = {
+          ...nextRect,
           width: cross.slot.width,
           height: cross.slot.height,
         };
@@ -869,7 +935,7 @@ export function useCardWorkspace({
       commitHistorySnapshot(prev, next, "card_change");
       return layout;
     },
-    [commitHistorySnapshot, enableLayoutHistory],
+    [commitHistorySnapshot, enableLayoutHistory, saveCards],
   );
 
   // 一键补齐推荐初始卡片组（不覆盖已有卡片，仅追加缺失的默认卡片）
@@ -916,8 +982,8 @@ export function useCardWorkspace({
       if (next.some((card) => card.desktopLayout.page !== undefined) && tpl.pluginTypeId !== "desktop-organizer") {
         const organizer = next.find((card) => !card.hidden && card.pluginTypeId === "desktop-organizer");
         const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
-        const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
-        const left = pane ? pane + 14 : 0;
+        const pane = vp.width >= candidate + GAP + MIN_STANDARD_CARD_WIDTH + MARGIN_MIN * 2 ? candidate : 0;
+        const reservedLeftPx = pane > 0 ? pane + GAP : 0;
         const preferredPage = Math.min(MAX_DESKTOP_PAGES - 1, Math.max(0, Number(window.localStorage.getItem("td_desktop_page")) || 0));
         const pageWidth = Math.max(320, vp.width - pane);
         const pageOf = (card: CardInstance) => resolveCardPage(card, vp.width, pane, pageWidth);
@@ -925,29 +991,39 @@ export function useCardWorkspace({
           next
             .filter((card) => !card.hidden && (!pane || card.pluginTypeId !== "desktop-organizer") && pageOf(card) === p)
             .map((card) => ({
-              x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? pageOf(card) * pageWidth : 0) - left,
+              x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? pageOf(card) * pageWidth : 0),
               y: card.desktopLayout.canvasY ?? card.desktopLayout.yPct * vp.height,
               width: card.desktopLayout.width,
               height: card.desktopLayout.height,
             }));
-        const usableHeight = Math.max(220, vp.height - PAGE_BAR_RESERVE_PX);
+        const frame = computeGridFrame(vp, { bottom: PAGE_BAR_RESERVE_PX });
         const cross = findCrossPageSlot({
           preferredPage,
-          pageWidth: vp.width - left,
-          pageHeight: usableHeight,
+          pageWidth: vp.width,
+          pageHeight: vp.height,
           getOccupied,
           desired: { width: tpl.preferredLayout.width, height: tpl.preferredLayout.height },
           maxPages: MAX_DESKTOP_PAGES,
+          safeInsets: { bottom: PAGE_BAR_RESERVE_PX },
+          reservedLeftPx,
         });
         if (!cross) {
           setViewportError("当前屏幕空间不足，无法安全补齐卡片；已有布局未改变。");
           return;
         }
-        slot = {
+        const col = Math.max(0, Math.round((cross.slot.x - frame.originX) / PITCH));
+        const row = Math.max(0, Math.round((cross.slot.y - frame.originY) / PITCH));
+        const colSpan = pxToSpan(cross.slot.width);
+        const rowSpan = pxToSpan(cross.slot.height);
+        const nextRect = buildGridDesktopRect(tpl.preferredLayout, frame, {
           page: cross.page,
-          xPct: Number(((left + cross.slot.x) / vp.width).toFixed(4)),
-          yPct: Number((cross.slot.y / vp.height).toFixed(4)),
-          canvasY: cross.slot.y,
+          col,
+          row,
+          colSpan,
+          rowSpan,
+        });
+        slot = {
+          ...nextRect,
           width: cross.slot.width,
           height: cross.slot.height,
         };
@@ -976,7 +1052,7 @@ export function useCardWorkspace({
       void saveCards(next);
       commitHistorySnapshot(prev, next, "add_starter");
     }
-  }, [commitHistorySnapshot]);
+  }, [commitHistorySnapshot, saveCards]);
 
   // 按主题预设重置布局（经典主题恢复标准两栏与推荐卡片尺寸，雪镜恢复环绕贴纸与圆形时钟；不再保留独立紧凑布局模式）
   const handleApplyRecommendedLayout = useCallback(
@@ -1000,6 +1076,9 @@ export function useCardWorkspace({
               : c,
           );
         } else if (options.ensureClockCard) {
+          const clockFrame = computeGridFrame(vp, options?.safeInsets);
+          const clockSpan = 6;
+          const clockSize = spanToPx(clockSpan);
           const clockCard: CardInstance = {
             id: `desktop-clock-${Date.now().toString(36)}`,
             kind: "plugin",
@@ -1008,14 +1087,17 @@ export function useCardWorkspace({
             items: [],
             hidden: false,
             pinnedInDrawer: false,
-            desktopLayout: {
-              xPct: 0.65,
-              yPct: 0.04,
-              canvasY: 24,
-              width: 148,
-              height: 148,
-              page: 0,
-            },
+            desktopLayout: buildGridDesktopRect(
+              { xPct: 0, yPct: 0, width: clockSize, height: clockSize },
+              clockFrame,
+              {
+                page: 0,
+                col: Math.max(0, clockFrame.cols - clockSpan),
+                row: 0,
+                colSpan: clockSpan,
+                rowSpan: clockSpan,
+              },
+            ),
             drawerOrder: prev.length,
           };
           sourceCards = [...prev, clockCard];
@@ -1041,7 +1123,42 @@ export function useCardWorkspace({
       );
       return arranged.pageCount;
     },
-    [commitHistorySnapshot],
+    [commitHistorySnapshot, saveCards],
+  );
+
+  // 仅整理位置、绝不修改卡片尺寸：严格保留每张卡片现有宽高，按统一节距栅格重新对齐并收紧空页
+  const handleArrangeLayoutOnly = useCallback(
+    (options?: {
+      preset?: ThemeLayoutPresetSpec;
+      safeInsets?: SafeInsets;
+      reason?: LayoutHistoryReason;
+      snapshotTheme?: LayoutHistoryThemeMeta;
+    }): number | null => {
+      const vp = getViewportSizeRef.current();
+      const prev = cardsRef.current;
+      const isMinimalSymmetric = options?.preset?.kind === "minimal-symmetric";
+      const arranged = arrangeCompactPagedLayout(prev, vp, options?.safeInsets, {
+        disableSplitPane: isMinimalSymmetric,
+        order: isMinimalSymmetric ? "rtl" : "ltr",
+      });
+      if (!arranged) {
+        setViewportError("当前屏幕空间不足，无法在不改变卡片大小的前提下完成整理；已有布局未改变。");
+        return null;
+      }
+      setViewportError(null);
+      const next = arranged.cards;
+      cardsRef.current = next;
+      setCards(next);
+      void saveCards(next);
+      commitHistorySnapshot(
+        prev,
+        next,
+        options?.reason ?? "compact_bento",
+        options?.snapshotTheme,
+      );
+      return arranged.pageCount;
+    },
+    [commitHistorySnapshot, saveCards],
   );
 
   // 切换主题时自动切换布局：先备份离开前的「主题 + 分辨率」快照，再恢复目标主题同分辨率最近记录，无记录时套用该主题推荐默认布局
@@ -1074,6 +1191,9 @@ export function useCardWorkspace({
           options.ensureClockCard &&
           !next.some((c) => c.pluginTypeId === "desktop-clock")
         ) {
+          const clockFrame = computeGridFrame(vp, options.safeInsets);
+          const clockSpan = 6;
+          const clockSize = spanToPx(clockSpan);
           const clockCard: CardInstance = {
             id: `desktop-clock-${Date.now().toString(36)}`,
             kind: "plugin",
@@ -1082,14 +1202,17 @@ export function useCardWorkspace({
             items: [],
             hidden: false,
             pinnedInDrawer: false,
-            desktopLayout: {
-              xPct: 0.65,
-              yPct: 0.04,
-              canvasY: 24,
-              width: 148,
-              height: 148,
-              page: 0,
-            },
+            desktopLayout: buildGridDesktopRect(
+              { xPct: 0, yPct: 0, width: clockSize, height: clockSize },
+              clockFrame,
+              {
+                page: 0,
+                col: Math.max(0, clockFrame.cols - clockSpan),
+                row: 0,
+                colSpan: clockSpan,
+                rowSpan: clockSpan,
+              },
+            ),
             drawerOrder: next.length,
           };
           next = [...next, clockCard];
@@ -1112,7 +1235,7 @@ export function useCardWorkspace({
         snapshotTheme: options.prevTheme,
       });
     },
-    [commitHistorySnapshot, handleApplyRecommendedLayout],
+    [commitHistorySnapshot, handleApplyRecommendedLayout, saveCards],
   );
 
   const handleCreateCard = useCallback(
@@ -1133,49 +1256,80 @@ export function useCardWorkspace({
               ? prev.find((card) => !card.hidden && card.pluginTypeId === "desktop-organizer")
               : undefined;
           const candidate = organizer ? organizer.desktopLayout.xPct * vp.width + organizer.desktopLayout.width : 0;
-          const pane = vp.width >= candidate + 14 + 224 + 40 ? candidate : 0;
+          const pane = vp.width >= candidate + GAP + MIN_STANDARD_CARD_WIDTH + MARGIN_MIN * 2 ? candidate : 0;
           const page = Math.min(MAX_DESKTOP_PAGES - 1, Math.max(0, Number(window.localStorage.getItem("td_desktop_page")) || 0));
-          bounds = { minX: pane ? pane + 14 : 0, maxRight: vp.width, page, legacyPageWidth: Math.max(320, vp.width - pane), paneLeft: pane };
+          bounds = { minX: pane ? pane + GAP : 0, maxRight: vp.width, page, legacyPageWidth: Math.max(320, vp.width - pane), paneLeft: pane };
         } catch { bounds = { page: 0, minX: 0, maxRight: vp.width, legacyPageWidth: vp.width, paneLeft: 0 }; }
       }
       const currentAppearance = resolveThemeAppearance(activeThemeRef.current);
-      const desiredSize = resolveNewCardSizeForTheme(draft, currentAppearance);
+      const rawDesiredSize = resolveNewCardSizeForTheme(draft, currentAppearance);
+      const desiredSize = {
+        width: snapSize(rawDesiredSize.width),
+        height: snapSize(rawDesiredSize.height),
+      };
       let slot: DesktopRect;
       if (bounds.page !== undefined) {
-        const left = bounds.minX ?? 0;
-        const right = bounds.maxRight ?? vp.width;
+        const reservedLeftPx = bounds.minX ?? 0;
         const legacyWidth = bounds.legacyPageWidth ?? vp.width;
         const paneLeft = bounds.paneLeft ?? 0;
+        const safeInsets = bounds.safeInsets ?? { bottom: PAGE_BAR_RESERVE_PX };
+        const frame = computeGridFrame(vp, safeInsets);
+        const maxColExclusive =
+          bounds.maxRight !== undefined &&
+          Number.isFinite(bounds.maxRight) &&
+          bounds.maxRight < vp.width
+            ? Math.max(
+                0,
+                Math.min(
+                  frame.cols,
+                  Math.floor((bounds.maxRight + GAP - frame.originX) / PITCH),
+                ),
+              )
+            : frame.cols;
         const oldPage = (card: CardInstance) => resolveCardPage(card, vp.width, paneLeft, legacyWidth);
         const getOccupied = (p: number) =>
           prev
             .filter((card) => !card.hidden && (!paneLeft || card.pluginTypeId !== "desktop-organizer") && oldPage(card) === p)
             .map((card) => ({
-              x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? oldPage(card) * legacyWidth : 0) - left,
+              x: card.desktopLayout.xPct * vp.width - (card.desktopLayout.page === undefined ? oldPage(card) * legacyWidth : 0),
               y: card.desktopLayout.canvasY ?? card.desktopLayout.yPct * vp.height,
               width: card.desktopLayout.width,
               height: card.desktopLayout.height,
             }));
-        const usableHeight = Math.max(220, vp.height - PAGE_BAR_RESERVE_PX);
         const cross = findCrossPageSlot({
           preferredPage: bounds.page,
-          pageWidth: right - left,
-          pageHeight: usableHeight,
+          pageWidth: vp.width,
+          pageHeight: vp.height,
           getOccupied,
           desired: desiredSize,
           placement: currentAppearance.placement,
           maxPages: MAX_DESKTOP_PAGES,
+          safeInsets,
+          reservedLeftPx,
+          maxColExclusive,
         });
         if (!cross) {
           setViewportError("当前屏幕空间不足，无法安全添加该卡片；请调整屏幕设置后重试。");
           return;
         }
         setViewportError(null);
+        const col = Math.max(0, Math.round((cross.slot.x - frame.originX) / PITCH));
+        const row = Math.max(0, Math.round((cross.slot.y - frame.originY) / PITCH));
+        const colSpan = pxToSpan(cross.slot.width);
+        const rowSpan = pxToSpan(cross.slot.height);
+        const nextRect = buildGridDesktopRect(
+          { xPct: 0, yPct: 0, width: cross.slot.width, height: cross.slot.height },
+          frame,
+          {
+            page: cross.page,
+            col,
+            row,
+            colSpan,
+            rowSpan,
+          },
+        );
         slot = {
-          page: cross.page,
-          xPct: Number(((left + cross.slot.x) / vp.width).toFixed(4)),
-          yPct: Number((cross.slot.y / vp.height).toFixed(4)),
-          canvasY: cross.slot.y,
+          ...nextRect,
           width: cross.slot.width,
           height: cross.slot.height,
         };
@@ -1203,7 +1357,7 @@ export function useCardWorkspace({
       commitHistorySnapshot(prev, next, "card_change");
       return slot;
     },
-    [commitHistorySnapshot],
+    [commitHistorySnapshot, saveCards],
   );
 
   const dismissLayoutNotice = useCallback((muteManual = false) => {
@@ -1229,7 +1383,7 @@ export function useCardWorkspace({
     void saveCards(nextCards);
     commitHistorySnapshot(prev, nextCards, "before_restore");
     setLayoutNotice(null);
-  }, [commitHistorySnapshot, layoutNotice]);
+  }, [commitHistorySnapshot, layoutNotice, saveCards]);
 
   const handleCycleTheme = useCallback(() => {
     if (availableThemes.length === 0) {
@@ -1272,11 +1426,14 @@ export function useCardWorkspace({
     handleUndoLastLayout,
     handleUpdateCard,
     handleBatchUpdateCards,
+    handlePreviewCardsLayout,
+    handleCommitCardsLayout,
     handleViewportChange,
     handleUpdateLayout,
     handleDeleteCard,
     handleRestoreCard,
     handleAddStarterCards,
+    handleArrangeLayoutOnly,
     handleApplyRecommendedLayout,
     handleSwitchThemeLayout,
     handleCreateCard,

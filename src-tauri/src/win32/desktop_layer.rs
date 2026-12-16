@@ -3,6 +3,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
+#[cfg(windows)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -197,11 +199,12 @@ impl HitShape {
     }
 }
 
-/// 线程安全的可点击区域追踪器，用于控制 WS_EX_TRANSPARENT 切换并通知穿透同步线程
+/// 线程安全的可点击区域追踪器，用于控制 WS_EX_TRANSPARENT 切换、穿透同步与弹出层外部点击监听
 #[derive(Default, Clone)]
 pub struct HitRegionTracker {
     shapes: Arc<RwLock<Vec<HitShape>>>,
     sync_tx: Arc<RwLock<Option<std::sync::mpsc::SyncSender<()>>>>,
+    outside_click_armed: Arc<AtomicBool>,
 }
 
 impl HitRegionTracker {
@@ -267,6 +270,16 @@ impl HitRegionTracker {
             .read()
             .map(|list| list.iter().any(|shape| shape.contains_point(px, py)))
             .unwrap_or(false)
+    }
+
+    /// 设置当前是否存在需要响应外部点击自动收起的桌面弹出层（空闲为 false，零额外 IPC 开销）
+    pub fn set_outside_click_armed(&self, armed: bool) {
+        self.outside_click_armed.store(armed, Ordering::Release);
+    }
+
+    /// 读取当前是否开启桌面外部点击广播
+    pub fn is_outside_click_armed(&self) -> bool {
+        self.outside_click_armed.load(Ordering::Acquire)
     }
 }
 
@@ -734,6 +747,24 @@ pub fn resolve_click_through_with_exposure(
     !(in_hit_rect && (desktop_active || exposed_on_desktop))
 }
 
+/// 判别一次全局鼠标按下是否需要向桌面前端广播外部点击事件：
+/// - `None`：未开启监听
+/// - `Some(occluded)`：需要广播；`occluded = true` 表示点击落在覆盖桌面之上的其他应用窗口上，
+///   `occluded = false` 表示点击落在裸露桌面（含空白穿透区与含第三方 iframe 的插件卡片），
+///   由前端 `isPointInsideContainer` 精确排除当前弹出层自身内部点击
+pub fn resolve_outside_click_event(
+    _tracker: &HitRegionTracker,
+    armed: bool,
+    exposed_on_desktop: bool,
+    _px: i32,
+    _py: i32,
+) -> Option<bool> {
+    if !armed {
+        return None;
+    }
+    Some(!exposed_on_desktop)
+}
+
 /// 读取当前 Win32 窗口真实的 WS_EX_TRANSPARENT 穿透标志
 #[cfg(windows)]
 fn is_window_click_through(hwnd_raw: isize) -> bool {
@@ -861,15 +892,32 @@ fn is_point_on_exposed_desktop(hwnd_raw: isize, px: i32, py: i32) -> bool {
     !query.covered
 }
 
-/// 无锁共享的光标最新坐标与空白桌面滚轮槽（仅由低级鼠标钩子写入，后台同步线程消费）
+/// 将二维屏幕坐标 (x, y) 无损打包为单个 64 位整数（高 32 位存 x，低 32 位存 y），消除跨线程坐标撕裂
+#[cfg(any(windows, test))]
+fn pack_point_i32(x: i32, y: i32) -> u64 {
+    ((x as u32 as u64) << 32) | (y as u32 as u64)
+}
+
+/// 从 64 位打包值还原二维屏幕坐标 (x, y)
+#[cfg(any(windows, test))]
+fn unpack_point_i32(packed: u64) -> (i32, i32) {
+    let x = (packed >> 32) as u32 as i32;
+    let y = (packed & 0xFFFF_FFFF) as u32 as i32;
+    (x, y)
+}
+
+/// 无锁共享的光标最新坐标、空白桌面滚轮槽与全局按键按下槽（仅由低级鼠标钩子写入，后台同步线程消费）
 #[cfg(windows)]
 #[derive(Default)]
 struct HookCursorSlot {
     has_pos: AtomicBool,
-    x: AtomicI32,
-    y: AtomicI32,
+    /// 最新光标 (x, y) 打包值（64 位单次原子读写避免跨线程坐标撕裂）
+    pos_packed: AtomicU64,
     /// 待消费的滚轮累计步进：正值表示下一页（向下/向右滚），负值表示上一页（向上/向左滚）
     wheel_delta: AtomicI32,
+    /// 待消费的全局鼠标按下事件坐标（左/右/中键；配合 click_packed 原子读写）
+    click_pending: AtomicBool,
+    click_packed: AtomicU64,
 }
 
 /// 将 Windows WM_MOUSEWHEEL / WM_MOUSEHWHEEL 的 mouseData 归一化为翻页方向增量（>0 下一页，<0 上一页）
@@ -995,15 +1043,23 @@ unsafe extern "system" fn low_level_mouse_proc(
             } else {
                 0
             };
+            let is_button_down = matches!(
+                msg_id,
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
+            );
             HIT_TEST_CONTEXT.with(|slot| {
                 if let Some(ctx) = slot.borrow().as_ref() {
-                    ctx.cursor.x.store(ms.pt.x, Ordering::Relaxed);
-                    ctx.cursor.y.store(ms.pt.y, Ordering::Relaxed);
+                    let packed = pack_point_i32(ms.pt.x, ms.pt.y);
+                    ctx.cursor.pos_packed.store(packed, Ordering::Release);
                     ctx.cursor.has_pos.store(true, Ordering::Release);
                     if wheel_step != 0 {
                         ctx.cursor
                             .wheel_delta
                             .fetch_add(wheel_step, Ordering::AcqRel);
+                    }
+                    if is_button_down {
+                        ctx.cursor.click_packed.store(packed, Ordering::Release);
+                        ctx.cursor.click_pending.store(true, Ordering::Release);
                     }
                     let _ = ctx.tx.try_send(());
                 }
@@ -1025,24 +1081,23 @@ fn read_live_cursor_pos(fallback: &HookCursorSlot) -> Option<(i32, i32)> {
         return Some((pt.x, pt.y));
     }
     if fallback.has_pos.load(Ordering::Acquire) {
-        return Some((
-            fallback.x.load(Ordering::Relaxed),
-            fallback.y.load(Ordering::Relaxed),
-        ));
+        return Some(unpack_point_i32(fallback.pos_packed.load(Ordering::Acquire)));
     }
     None
 }
 
-/// 启动低级鼠标钩子监听，并由单一工作线程串行维护 WS_EX_TRANSPARENT 与裸露空白桌面滚轮翻页
+/// 启动低级鼠标钩子监听，并由单一工作线程串行维护 WS_EX_TRANSPARENT、裸露空白桌面滚轮翻页与弹出层外部点击广播
 #[cfg(windows)]
-pub fn start_hit_test_hook<F>(
+pub fn start_hit_test_hook<F, C>(
     hwnd_raw: isize,
     tracker: HitRegionTracker,
     desktop_active: Arc<AtomicBool>,
     on_blank_wheel: F,
+    on_outside_click: C,
 ) -> Result<HitTestHookHandle, String>
 where
     F: Fn(i32, i32, i32) + Send + 'static,
+    C: Fn(i32, i32, bool) + Send + 'static,
 {
     use crate::win32::foreground_hook::query_foreground_is_desktop_with;
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -1074,6 +1129,13 @@ where
             while sync_rx.recv().is_ok() {
                 while sync_rx.try_recv().is_ok() {}
                 let pending_wheel = worker_cursor.wheel_delta.swap(0, Ordering::AcqRel);
+                let click_pos = if worker_cursor.click_pending.swap(false, Ordering::AcqRel) {
+                    Some(unpack_point_i32(
+                        worker_cursor.click_packed.load(Ordering::Acquire),
+                    ))
+                } else {
+                    None
+                };
                 let Some((px, py)) = read_live_cursor_pos(&worker_cursor) else {
                     continue;
                 };
@@ -1102,6 +1164,21 @@ where
                 );
                 if is_window_click_through(hwnd_raw) != desired {
                     apply_click_through(hwnd_raw, desired);
+                }
+                // 仅当存在已展开的桌面弹出层时，统一广播全局点击（含裸露空白桌面、含第三方 iframe 的插件卡片及其他应用窗口），由前端排除当前弹出层自身内部点击
+                if let Some((cx, cy)) = click_pos {
+                    if worker_tracker.is_outside_click_armed() {
+                        let click_exposed = is_point_on_exposed_desktop(hwnd_raw, cx, cy);
+                        if let Some(occluded) = resolve_outside_click_event(
+                            &worker_tracker,
+                            true,
+                            click_exposed,
+                            cx,
+                            cy,
+                        ) {
+                            on_outside_click(cx, cy, occluded);
+                        }
+                    }
                 }
                 // 光标落在卡片外的裸露空白桌面（含 14px 卡片缝隙）且未按 Ctrl 时，将滚轮转交给前端右栏翻页（120ms 轻量节流防快滚 IPC 风暴）
                 if can_emit_wheel && exposed_on_desktop {
@@ -1206,14 +1283,16 @@ where
 
 /// 非 Windows 平台低级鼠标钩子占位实现
 #[cfg(not(windows))]
-pub fn start_hit_test_hook<F>(
+pub fn start_hit_test_hook<F, C>(
     hwnd_raw: isize,
     _tracker: HitRegionTracker,
     _desktop_active: Arc<AtomicBool>,
     _on_blank_wheel: F,
+    _on_outside_click: C,
 ) -> Result<HitTestHookHandle, String>
 where
     F: Fn(i32, i32, i32) + Send + 'static,
+    C: Fn(i32, i32, bool) + Send + 'static,
 {
     if hwnd_raw == 0 {
         return Err("无效的桌面窗口句柄 0".to_string());
@@ -1432,5 +1511,51 @@ mod tests {
         ]);
         assert!(tracker.contains_point(100, 100));
         assert!(!tracker.contains_point(500, 500));
+    }
+
+    #[test]
+    fn outside_click_event_respects_armed_hit_regions_and_occlusion() {
+        let tracker = HitRegionTracker::default();
+        tracker.set_rects(vec![HitRect {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 200,
+        }]);
+
+        // 未开启监听时，无论点击何处均不广播
+        assert!(!tracker.is_outside_click_armed());
+        assert_eq!(resolve_outside_click_event(&tracker, false, true, 10, 10), None);
+        assert_eq!(resolve_outside_click_event(&tracker, false, false, 150, 150), None);
+
+        tracker.set_outside_click_armed(true);
+        assert!(tracker.is_outside_click_armed());
+
+        // 点在裸露的桌面命中区内（含其他插件卡片 iframe）：也统一广播 occluded=false，由前端排除当前弹出层自身内部点击
+        assert_eq!(
+            resolve_outside_click_event(&tracker, true, true, 150, 150),
+            Some(false)
+        );
+        // 点在裸露的空白桌面（穿透区）：广播且 occluded=false
+        assert_eq!(resolve_outside_click_event(&tracker, true, true, 20, 20), Some(false));
+        // 点在覆盖在桌面之上的其他应用窗口（即使坐标与命中区重叠）：广播且 occluded=true
+        assert_eq!(resolve_outside_click_event(&tracker, true, false, 150, 150), Some(true));
+        // 点在覆盖于空白桌面之上的其他应用窗口：广播且 occluded=true
+        assert_eq!(resolve_outside_click_event(&tracker, true, false, 20, 20), Some(true));
+    }
+
+    #[test]
+    fn packs_and_unpacks_signed_cursor_coordinates_losslessly() {
+        for (x, y) in [
+            (0, 0),
+            (1920, 1080),
+            (-1, -1),
+            (-1920, -1080),
+            (-1, 2560),
+            (i32::MIN, i32::MAX),
+            (i32::MAX, i32::MIN),
+        ] {
+            assert_eq!(unpack_point_i32(pack_point_i32(x, y)), (x, y));
+        }
     }
 }

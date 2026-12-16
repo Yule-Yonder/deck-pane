@@ -433,6 +433,12 @@ export interface IpcEventMap {
     screenX: number;
     screenY: number;
   };
+  /** 桌面穿透区或其他上层应用窗口内的底层鼠标按下事件（用于弹出菜单自动收起） */
+  "desktop:outside-click": {
+    screenX: number;
+    screenY: number;
+    occluded: boolean;
+  };
   "card:reveal": { cardId: string };
   "state:contacts-updated": void;
   "dock:mode-changed": DockMode;
@@ -730,6 +736,11 @@ export function updateDesktopHitRects(rects: HitRect[]): Promise<void> {
 /** 上报桌面态画布的结构化几何命中区集合（兼容降级到包围矩形列表） */
 export function updateDesktopHitShapes(shapes: HitShape[]): Promise<void> {
   return safeInvoke("update_desktop_hit_shapes", { shapes }, () => undefined);
+}
+
+/** 切换桌面弹出层外部点击监听开关（存在展开的弹出菜单时启用，关闭后恢复零开销） */
+export function setDesktopOutsideClickWatch(armed: boolean): Promise<void> {
+  return safeInvoke("set_desktop_outside_click_watch", { armed }, () => undefined);
 }
 
 /** 切换边缘抽屉窗口显隐状态 */
@@ -1601,15 +1612,26 @@ export interface NativeContextMenuResult {
   invoked: boolean;
 }
 
+/** 本地文件/目录重命名结果 */
+export interface RenameLocalPathResult {
+  oldPath: string;
+  newPath: string;
+  newName: string;
+}
+
 /** 主题化极速右键菜单支持的系统原生动作 */
 export type ContextMenuAction =
   | "open"
+  | "openWith"
   | "runAsAdmin"
   | "openTerminal"
   | "revealInExplorer"
   | "cut"
   | "copy"
   | "copyPath"
+  | "copyName"
+  | "duplicate"
+  | "compressZip"
   | "delete"
   | "properties";
 
@@ -1634,6 +1656,25 @@ export function executeContextMenuAction(
     "execute_context_menu_action",
     { path, action },
     () => ({ invoked: false }),
+  );
+}
+
+/** 安全重命名本地文件或目录 */
+export function renameLocalPath(
+  path: string,
+  newName: string,
+): Promise<RenameLocalPathResult> {
+  return safeInvoke(
+    "rename_local_path",
+    { path, newName },
+    () => {
+      const trimmed = path.replace(/[\\/]+$/, "");
+      const sepIdx = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+      const sep = sepIdx >= 0 ? trimmed[sepIdx] : "\\";
+      const parentDir = sepIdx >= 0 ? trimmed.slice(0, sepIdx) : "";
+      const newPath = parentDir ? `${parentDir}${sep}${newName}` : newName;
+      return { oldPath: path, newPath, newName };
+    },
   );
 }
 /** 从胶囊打开来源卡片 */

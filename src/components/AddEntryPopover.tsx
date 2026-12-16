@@ -160,7 +160,7 @@ export function AddEntryPopover({ open, onAddItem, onClose }: Props) {
         data-testid="add-entry-backdrop"
       data-hit-region="modal"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center td-backdrop backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center td-backdrop"
     >
       <form
         onClick={(e) => e.stopPropagation()}

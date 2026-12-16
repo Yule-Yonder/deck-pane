@@ -779,6 +779,26 @@ describe("邮箱卡片手动刷新与配置持久化", () => {
     fireEvent.click(screen.getByTestId("mail-refresh"));
     expect(await screen.findByText("IMAP 登录被服务商拒绝")).toBeInTheDocument();
   });
+
+  it("单账号后台同步失败记录到 lastError 时在卡片主界面直接展示并支持单账号重试", async () => {
+    ipcMocks.queryMailOverview.mockResolvedValue({
+      ...buildOverview(),
+      accounts: [
+        { ...QQ_ACCOUNT, lastError: "拉取邮件内容失败: timed out" },
+        { ...ENTERPRISE_ACCOUNT },
+      ],
+    });
+    renderMailCard();
+
+    const banner = await screen.findByTestId("mail-account-error-banner");
+    expect(banner).toHaveTextContent("QQ 个人 同步失败：");
+    expect(banner).toHaveTextContent("拉取邮件内容失败: timed out");
+
+    fireEvent.click(within(banner).getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(ipcMocks.syncMailAccounts).toHaveBeenCalledWith("acc-qq", 25);
+    });
+  });
 });
 
 describe("邮箱卡片空状态、锁定态与事件订阅", () => {
@@ -1529,5 +1549,113 @@ describe("CardContent 与卡片画廊接入", () => {
       expect(ipcMocks.syncMailAccounts).toHaveBeenCalledTimes(2);
       expect(screen.getByTestId("mail-unread-badge")).toHaveTextContent("4");
     });
+  });
+
+  it("窗口隐藏态（document.hidden）错过自动同步后，切回可见时通过 visibilitychange 立即补拉", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const originalHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hiddenState = true;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hiddenState,
+    });
+
+    try {
+      renderMailCard();
+      await screen.findByTestId("mail-item-acc-qq-101");
+
+      // 超过 3 秒首次自动同步定时器，但窗口处于隐藏态：跳过同步并记录漏拉标记
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_100);
+      });
+      expect(ipcMocks.syncMailAccounts).not.toHaveBeenCalled();
+
+      // 恢复可见并派发 visibilitychange：立即触发一次补拉同步
+      hiddenState = false;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => {
+        expect(ipcMocks.syncMailAccounts).toHaveBeenCalledTimes(1);
+        expect(ipcMocks.syncMailAccounts).toHaveBeenCalledWith(null, 25);
+      });
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, "hidden", originalHidden);
+      } else {
+        delete (document as unknown as Record<string, unknown>).hidden;
+      }
+    }
+  });
+
+  it("收件箱慢同步在途期间切换到「已发送」，延迟返回的收件箱结果不得覆写已发送视图", async () => {
+    const sentOverview: MailOverview = {
+      accounts: [{ ...QQ_ACCOUNT }],
+      messages: [
+        {
+          accountId: "acc-qq",
+          uid: 901,
+          subject: "已发送专有主题",
+          sender: "me@qq.com",
+          recipients: "boss@qq.com",
+          snippet: "已发送内容摘要",
+          dateTs: 1700000500,
+          dateDisplay: "12-02 12:00",
+          seen: true,
+          folder: "sent",
+        },
+      ],
+      totalUnread: 2,
+      locked: false,
+      lockedReason: null,
+    };
+    const staleInboxSnapshot: MailOverview = {
+      accounts: [{ ...QQ_ACCOUNT }],
+      messages: [
+        {
+          ...QQ_UNREAD,
+          uid: 777,
+          subject: "慢同步延迟返回的收件箱主题",
+        },
+      ],
+      totalUnread: 1,
+      locked: false,
+      lockedReason: null,
+    };
+
+    ipcMocks.queryMailOverview.mockImplementation(async (_limit, folder) =>
+      folder === "sent" ? sentOverview : buildOverview(),
+    );
+
+    let resolveSlowInboxSync!: (value: MailOverview) => void;
+    ipcMocks.syncMailAccounts.mockImplementation((_accountId, _limit, folder) => {
+      if (folder === "sent") {
+        return Promise.resolve(sentOverview);
+      }
+      return new Promise<MailOverview>((resolve) => {
+        resolveSlowInboxSync = resolve;
+      });
+    });
+
+    renderMailCard();
+    await screen.findByTestId("mail-item-acc-qq-101");
+
+    // 1. 触发收件箱慢同步（挂起）
+    fireEvent.click(screen.getByTestId("mail-refresh"));
+    await waitFor(() => {
+      expect(resolveSlowInboxSync).toBeTypeOf("function");
+    });
+
+    // 2. 立即切换到「已发送」，渲染出已发送邮件列表
+    fireEvent.click(screen.getByTestId("mail-nav-sent"));
+    expect(await screen.findByText("已发送专有主题")).toBeInTheDocument();
+
+    // 3. 此时早先的收件箱慢同步才姗姗来迟：不得串数据覆盖「已发送」视图
+    await act(async () => {
+      resolveSlowInboxSync(staleInboxSnapshot);
+      await Promise.resolve();
+    });
+    expect(screen.getByText("已发送专有主题")).toBeInTheDocument();
+    expect(screen.queryByText("慢同步延迟返回的收件箱主题")).not.toBeInTheDocument();
   });
 });

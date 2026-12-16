@@ -1,11 +1,20 @@
 // 视口翻页几何纯函数测试：页数计算、整页偏移、骑缝吸附与抽屉分页切片
 import { describe, expect, it } from "vitest";
 import {
+  computeGridFrame,
+  GAP,
+  migrateCardsToPitchGrid,
+  PITCH,
+  spanToPx,
+} from "../shared/layoutTokens";
+import {
   arrangeClassicBentoLayout,
   arrangeCompactPagedLayout,
+  arrangeMinimalSymmetricLayout,
   findCrossPageSlot,
   pageLayout,
   paginateItems,
+  resolveCardPage,
   shiftCardsAfterPageRemoval,
   splitterSnap,
 } from "../shared/pagination";
@@ -214,9 +223,10 @@ describe("arrangeCompactPagedLayout", () => {
     expect(res).not.toBeNull();
     expect(res!.pageCount).toBe(1);
 
+    const frame = computeGridFrame({ width: 1920, height: 1080 });
     const nextOrg = res!.cards.find((c) => c.id === "org")!;
-    expect(nextOrg.desktopLayout.xPct).toBeLessThan(0.02);
-    expect(nextOrg.desktopLayout.canvasY).toBe(20);
+    expect(Math.round(nextOrg.desktopLayout.xPct * 1920)).toBe(frame.originX);
+    expect(nextOrg.desktopLayout.canvasY).toBe(frame.originY);
     // 严格保留用户自定义的左侧整理卡宽高
     expect(nextOrg.desktopLayout.width).toBe(620);
     expect(nextOrg.desktopLayout.height).toBe(700);
@@ -270,9 +280,11 @@ describe("arrangeCompactPagedLayout", () => {
     const res = arrangeCompactPagedLayout(cards, { width: 900, height: 800 });
     expect(res).not.toBeNull();
     expect(res!.pageCount).toBe(2);
+    const frame = computeGridFrame({ width: 900, height: 800 });
     const fill = res!.cards.find((c) => c.id === "fill")!.desktopLayout;
+    const short = res!.cards.find((c) => c.id === "short")!.desktopLayout;
     expect(fill.page).toBe(0);
-    expect(fill.canvasY).toBe(20 + 200 + 14);
+    expect(fill.canvasY).toBe(frame.originY + (short.rowSpan ?? 7) * PITCH);
     expect(res!.cards.find((c) => c.id === "far")!.desktopLayout.page).toBe(1);
   });
 
@@ -295,21 +307,22 @@ describe("arrangeCompactPagedLayout", () => {
   });
 
   it("开放给主题的 perimeter-spine 策略优先将新卡放在右侧视觉脊线下方而非侵占屏幕中央", () => {
+    const frame = computeGridFrame({ width: 1920, height: 1000 });
     const res = findCrossPageSlot({
       preferredPage: 0,
       pageWidth: 1920,
       pageHeight: 1000,
       getOccupied: () => [
-        { x: 28, y: 24, width: 440, height: 408 },
-        { x: 1496, y: 24, width: 396, height: 220 },
+        { x: frame.originX, y: frame.originY, width: 432, height: 400 },
+        { x: frame.originX + (frame.cols - 12) * PITCH, y: frame.originY, width: 368, height: 208 },
       ],
-      desired: { width: 396, height: 196 },
-      placement: { strategy: "perimeter-spine", spineWidth: 396 },
+      desired: { width: 368, height: 176 },
+      placement: { strategy: "perimeter-spine", spineWidth: 368 },
     });
     expect(res).not.toBeNull();
     expect(res!.page).toBe(0);
-    expect(res!.slot.x).toBe(1496);
-    expect(res!.slot.y).toBeGreaterThanOrEqual(258);
+    expect(res!.slot.x).toBe(frame.originX + (frame.cols - 12) * PITCH);
+    expect(res!.slot.y).toBe(frame.originY + 7 * PITCH);
   });
 
   it("arrangeClassicBentoLayout 隐藏雪镜时钟并把紧凑贴纸恢复为经典两栏尺寸", () => {
@@ -323,5 +336,224 @@ describe("arrangeCompactPagedLayout", () => {
     expect(out!.cards.find((c) => c.id === "clk")?.hidden).toBe(true);
     expect(out!.cards.find((c) => c.id === "cmd")?.desktopLayout.height).toBe(272);
     expect(out!.cards.find((c) => c.id === "org")?.desktopLayout.width).toBeGreaterThanOrEqual(448);
+  });
+
+  describe("节距栅格布局不变量（尺寸守恒 / 恒定 16px 间距 / 对称边距 / 整数像素 / 幂等）", () => {
+    it("1. 尺寸守恒 + 2. 等距 16px + 3. 对称边距 + 4. 整数节距对齐 + 5. 幂等性", () => {
+      const vp = { width: 1920, height: 1080 };
+      const frame = computeGridFrame(vp);
+      const rawCards = [
+        mk("org", { page: 0, xPct: 0.2, yPct: 0.1, width: spanToPx(16), height: spanToPx(20) }, { kind: "plugin", pluginTypeId: "desktop-organizer" }),
+        mk("c1", { page: 0, xPct: 0.5, yPct: 0.05, width: spanToPx(10), height: spanToPx(8) }),
+        mk("c2", { page: 0, xPct: 0.7, yPct: 0.15, width: spanToPx(10), height: spanToPx(10) }),
+        mk("c3", { page: 0, xPct: 0.5, yPct: 0.4, width: spanToPx(10), height: spanToPx(8) }),
+        mk("c4", { page: 0, xPct: 0.7, yPct: 0.5, width: spanToPx(10), height: spanToPx(6) }),
+      ];
+      const { cards: migrated } = migrateCardsToPitchGrid(rawCards);
+      const beforeSizes = new Map(migrated.map((c) => [c.id, { w: c.desktopLayout.width, h: c.desktopLayout.height }]));
+
+      const first = arrangeCompactPagedLayout(migrated, vp);
+      expect(first).not.toBeNull();
+      expect(first!.clampedIds).toEqual([]);
+
+      // 1. 尺寸守恒：整理前后每张可见卡 width/height 完全相等
+      for (const card of first!.cards) {
+        expect(card.desktopLayout.width).toBe(beforeSizes.get(card.id)!.w);
+        expect(card.desktopLayout.height).toBe(beforeSizes.get(card.id)!.h);
+        // 4. 整数与节距对齐
+        const x = Math.round(card.desktopLayout.xPct * vp.width);
+        const y = card.desktopLayout.canvasY!;
+        expect(Number.isInteger(x)).toBe(true);
+        expect(Number.isInteger(y)).toBe(true);
+        expect((x - frame.originX) % PITCH).toBe(0);
+        expect((y - frame.originY) % PITCH).toBe(0);
+        expect((card.desktopLayout.width + GAP) % PITCH).toBe(0);
+        expect((card.desktopLayout.height + GAP) % PITCH).toBe(0);
+      }
+
+      // 2. 等距：任意两张水平/垂直直接相邻的卡片间隔严格等于 GAP (16px)
+      const placed = first!.cards.map((c) => ({
+        x: Math.round(c.desktopLayout.xPct * vp.width),
+        y: c.desktopLayout.canvasY!,
+        w: c.desktopLayout.width,
+        h: c.desktopLayout.height,
+      }));
+      let checkedAdjacency = 0;
+      for (let i = 0; i < placed.length; i += 1) {
+        for (let j = i + 1; j < placed.length; j += 1) {
+          const a = placed[i];
+          const b = placed[j];
+          const yOverlap = a.y < b.y + b.h && b.y < a.y + a.h;
+          const xOverlap = a.x < b.x + b.w && b.x < a.x + a.w;
+          if (yOverlap) {
+            const dx = a.x < b.x ? b.x - (a.x + a.w) : a.x - (b.x + b.w);
+            expect(dx).toBeGreaterThanOrEqual(GAP);
+            if (dx < PITCH) {
+              expect(dx).toBe(GAP);
+              checkedAdjacency += 1;
+            }
+          }
+          if (xOverlap) {
+            const dy = a.y < b.y ? b.y - (a.y + a.h) : a.y - (b.y + b.h);
+            expect(dy).toBeGreaterThanOrEqual(GAP);
+            if (dy < PITCH) {
+              expect(dy).toBe(GAP);
+              checkedAdjacency += 1;
+            }
+          }
+        }
+      }
+      expect(checkedAdjacency).toBeGreaterThan(0);
+
+      // 3. 对称边距：gridFrame 的左右/上下留白误差 <= 1px
+      const leftMargin = frame.originX;
+      const rightMargin = vp.width - (frame.originX + frame.contentWidth);
+      const topMargin = frame.originY;
+      const bottomMargin = vp.height - (frame.originY + frame.contentHeight);
+      expect(Math.abs(leftMargin - rightMargin)).toBeLessThanOrEqual(1);
+      expect(Math.abs(topMargin - bottomMargin)).toBeLessThanOrEqual(1);
+
+      // 5. 幂等：连续整理两次，结果完全一致
+      const second = arrangeCompactPagedLayout(first!.cards, vp);
+      expect(second).not.toBeNull();
+      expect(second!.cards.map((c) => c.desktopLayout)).toEqual(
+        first!.cards.map((c) => c.desktopLayout),
+      );
+    });
+  });
+
+  describe("arrangeMinimalSymmetricLayout 与边界回归", () => {
+    it("纯整理卡桌面时整理卡左移更新不会丢失，且停留在 col=0", () => {
+      const vp = { width: 1440, height: 900 };
+      const frame = computeGridFrame(vp, { top: 116, bottom: 76 });
+      const cards = [
+        mk(
+          "org",
+          { page: 0, xPct: 0.65, yPct: 0.2, width: spanToPx(14), height: spanToPx(13) },
+          { kind: "plugin", pluginTypeId: "desktop-organizer" },
+        ),
+      ];
+      const res = arrangeMinimalSymmetricLayout(cards, vp);
+      expect(res).not.toBeNull();
+      const nextOrg = res!.cards.find((c) => c.id === "org")!;
+      expect(nextOrg.desktopLayout.col).toBe(0);
+      expect(Math.round(nextOrg.desktopLayout.xPct * vp.width)).toBe(frame.originX);
+    });
+
+    it("跨页溢出时基于真实占用矩阵寻位，绝不叠压 page 1 已有卡片，且保留 standard 卡片自身宽度", () => {
+      const vp = { width: 1440, height: 820 };
+      const insets = { top: 116, bottom: 76 };
+      const frame = computeGridFrame(vp, insets);
+      const wideStdWidth = spanToPx(16); // 496px > RIGHT_SPINE_SPAN (12 列 = 368px)
+
+      const cards: CardInstance[] = [
+        mk(
+          "org",
+          { page: 0, xPct: 0.05, yPct: 0.15, width: spanToPx(14), height: spanToPx(13) },
+          { kind: "plugin", pluginTypeId: "desktop-organizer" },
+        ),
+        mk(
+          "clk",
+          { page: 0, xPct: 0.7, yPct: 0.15, width: spanToPx(6), height: spanToPx(6) },
+          { kind: "plugin", pluginTypeId: "desktop-clock" },
+        ),
+        mk(
+          "vault",
+          { page: 0, xPct: 0.82, yPct: 0.15, width: spanToPx(6), height: spanToPx(6) },
+          { kind: "plugin", pluginTypeId: "vault" },
+        ),
+        // 多张 page 0 卡片迫使部分卡片溢出到 page 1，其中含 standard 宽卡
+        mk(
+          "std-wide",
+          {
+            page: 0,
+            xPct: 0.5,
+            yPct: 0.2,
+            width: wideStdWidth,
+            height: spanToPx(7),
+            colSpan: 16,
+            rowSpan: 7,
+          },
+          { appearanceVariant: "standard" },
+        ),
+        mk(
+          "todo-1",
+          { page: 0, xPct: 0.7, yPct: 0.3, width: spanToPx(12), height: spanToPx(7) },
+          { kind: "plugin", pluginTypeId: "todo-list" },
+        ),
+        mk(
+          "todo-2",
+          { page: 0, xPct: 0.7, yPct: 0.5, width: spanToPx(12), height: spanToPx(7) },
+          { kind: "plugin", pluginTypeId: "todo-list" },
+        ),
+        mk(
+          "todo-3",
+          { page: 0, xPct: 0.7, yPct: 0.7, width: spanToPx(12), height: spanToPx(7) },
+          { kind: "plugin", pluginTypeId: "todo-list" },
+        ),
+        // page 1 原本已有一张右脊线顶部卡片
+        mk(
+          "p1-existing",
+          { page: 1, xPct: 0.7, yPct: 0.15, width: spanToPx(12), height: spanToPx(7) },
+          { kind: "plugin", pluginTypeId: "todo-list" },
+        ),
+      ];
+
+      const res = arrangeMinimalSymmetricLayout(cards, vp, insets);
+      expect(res).not.toBeNull();
+      expect(res!.pageCount).toBeGreaterThanOrEqual(2);
+
+      // standard 外观卡片必须保留 16 列原宽，不被强行压回 12 列
+      const stdCard = res!.cards.find((c) => c.id === "std-wide")!;
+      expect(stdCard.desktopLayout.colSpan).toBe(16);
+      expect(stdCard.desktopLayout.width).toBe(wideStdWidth);
+
+      // 所有页内任意两张可见卡片严格不重叠，且所有卡片底边不越出安全视口
+      const visible = res!.cards.filter((c) => !c.hidden);
+      for (const card of visible) {
+        const y = card.desktopLayout.canvasY ?? Math.round(card.desktopLayout.yPct * vp.height);
+        expect(y + card.desktopLayout.height).toBeLessThanOrEqual(frame.originY + frame.contentHeight);
+      }
+      for (let i = 0; i < visible.length; i += 1) {
+        for (let j = i + 1; j < visible.length; j += 1) {
+          const a = visible[i].desktopLayout;
+          const b = visible[j].desktopLayout;
+          if ((a.page ?? 0) !== (b.page ?? 0)) continue;
+          const ax = Math.round(a.xPct * vp.width);
+          const ay = Math.round(a.canvasY ?? a.yPct * vp.height);
+          const bx = Math.round(b.xPct * vp.width);
+          const by = Math.round(b.canvasY ?? b.yPct * vp.height);
+          const separated =
+            ax + a.width + GAP <= bx ||
+            bx + b.width + GAP <= ax ||
+            ay + a.height + GAP <= by ||
+            by + b.height + GAP <= ay;
+          expect(separated).toBe(true);
+        }
+      }
+    });
+
+    it("纯整理卡占满可用宽度时 arrangeCompactPagedLayout 不再误判失败，且 resolveCardPage 防御非有限脏值", () => {
+      const vp = { width: 1024, height: 768 };
+      const frame = computeGridFrame(vp);
+      const fullWidthOrg = mk(
+        "org-full",
+        {
+          page: Number.NaN,
+          xPct: 0.1,
+          yPct: 0.1,
+          width: spanToPx(frame.cols),
+          height: spanToPx(12),
+          colSpan: frame.cols,
+          rowSpan: 12,
+        },
+        { kind: "plugin", pluginTypeId: "desktop-organizer" },
+      );
+
+      expect(resolveCardPage(fullWidthOrg, vp.width, 0, vp.width)).toBe(0);
+      const res = arrangeCompactPagedLayout([fullWidthOrg], vp);
+      expect(res).not.toBeNull();
+      expect(res!.cards[0].desktopLayout.col).toBe(0);
+    });
   });
 });
