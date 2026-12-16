@@ -75,6 +75,86 @@ export function shortcutKey(path: string) {
   return path.replace(/[A-Z]/g, (char) => char.toLowerCase());
 }
 
+/** 桌面文件/目录重命名后，同步迁移自定义分区与单图标尺寸表中的路径键，并清理跨分区冲突键避免跳区 */
+export function renameOrganizerLayoutPath(
+  layout: OrganizerLayout,
+  oldPath: string,
+  newPath: string,
+): OrganizerLayout | null {
+  const oldKey = shortcutKey(oldPath);
+  const newKey = shortcutKey(newPath);
+  if (!oldKey || !newKey || oldKey === newKey) {
+    return null;
+  }
+
+  const hasInAreas = layout.areas.some((area) =>
+    area.paths.some((p) => shortcutKey(p) === oldKey),
+  );
+  const hasInLoose = layout.loose.some((p) => shortcutKey(p) === oldKey);
+  const matchedSizeEntries = layout.sizes
+    ? Object.entries(layout.sizes).filter(([k]) => shortcutKey(k) === oldKey)
+    : [];
+
+  if (!hasInAreas && !hasInLoose && matchedSizeEntries.length === 0) {
+    return null;
+  }
+
+  // 若旧键存在于分区或未分区列表，替换前先清除其他列表里残留的同名离线 newKey 并全局去重
+  const migratePathList = (list: string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const p of list) {
+      const k = shortcutKey(p);
+      if (k === oldKey) {
+        if (!seen.has(newKey)) {
+          seen.add(newKey);
+          out.push(newKey);
+        }
+        continue;
+      }
+      if ((hasInAreas || hasInLoose) && k === newKey) {
+        // 清理冲突的旧离线键，防止投影时被其他分区抢占导致快捷方式跳区
+        continue;
+      }
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(p);
+      }
+    }
+    return out;
+  };
+
+  const nextAreas =
+    hasInAreas || hasInLoose
+      ? layout.areas.map((area) => ({
+          ...area,
+          paths: migratePathList(area.paths),
+        }))
+      : layout.areas;
+  const nextLoose = hasInAreas || hasInLoose ? migratePathList(layout.loose) : layout.loose;
+
+  let nextSizes = layout.sizes;
+  if (layout.sizes && matchedSizeEntries.length > 0) {
+    const copy: Record<string, ShortcutSize> = {};
+    for (const [k, v] of Object.entries(layout.sizes)) {
+      const normalizedKey = shortcutKey(k);
+      if (normalizedKey === oldKey || normalizedKey === newKey) {
+        continue;
+      }
+      copy[k] = v;
+    }
+    copy[newKey] = matchedSizeEntries[matchedSizeEntries.length - 1][1];
+    nextSizes = copy;
+  }
+
+  return {
+    ...layout,
+    areas: nextAreas,
+    loose: nextLoose,
+    ...(nextSizes ? { sizes: nextSizes } : {}),
+  };
+}
+
 export function intersects(a: AreaRect, b: AreaRect) {
   return (
     a.x < b.x + b.width &&

@@ -1,7 +1,16 @@
 // 官方内置插件原生 React 卡片组件：免除沙箱 iframe 站点隔离多进程开销，与插件协议及主题变量保持 100% 一致
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { Image as ImageIcon, LayoutGrid, RefreshCw, Rows3, SlidersHorizontal, Sparkles } from "lucide-react";
+import {
+  Check,
+  Image as ImageIcon,
+  LayoutGrid,
+  Pencil,
+  RefreshCw,
+  Rows3,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
 import {
   METRO_TONE_RGB,
   ORGANIZER_FLOW_SIZE_RANGE,
@@ -18,7 +27,12 @@ import { OrbitBackground, WallpaperEditor } from "./OrganizerWallpaper";
 import { OrganizerPersonalization } from "./OrganizerPersonalization";
 import { readOrbitStyle, readWallpaper } from "../shared/organizerLayout";
 import { OrganizerRecommendations } from "./OrganizerRecommendations";
-import { classifyShortcuts, MIN_WIDTH, readOrganizerLayout } from "../shared/organizerLayout";
+import {
+  classifyShortcuts,
+  MIN_WIDTH,
+  readOrganizerLayout,
+  renameOrganizerLayoutPath,
+} from "../shared/organizerLayout";
 import type { ShortcutSize } from "../shared/organizerLayout";
 import { CardSettingsModal } from "./CardSettingsModal";
 import { getSystemStats } from "../shared/ipc";
@@ -60,6 +74,7 @@ import type { QuickCommandResult } from "../shared/ipc";
 import type { QuickCommandShell } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
+import type { SchemaField } from "../shared/types";
 import type { TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
 import type { Recurrence } from "../shared/reminderTypes";
@@ -179,12 +194,18 @@ export function DesktopOrganizerNativeCard({
   onUpdateCard,
   onSplitOrganizer,
   compactVariant = false,
+  settingsOpen = false,
+  onCloseSettings,
+  settingsSchema,
 }: {
   card: CardInstance;
   singleClickOpen?: boolean;
   onUpdateCard: (next: CardInstance) => void;
   onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
   compactVariant?: boolean;
+  settingsOpen?: boolean;
+  onCloseSettings?: () => void;
+  settingsSchema?: Record<string, SchemaField>;
 }) {
   const launching = useRef(false);
   const cfg = card.pluginConfig ?? {};
@@ -197,10 +218,8 @@ export function DesktopOrganizerNativeCard({
   const tileView: OrganizerTileView = cfg.tileView === "grid" ? "grid" : "flow";
   const [recommending, setRecommending] = useState(false);
   const [personalizing, setPersonalizing] = useState(false);
-  const personalizeButton = useRef<HTMLButtonElement>(null);
   const closePersonalization = () => {
     setPersonalizing(false);
-    personalizeButton.current?.focus({ preventScroll: true });
   };
   const container = useRef<HTMLDivElement>(null);
   const mode = cfg.organizerMode === "custom" || cfg.organizerMode === "orbit"
@@ -210,12 +229,20 @@ export function DesktopOrganizerNativeCard({
   const orbitStyle = readOrbitStyle(cfg.orbitStyle);
   const [editingBackground, setEditingBackground] = useState(false);
   const layout = useMemo(() => readOrganizerLayout(cfg.organizerLayout), [cfg.organizerLayout]);
+  const [boardEditing, setBoardEditing] = useState(
+    () => custom && !layout.areas.length && !layout.loose.length,
+  );
+  // 切换至空白自定义画布时自动进入编辑态，方便用户直接拖画分区
+  useEffect(() => {
+    if (custom && !layout.areas.length && !layout.loose.length) {
+      setBoardEditing(true);
+    }
+  }, [custom, layout.areas.length, layout.loose.length]);
 
   const [shortcuts, setShortcuts] = useState<DesktopShortcut[]>([]);
   const [activeKind, setActiveKind] = useState<"all" | OrganizerGroupKind>(
     "all",
   );
-  const [compactToolsOpen, setCompactToolsOpen] = useState(false);
   const [iconPage, setIconPage] = useState(0);
   const iconGridBoxRef = useRef<HTMLDivElement | null>(null);
   const [iconBoxSize, setIconBoxSize] = useState<{ width: number; height: number } | null>(null);
@@ -457,10 +484,31 @@ export function DesktopOrganizerNativeCard({
             iconDataUrl: item.iconDataUrl,
             iconCacheKey: item.iconCacheKey,
             shiftKey: e.shiftKey,
-            onExecuted: () => {
-              window.setTimeout(() => {
+            onRenamed: (res) => {
+              const currentLayout = readOrganizerLayout(
+                cardRef.current.pluginConfig?.organizerLayout,
+              );
+              const migrated = renameOrganizerLayoutPath(
+                currentLayout,
+                res.oldPath,
+                res.newPath,
+              );
+              if (migrated) {
+                updateOrganizer({ organizerLayout: migrated });
+              }
+            },
+            onExecuted: (action) => {
+              if (
+                action === "rename" ||
+                action === "duplicate" ||
+                action === "compressZip"
+              ) {
                 void loadShortcuts();
-              }, 300);
+              } else {
+                window.setTimeout(() => {
+                  void loadShortcuts();
+                }, 300);
+              }
             },
             onError: (err) => {
               setErrorMsg(
@@ -659,85 +707,173 @@ export function DesktopOrganizerNativeCard({
     [grouped],
   );
 
-  const navigation = (
-    <>
-      {onSplitOrganizer && !lockedKind && nonEmptyGroupKinds.length >= 2 && (
+  const schemaHasHideIcons = Boolean(
+    settingsSchema &&
+      ("hideSystemIcons" in settingsSchema ||
+        "hideSystemDesktopIcons" in settingsSchema),
+  );
+
+  // 原顶部常驻整理工具栏全部收敛进「卡片设置」弹窗，保持卡片正文顶部清爽无冗余控件
+  const settingsExtraContent = (
+    <div className="rounded-xl border td-border-soft td-surface-item p-2.5 space-y-2.5">
+      {!schemaHasHideIcons && (
+        <label
+          className="flex items-center justify-between gap-2 text-xs cursor-pointer select-none"
+          title="隐藏系统桌面图标"
+        >
+          <span>隐藏系统桌面图标</span>
+          <input
+            type="checkbox"
+            aria-label="隐藏系统桌面图标"
+            checked={hideSystemIcons}
+            onChange={(e) => void handleToggleIcons(e.target.checked)}
+            className="td-switch"
+          />
+        </label>
+      )}
+
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[0.6875rem] font-medium text-[var(--td-text-secondary)]">
+          排列视图
+        </span>
         <button
           type="button"
-          data-testid="organizer-split-partitions"
-          title="按分类拆分为多张独立可折叠分区卡片"
-          onClick={() => onSplitOrganizer(card, [...nonEmptyGroupKinds])}
-          className="td-surface-tab"
+          data-testid="organizer-view-toggle"
+          title={tileView === "flow" ? "切换为 WP 方格磁贴墙" : "切换为高密度磁贴流"}
+          aria-label={tileView === "flow" ? "方格墙" : "磁贴流"}
+          onClick={handleToggleTileView}
+          className="td-surface-tab inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[0.6875rem] cursor-pointer"
         >
-          <span>拆分区</span>
+          {tileView === "flow" ? <LayoutGrid size={13} /> : <Rows3 size={13} />}
+          <span>{tileView === "flow" ? "方格墙" : "磁贴流"}</span>
         </button>
-      )}
-      {lockedKind && (
-        <button
-          type="button"
-          title="恢复显示全部分类"
-          onClick={() => updateOrganizer({ categoryFilter: undefined })}
-          className="td-surface-tab"
-        >
-          <span>恢复全类</span>
-        </button>
-      )}
-      <button
-        ref={personalizeButton}
-        type="button"
-        className="td-surface-tab"
-        aria-haspopup="dialog"
-        aria-expanded={personalizing}
-        onClick={() => setPersonalizing(true)}
-      >
-        <SlidersHorizontal size={13} />个性化
-      </button>
-      <button type="button" className="td-surface-tab" aria-label="自动布局" title="自动布局 · 按用途生成分区"
-        onClick={() => setRecommending(true)}>
-        <Sparkles size={13} /><span className="organizer-auto-label">自动布局</span>
-      </button>
-      {orbit && (
-        <button type="button" className="td-surface-tab" aria-label="背景" title="设置 3D 整卡背景"
-          onClick={() => setEditingBackground(true)}>
-          <ImageIcon size={13} /><span>背景</span>
-        </button>
-      )}
-      <label className="ml-auto flex items-center gap-1.5 cursor-pointer select-none" title="隐藏系统桌面图标">
-        <input
-          type="checkbox"
-          aria-label="隐藏系统桌面图标"
-          checked={hideSystemIcons}
-          onChange={(e) => void handleToggleIcons(e.target.checked)}
-          className="td-switch"
-        />
-        <span>隐藏系统桌面图标</span>
-      </label>
-      <button
-        type="button"
-        data-testid="organizer-view-toggle"
-        title={tileView === "flow" ? "切换为 WP 方格磁贴墙" : "切换为高密度磁贴流"}
-        aria-label={tileView === "flow" ? "方格墙" : "磁贴流"}
-        onClick={handleToggleTileView}
-        className="td-surface-tab"
-      >
-        {tileView === "flow" ? <LayoutGrid size={13} /> : <Rows3 size={13} />}
-        <span>{tileView === "flow" ? "方格墙" : "磁贴流"}</span>
-      </button>
-      <button
-        type="button"
-        title="刷新"
-        aria-label={loading ? "扫描中" : "刷新"}
-        onClick={() => void loadShortcuts()}
-        disabled={loading}
-        className="td-surface-tab disabled:opacity-60"
-      >
-        <RefreshCw size={13} /><span>{loading ? "扫描中" : "刷新"}</span>
-      </button>
-    </>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="text-[0.625rem] text-[var(--td-text-muted)]">
+          整理与布局
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+            aria-haspopup="dialog"
+            aria-expanded={personalizing}
+            onClick={() => {
+              onCloseSettings?.();
+              setPersonalizing(true);
+            }}
+          >
+            <SlidersHorizontal size={13} />
+            <span>个性化</span>
+          </button>
+          <button
+            type="button"
+            className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+            aria-label="自动布局"
+            title="自动布局 · 按用途生成分区"
+            onClick={() => {
+              onCloseSettings?.();
+              setRecommending(true);
+            }}
+          >
+            <Sparkles size={13} />
+            <span>自动布局</span>
+          </button>
+          {orbit && (
+            <button
+              type="button"
+              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+              aria-label="背景"
+              title="设置 3D 整卡背景"
+              onClick={() => {
+                onCloseSettings?.();
+                setEditingBackground(true);
+              }}
+            >
+              <ImageIcon size={13} />
+              <span>背景</span>
+            </button>
+          )}
+          {custom && (
+            <button
+              type="button"
+              data-active={boardEditing}
+              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+              onClick={() => {
+                setBoardEditing((prev) => !prev);
+                onCloseSettings?.();
+              }}
+            >
+              {boardEditing ? <Check size={13} /> : <Pencil size={13} />}
+              <span>{boardEditing ? "完成编辑" : "编辑分区"}</span>
+            </button>
+          )}
+          {onSplitOrganizer && !lockedKind && nonEmptyGroupKinds.length >= 2 && (
+            <button
+              type="button"
+              data-testid="organizer-split-partitions"
+              title="按分类拆分为多张独立可折叠分区卡片"
+              onClick={() => {
+                onCloseSettings?.();
+                onSplitOrganizer(card, [...nonEmptyGroupKinds]);
+              }}
+              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+            >
+              <span>拆分区</span>
+            </button>
+          )}
+          {lockedKind && (
+            <button
+              type="button"
+              title="恢复显示全部分类"
+              onClick={() => {
+                updateOrganizer({ categoryFilter: undefined });
+                onCloseSettings?.();
+              }}
+              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+            >
+              <span>恢复全类</span>
+            </button>
+          )}
+          <button
+            type="button"
+            title="刷新桌面文件"
+            aria-label={loading ? "扫描中" : "刷新"}
+            onClick={() => void loadShortcuts()}
+            disabled={loading}
+            className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+            <span>{loading ? "扫描中" : "刷新"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
   );
 
   return (
     <div ref={container} className={`relative h-full flex flex-col gap-1.5 ${orbit ? "organizer-3d" : "min-h-0"}`} data-organizer-custom={custom}>
+      {settingsOpen && onCloseSettings && (
+        <CardSettingsModal
+          card={card}
+          schema={settingsSchema}
+          withTileSize
+          extraContent={settingsExtraContent}
+          onClose={onCloseSettings}
+          onChange={(patch) => {
+            const nextHide = patch.pluginConfig?.hideSystemIcons;
+            if (typeof nextHide === "boolean" && nextHide !== hideSystemIcons) {
+              void setDesktopIconsHidden(nextHide).catch((err) => {
+                setErrorMsg(
+                  err instanceof Error ? err.message : "切换桌面图标显示状态失败",
+                );
+              });
+            }
+            onUpdateCard({ ...cardRef.current, ...patch });
+          }}
+        />
+      )}
       {personalizing && (
         <OrganizerPersonalization
           mode={mode}
@@ -770,18 +906,11 @@ export function DesktopOrganizerNativeCard({
           tileHeight={activeMetrics.height}
           onClose={() => setRecommending(false)}
           onApply={(organizerLayout) => {
+            setBoardEditing(false);
             updateOrganizer({ organizerMode: orbit ? "orbit" : "custom", organizerLayout });
             setRecommending(false);
           }}
         />
-      )}
-      {!custom && !compactVariant && (
-        <div
-          data-td-chrome="action"
-          className="organizer-tools td-surface-item border td-border-soft"
-        >
-          {navigation}
-        </div>
       )}
       {!custom && !orbit && (
         <div
@@ -838,22 +967,8 @@ export function DesktopOrganizerNativeCard({
             >
               <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
             </button>
-            <button
-              type="button"
-              title="整理工具栏"
-              aria-label="整理工具栏"
-              onClick={() => setCompactToolsOpen((prev) => !prev)}
-              className="px-2 py-1 rounded-lg td-surface-item border td-border-soft text-[0.625rem] text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] shrink-0 cursor-pointer"
-            >
-              工具
-            </button>
           </div>
         )}
-        </div>
-      )}
-      {compactVariant && compactToolsOpen && !custom && (
-        <div className="organizer-tools td-surface-item border td-border-soft shrink-0">
-          {navigation}
         </div>
       )}
 
@@ -885,7 +1000,8 @@ export function DesktopOrganizerNativeCard({
           sizeRange={sizeRange}
           renderTile={(item, size) => renderTile(item, item.kind as OrganizerGroupKind, size)}
           onSave={(organizerLayout) => updateOrganizer({ organizerLayout })}
-          navigation={navigation}
+          editing={boardEditing}
+          onEditingChange={setBoardEditing}
         />
       ) : isIconOnly ? (
       <div
@@ -937,7 +1053,7 @@ export function DesktopOrganizerNativeCard({
                   aria-label={`快捷方式第 ${idx + 1} 页`}
                   aria-current={idx === safeIconPage ? "page" : undefined}
                   onClick={() => setIconPage(idx)}
-                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  className={`h-1.5 rounded-full transition-[width,background-color] duration-150 cursor-pointer ${
                     idx === safeIconPage
                       ? "w-3.5 bg-[var(--td-accent)]"
                       : "w-1.5 bg-[var(--td-text-muted)] opacity-45 hover:opacity-80"
@@ -2409,7 +2525,7 @@ function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
         <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
           <div
             style={{ width: `${cpu.toFixed(1)}%` }}
-            className="h-full rounded-full bg-[var(--td-accent)] transition-all duration-300"
+            className="h-full rounded-full bg-[var(--td-accent)] transition-[width] duration-200 ease-out"
           />
         </div>
         <div className="text-[0.625rem] text-[var(--td-text-muted)]">
@@ -2427,7 +2543,7 @@ function SystemMonitorNativeCard({ card }: { card: CardInstance }) {
         <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
           <div
             style={{ width: `${memPct.toFixed(1)}%` }}
-            className="h-full rounded-full bg-[var(--td-accent)] transition-all duration-300"
+            className="h-full rounded-full bg-[var(--td-accent)] transition-[width] duration-200 ease-out"
           />
         </div>
         <div className="text-[0.625rem] text-[var(--td-text-muted)]">
@@ -2662,6 +2778,9 @@ export function BuiltinPluginCard({
             onUpdateCard={onUpdateCard}
             onSplitOrganizer={variant === "desktop" ? onSplitOrganizer : undefined}
             compactVariant={isCompact}
+            settingsOpen={configOpen}
+            onCloseSettings={() => setConfigOpen(false)}
+            settingsSchema={hasSchema ? cardType?.configSchema : undefined}
           />
         );
       case "todo-list":
@@ -2746,7 +2865,7 @@ export function BuiltinPluginCard({
         </div>
       </CardShell>
 
-      {configOpen && hasSettings && (
+      {configOpen && hasSettings && card.pluginTypeId !== "desktop-organizer" && (
         <CardSettingsModal
           card={card}
           schema={hasSchema ? cardType?.configSchema : undefined}

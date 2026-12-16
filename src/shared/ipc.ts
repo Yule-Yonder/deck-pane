@@ -1612,15 +1612,26 @@ export interface NativeContextMenuResult {
   invoked: boolean;
 }
 
+/** 本地文件/目录重命名结果 */
+export interface RenameLocalPathResult {
+  oldPath: string;
+  newPath: string;
+  newName: string;
+}
+
 /** 主题化极速右键菜单支持的系统原生动作 */
 export type ContextMenuAction =
   | "open"
+  | "openWith"
   | "runAsAdmin"
   | "openTerminal"
   | "revealInExplorer"
   | "cut"
   | "copy"
   | "copyPath"
+  | "copyName"
+  | "duplicate"
+  | "compressZip"
   | "delete"
   | "properties";
 
@@ -1645,6 +1656,25 @@ export function executeContextMenuAction(
     "execute_context_menu_action",
     { path, action },
     () => ({ invoked: false }),
+  );
+}
+
+/** 安全重命名本地文件或目录 */
+export function renameLocalPath(
+  path: string,
+  newName: string,
+): Promise<RenameLocalPathResult> {
+  return safeInvoke(
+    "rename_local_path",
+    { path, newName },
+    () => {
+      const trimmed = path.replace(/[\\/]+$/, "");
+      const sepIdx = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+      const sep = sepIdx >= 0 ? trimmed[sepIdx] : "\\";
+      const parentDir = sepIdx >= 0 ? trimmed.slice(0, sepIdx) : "";
+      const newPath = parentDir ? `${parentDir}${sep}${newName}` : newName;
+      return { oldPath: path, newPath, newName };
+    },
   );
 }
 /** 从胶囊打开来源卡片 */

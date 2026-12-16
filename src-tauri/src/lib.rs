@@ -885,6 +885,7 @@ pub fn run() {
             commands::open_folder_or_terminal,
             commands::show_native_context_menu,
             commands::execute_context_menu_action,
+            commands::rename_local_path,
             commands::fetch_url_metadata,
             commands::privacy_status,
             commands::privacy_touch,

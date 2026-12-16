@@ -1,6 +1,10 @@
 // Windows 原生鼠标右键菜单前端桥接、主题化右键菜单总线与非输入区默认菜单抑制守卫
 import { showNativeContextMenu } from "./ipc";
-import type { ContextMenuAction, NativeContextMenuResult } from "./ipc";
+import type {
+  ContextMenuAction,
+  NativeContextMenuResult,
+  RenameLocalPathResult,
+} from "./ipc";
 import type { CardItem } from "./types";
 
 /** 允许放行原生文本编辑右键菜单的 input 类型黑名单（非文本输入控件不放行） */
@@ -44,7 +48,8 @@ export type DeckContextMenuRequest =
       iconCacheKey?: string | null;
       shiftKey?: boolean;
       onRemove?: () => void;
-      onExecuted?: (action?: ContextMenuAction | "moreOptions") => void;
+      onRenamed?: (result: RenameLocalPathResult) => void;
+      onExecuted?: (action?: ContextMenuAction | "moreOptions" | "rename") => void;
       onError?: (err: unknown) => void;
     }
   | {
@@ -148,6 +153,103 @@ export function parseContextPathMeta(path: string): {
   const dotIdx = fileName.lastIndexOf(".");
   const extension = dotIdx > 0 ? fileName.slice(dotIdx + 1).toUpperCase() : "";
   return { fileName, parentDir, extension };
+}
+
+/** Windows 保留设备名集合（不区分大小写） */
+const WINDOWS_RESERVED_NAMES = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
+/**
+ * 校验单级 Windows 文件/文件夹名称；合法返回 null，不合法返回面向用户的中文提示
+ */
+export function validateLocalFileName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "名称不能为空";
+  }
+  if (trimmed === "." || trimmed === "..") {
+    return "名称不能为 . 或 ..";
+  }
+  // Windows 文件名不允许以点号或空格结尾（按 raw 校验尾空格，避免被 trim 吞掉）
+  if (raw.endsWith(" ") || trimmed.endsWith(".")) {
+    return "名称末尾不能包含点号或空格";
+  }
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(trimmed)) {
+    return '名称不能包含 \\ / : * ? " < > | 等非法字符';
+  }
+  // 主干去除尾空格再校验设备名，防止 "CON .txt" 绕过 Windows 保留名规则
+  const stem = trimmed.split(".")[0].trimEnd().toUpperCase();
+  if (WINDOWS_RESERVED_NAMES.has(stem)) {
+    return `「${trimmed}」属于系统保留名称`;
+  }
+  return null;
+}
+
+/**
+ * 拆分重命名输入框的初始编辑文本、隐藏保护扩展名（如 .lnk/.url）与默认预选结束位置
+ */
+export function splitEditableFileName(
+  fileName: string,
+  isDir: boolean,
+): {
+  editableName: string;
+  hiddenExt: string;
+  selectionEnd: number;
+} {
+  if (isDir) {
+    return {
+      editableName: fileName,
+      hiddenExt: "",
+      selectionEnd: fileName.length,
+    };
+  }
+  const lower = fileName.toLowerCase();
+  if (
+    (lower.endsWith(".lnk") || lower.endsWith(".url")) &&
+    fileName.length > 4
+  ) {
+    const editableName = fileName.slice(0, -4);
+    return {
+      editableName,
+      hiddenExt: fileName.slice(-4),
+      selectionEnd: editableName.length,
+    };
+  }
+  const dotIdx = fileName.lastIndexOf(".");
+  if (dotIdx > 0 && dotIdx < fileName.length - 1) {
+    return {
+      editableName: fileName,
+      hiddenExt: "",
+      selectionEnd: dotIdx,
+    };
+  }
+  return {
+    editableName: fileName,
+    hiddenExt: "",
+    selectionEnd: fileName.length,
+  };
 }
 
 /**

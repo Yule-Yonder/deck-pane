@@ -26,6 +26,7 @@ interface Props {
   onOpenTerminal: (path: string) => void;
   onCopyVault: (vaultId: string) => void;
   onRemove?: (itemId: string) => void;
+  onRenameLocalPath?: (item: CardItem, nextPath: string, nextDisplayName: string) => void;
   onNativeContextMenuExecuted?: (item: CardItem) => void;
 }
 
@@ -41,6 +42,7 @@ export function EntryRow({
   onOpenTerminal,
   onCopyVault,
   onRemove,
+  onRenameLocalPath,
   onNativeContextMenuExecuted,
 }: Props) {
   const handleActivate = () => {
@@ -66,6 +68,17 @@ export function EntryRow({
         title: item.title,
         shiftKey: e.shiftKey,
         onRemove: onRemove ? () => onRemove(item.id) : undefined,
+        onRenamed: onRenameLocalPath
+          ? (res) => {
+              const lower = res.newName.toLowerCase();
+              const displayName =
+                (lower.endsWith(".lnk") || lower.endsWith(".url")) &&
+                res.newName.length > 4
+                  ? res.newName.slice(0, -4)
+                  : res.newName;
+              onRenameLocalPath(item, res.newPath, displayName);
+            }
+          : undefined,
         onExecuted: () => {
           onNativeContextMenuExecuted?.(item);
         },

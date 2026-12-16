@@ -44,7 +44,9 @@ interface Props {
   renderTile: (item: DesktopShortcut, size?: ShortcutSize) => ReactNode;
   gridStyle: CSSProperties;
   onSave: (layout: OrganizerLayout) => void;
-  navigation: ReactNode;
+  navigation?: ReactNode;
+  editing?: boolean;
+  onEditingChange?: (next: boolean) => void;
 }
 
 type Action =
@@ -219,11 +221,22 @@ export function OrganizerBoard({
   gridStyle,
   onSave,
   navigation,
+  editing: controlledEditing,
+  onEditingChange,
 }: Props) {
   const layout = useMemo(() => readOrganizerLayout(value), [value]);
   const groups = useMemo(() => projectShortcuts(layout, items), [layout, items]);
   const loose = groups.get("")!;
-  const [editing, setEditing] = useState(() => !layout.areas.length && !layout.loose.length);
+  const [internalEditing, setInternalEditing] = useState(
+    () => !layout.areas.length && !layout.loose.length,
+  );
+  const editing = controlledEditing ?? internalEditing;
+  const setEditing = (next: boolean) => {
+    if (controlledEditing === undefined) {
+      setInternalEditing(next);
+    }
+    onEditingChange?.(next);
+  };
   const collapsed = layout.looseCollapsed ?? false;
   const [preview, setPreview] = useState<Preview | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -462,26 +475,47 @@ export function OrganizerBoard({
       }}
       onDragStart={(e) => e.preventDefault()}
     >
-      <div className="organizer-tools td-surface-item border td-border-soft">
-        {navigation}
-        <button
-          type="button"
-          data-active={editing}
-          className="td-surface-tab"
-          onClick={() => {
-            cancel();
-            setEditing(!editing);
-          }}
-        >
-          {editing ? <Check size={12} /> : <Pencil size={12} />}
-          {editing ? "完成" : "编辑分区"}
-        </button>
-      </div>
+      {navigation && (
+        <div className="organizer-tools td-surface-item border td-border-soft">
+          {navigation}
+          <button
+            type="button"
+            data-active={editing}
+            className="td-surface-tab"
+            onClick={() => {
+              cancel();
+              setEditing(!editing);
+            }}
+          >
+            {editing ? <Check size={12} /> : <Pencil size={12} />}
+            {editing ? "完成" : "编辑分区"}
+          </button>
+        </div>
+      )}
       {editing && (
-        <div className="organizer-hint text-[0.625rem] text-[var(--td-text-muted)]" role="status">
-          {preview?.type === "box" && preview.invalid
-            ? "分区不能重叠，请调整位置"
-            : "拖画分区 · 拖动图标排序 · 右上角调大小 · Alt 暂停吸附"}
+        <div
+          className="organizer-hint flex items-center justify-between gap-2 text-[0.625rem] text-[var(--td-text-muted)]"
+          role="status"
+        >
+          <span>
+            {preview?.type === "box" && preview.invalid
+              ? "分区不能重叠，请调整位置"
+              : "拖画分区 · 拖动图标排序 · 右上角调大小 · Alt 暂停吸附"}
+          </span>
+          {!navigation && (
+            <button
+              type="button"
+              data-active="true"
+              className="td-surface-tab inline-flex items-center gap-1 px-2 py-0.5 rounded-lg shrink-0 cursor-pointer"
+              onClick={() => {
+                cancel();
+                setEditing(false);
+              }}
+            >
+              <Check size={12} />
+              <span>完成</span>
+            </button>
+          )}
         </div>
       )}
       {showCanvas && (

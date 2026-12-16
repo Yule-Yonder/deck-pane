@@ -4568,6 +4568,15 @@ pub async fn execute_context_menu_action(
     crate::win32::context_menu::execute_context_menu_action_async(&path, action).await
 }
 
+/// 安全重命名指定本地文件或目录（支持仅改大小写，防覆盖同目录已有项）
+#[tauri::command]
+pub async fn rename_local_path(
+    path: String,
+    new_name: String,
+) -> Result<crate::win32::context_menu::RenameLocalPathResult, String> {
+    crate::win32::context_menu::rename_local_path_async(path, new_name).await
+}
+
 /// 抓取网页链接标题与 Favicon 元数据
 #[tauri::command]
 pub async fn fetch_url_metadata(url: String) -> Result<UrlMetadata, String> {

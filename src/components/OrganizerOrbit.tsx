@@ -5,6 +5,7 @@ import type { DesktopShortcut } from "../shared/ipc";
 import { ORBIT_STYLES, projectShortcuts } from "../shared/organizerLayout";
 import type { OrbitStyle, OrganizerLayout } from "../shared/organizerLayout";
 import { AreaBackground } from "./OrganizerWallpaper";
+import { createRafThrottle } from "../shared/rafScheduler";
 import "./OrganizerOrbit.css";
 
 // 莫比乌斯带绕一圈后两条边交换。将带面投影到背景，随容器缩放。
@@ -116,7 +117,13 @@ export function OrganizerOrbit({
   const [index, setIndex] = useState(0);
   const [progress, setProgress] = useState(0);
   const [fraction, setFraction] = useState(0);
+  const [isAnimating, setIsAnimating] = useState(false);
   const lastWheel = useRef(-Infinity);
+  const throttledFractionRef = useRef<ReturnType<typeof createRafThrottle<[number]>> | null>(null);
+  if (!throttledFractionRef.current) {
+    throttledFractionRef.current = createRafThrottle((val: number) => setFraction(val));
+  }
+  useEffect(() => () => throttledFractionRef.current?.cancel(), []);
   const drag = useRef<{
     id: number;
     x: number;
@@ -135,17 +142,26 @@ export function OrganizerOrbit({
     if (reduced || start === index) {
       animated.current = index;
       setProgress(index);
+      setIsAnimating(false);
       return;
     }
+    setIsAnimating(true);
     const from = performance.now();
     const tick = (now: number) => {
       const t = Math.min(1, Math.max(0, (now - from) / 380));
       animated.current = index + (start - index) * Math.pow(1 - t, 3);
       setProgress(animated.current);
-      if (t < 1) frame = requestAnimationFrame(tick);
+      if (t < 1) {
+        frame = requestAnimationFrame(tick);
+      } else {
+        setIsAnimating(false);
+      }
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      setIsAnimating(false);
+    };
   }, [index]);
   function rotate(step: number) {
     if (count > 1) setIndex((i) => i + step);
@@ -154,6 +170,7 @@ export function OrganizerOrbit({
     const start = drag.current;
     if (!start || start.id !== e.pointerId) return;
     if (!e.buttons) {
+      throttledFractionRef.current?.cancel();
       drag.current = null;
       setFraction(0);
       return;
@@ -167,7 +184,7 @@ export function OrganizerOrbit({
     if (!start.distance) e.currentTarget.setPointerCapture(start.id);
     start.distance = dx;
     suppress.current = true;
-    setFraction(
+    throttledFractionRef.current?.schedule(
       Math.max(
         -1,
         Math.min(1, -dx / Math.max(100, e.currentTarget.clientWidth * 0.48)),
@@ -177,6 +194,7 @@ export function OrganizerOrbit({
   function end(e: PointerEvent<HTMLDivElement>) {
     const start = drag.current;
     if (!start || start.id !== e.pointerId) return;
+    throttledFractionRef.current?.cancel();
     drag.current = null;
     if (e.type === "pointerup" && Math.abs(start.distance) > 32) {
       animated.current = progress + fraction;
@@ -275,6 +293,7 @@ export function OrganizerOrbit({
                   0,
                   1 - distance * 0.18 - distance * distance * 0.09,
                 ),
+                willChange: isAnimating || fraction !== 0 ? "transform, opacity" : undefined,
               }}
               onClick={() => {
                 if (!front) rotate(ordinal - index);

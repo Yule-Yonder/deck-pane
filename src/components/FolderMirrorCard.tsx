@@ -194,6 +194,23 @@ export function FolderMirrorCard({
                 isDir: true,
                 title: card.title,
                 shiftKey: e.shiftKey,
+                onRenamed: (res) => {
+                  const latest = cardRef.current;
+                  const prevBase =
+                    latest.mirrorFolderPath
+                      ?.trim()
+                      .replace(/[\\/]+$/, "")
+                      .split(/[\\/]/)
+                      .pop() ?? "";
+                  onUpdateCardRef.current({
+                    ...latest,
+                    mirrorFolderPath: res.newPath,
+                    title:
+                      latest.title === prevBase || !latest.title.trim()
+                        ? res.newName
+                        : latest.title,
+                  });
+                },
               });
             }}
             className="td-metro-entry td-card-item td-metro-tile-folder p-2 space-y-2"
