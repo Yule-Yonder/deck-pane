@@ -99,6 +99,9 @@ type MailAccountsLayout = "grouped" | "mixed";
 /** 卡片配置弹窗页签 */
 type MailSettingsTab = "accounts" | "card" | "contacts" | "signature";
 
+/** 账户新增/编辑独立弹窗状态（关闭或切换设置后强制复位为 null） */
+type MailAccountFormMode = null | "create" | "edit";
+
 /** 单封转发附件总额度（与后端 mime::MAX_ATTACHMENT_BYTES 保持一致） */
 const MAX_FORWARD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
@@ -588,6 +591,7 @@ interface Props {
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
   onMoveInDrawer?: (direction: -1 | 1) => void;
+  onModalOpenChange?: (open: boolean) => void;
   onUpdateCard: (next: CardInstance) => void;
   onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
   onDeleteCard: (cardId: string) => void;
@@ -602,6 +606,7 @@ export function MailCard({
   variant = "desktop",
   drawerAxis = "vertical",
   onMoveInDrawer,
+  onModalOpenChange,
   onUpdateCard,
   onUpdateLayout,
   onDeleteCard,
@@ -638,6 +643,7 @@ export function MailCard({
   /* ---------- 设置弹窗与账户表单状态 ---------- */
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<MailSettingsTab>("accounts");
+  const [accountFormMode, setAccountFormMode] = useState<MailAccountFormMode>(null);
   const [draft, setDraft] = useState<MailFormDraft>(() => createMailFormDraft("qq"));
   const [formError, setFormError] = useState<string | null>(null);
   const [formTip, setFormTip] = useState<string | null>(null);
@@ -681,7 +687,13 @@ export function MailCard({
       if (event.key !== "Escape") {
         return;
       }
-      if (detailState || settingsOpen || composeOpen || compactUnlockOpen) {
+      if (
+        detailState ||
+        settingsOpen ||
+        accountFormMode !== null ||
+        composeOpen ||
+        compactUnlockOpen
+      ) {
         return;
       }
       setCompactMailboxOpen(false);
@@ -693,8 +705,29 @@ export function MailCard({
     compactMailboxOpen,
     detailState,
     settingsOpen,
+    accountFormMode,
     composeOpen,
     compactUnlockOpen,
+  ]);
+
+  // 同步模态窗状态给边缘抽屉，确保在录入/编辑/写信期间抽屉不因失焦收起
+  useEffect(() => {
+    onModalOpenChange?.(
+      Boolean(
+        settingsOpen ||
+          accountFormMode !== null ||
+          composeOpen ||
+          detailState !== null ||
+          compactUnlockOpen,
+      ),
+    );
+  }, [
+    accountFormMode,
+    compactUnlockOpen,
+    composeOpen,
+    detailState,
+    onModalOpenChange,
+    settingsOpen,
   ]);
 
   const mailConfig = localConfig;
@@ -1543,12 +1576,39 @@ export function MailCard({
     }));
   };
 
+  const resetAccountForm = useCallback(() => {
+    setAccountFormMode(null);
+    setDraft(createMailFormDraft("qq"));
+    setFormError(null);
+    setFormTip(null);
+  }, []);
+
+  const openSettings = useCallback((tab: MailSettingsTab = "accounts") => {
+    setSettingsTab(tab);
+    setAccountFormMode(null);
+    setDraft(createMailFormDraft("qq"));
+    setFormError(null);
+    setFormTip(null);
+    setPendingDeleteId(null);
+    setSettingsOpen(true);
+  }, []);
+
+  const handleStartCreateAccount = useCallback(() => {
+    setDraft(createMailFormDraft("qq"));
+    setFormError(null);
+    setFormTip(null);
+    setPendingDeleteId(null);
+    setSettingsTab("accounts");
+    setAccountFormMode("create");
+  }, []);
+
   const handleEditAccount = (account: MailAccountSummary) => {
     setDraft(draftFromAccount(account));
     setFormError(null);
     setFormTip(null);
     setPendingDeleteId(null);
     setSettingsTab("accounts");
+    setAccountFormMode("edit");
   };
 
   const handleSubmitAccount = async (event: React.FormEvent) => {
@@ -1615,15 +1675,18 @@ export function MailCard({
       };
       const saved = await upsertMailAccount(input);
       if (!draft.editingId && draft.provider === "gmail" && draft.authType === "oauth2") {
-        // 新建 Gmail OAuth2 账号后留在编辑态，便于直接点击「Gmail 授权」
+        // 新建 Gmail OAuth2 账号后留在编辑弹窗，便于直接点击「Gmail 授权」
         setDraft((previous) => ({
           ...previous,
           editingId: saved?.id ?? previous.editingId,
         }));
+        setAccountFormMode("edit");
         setFormTip("账号已保存，请点击下方「Gmail 授权」在浏览器中完成授权");
       } else {
-        setFormTip(draft.editingId ? "账号已更新" : "账号已保存");
+        const wasEditing = Boolean(draft.editingId);
+        setAccountFormMode(null);
         setDraft(createMailFormDraft(draft.provider, resolvedProtocol));
+        setFormTip(wasEditing ? "账号已更新" : "账号已保存");
       }
       setPendingDeleteId(null);
       await refreshRef.current();
@@ -1739,10 +1802,14 @@ export function MailCard({
     }
   };
 
-  /** 关闭设置弹窗时一并清空敏感字段，避免凭据残留在内存 state 中 */
+  /** 关闭设置弹窗时一并收起表单、彻底重置编辑草稿与敏感字段，避免下次误在旧账号上继续编辑 */
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
-    setDraft((previous) => ({ ...previous, secret: "", oauthClientSecret: "" }));
+    setAccountFormMode(null);
+    setDraft(createMailFormDraft("qq"));
+    setFormError(null);
+    setFormTip(null);
+    setPendingDeleteId(null);
   }, []);
 
   /* ---------- 渲染片段 ---------- */
@@ -2274,12 +2341,7 @@ export function MailCard({
           )}
           <button
             type="button"
-            onClick={() => {
-              setSettingsTab("contacts");
-              setFormError(null);
-              setFormTip(null);
-              setSettingsOpen(true);
-            }}
+            onClick={() => openSettings("contacts")}
             className={`${SMALL_BUTTON_CLASS} shrink-0`}
           >
             同步配置
@@ -2408,11 +2470,7 @@ export function MailCard({
         <button
           type="button"
           data-testid="mail-empty-bind"
-          onClick={() => {
-            setFormError(null);
-            setFormTip(null);
-            setSettingsOpen(true);
-          }}
+          onClick={() => openSettings("accounts")}
           className="td-surface-row w-full rounded-xl px-3 py-6 text-center space-y-1"
         >
           <div className="text-xs font-semibold text-[var(--td-text-primary)]">
@@ -2496,9 +2554,7 @@ export function MailCard({
               aria-label="邮箱账户与卡片配置"
               onClick={(event) => {
                 event.stopPropagation();
-                setFormError(null);
-                setFormTip(null);
-                setSettingsOpen(true);
+                openSettings("accounts");
               }}
               className={HEADER_BUTTON_CLASS}
             >
@@ -2615,11 +2671,7 @@ export function MailCard({
                     data-testid="mail-compact-config"
                     title="账户与签名设置"
                     aria-label="账户与签名设置"
-                    onClick={() => {
-                      setFormError(null);
-                      setFormTip(null);
-                      setSettingsOpen(true);
-                    }}
+                    onClick={() => openSettings("accounts")}
                     className="w-7 h-7 rounded-lg hover:td-surface-hover flex items-center justify-center"
                   >
                     <Settings size={13} />
@@ -2661,7 +2713,11 @@ export function MailCard({
           <div
             data-testid="mail-account-manage"
             data-hit-region="modal"
-            onClick={closeSettings}
+            onClick={() => {
+              if (accountFormMode === null) {
+                closeSettings();
+              }
+            }}
             className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
           >
           <div
@@ -2797,8 +2853,8 @@ export function MailCard({
                 </p>
               </div>
             ) : (
-              <div className="space-y-2">
-                {(formError || formTip) && (
+              <div className="space-y-2.5">
+                {accountFormMode === null && (formError || formTip) && (
                   <div className="space-y-1">
                     {formError && (
                       <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
@@ -2814,12 +2870,22 @@ export function MailCard({
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="text-[0.6875rem] font-semibold text-[var(--td-text-muted)]">
-                    已绑定账号（{overview.accounts.length}）
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[0.6875rem] font-semibold text-[var(--td-text-muted)]">
+                      已绑定账号（{overview.accounts.length}）
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="mail-account-create"
+                      onClick={handleStartCreateAccount}
+                      className={PRIMARY_BUTTON_CLASS}
+                    >
+                      + 新增邮箱账号
+                    </button>
                   </div>
                   {overview.accounts.length === 0 ? (
-                    <div className="rounded-xl px-2.5 py-3 text-center text-[0.625rem] text-[var(--td-text-muted)] td-surface-item">
-                      还没有绑定任何邮箱账号
+                    <div className="rounded-xl px-2.5 py-5 text-center text-[0.625rem] text-[var(--td-text-muted)] td-surface-item border td-border-soft">
+                      还没有绑定任何邮箱账号，请点击右上角「+ 新增邮箱账号」绑定
                     </div>
                   ) : (
                     overview.accounts.map((account) => (
@@ -2904,15 +2970,64 @@ export function MailCard({
                     ))
                   )}
                 </div>
+              </div>
+            )}
+          </div>
+        </div>
+        </ModalPortal>
+      )}
 
-                <form
-                  data-testid="mail-account-form"
-                  onSubmit={handleSubmitAccount}
-                  className="space-y-1.5 rounded-xl p-2.5 border td-border-soft td-surface-item"
-                >
-                  <div className="text-[0.6875rem] font-semibold">
+      {settingsOpen && accountFormMode !== null && (
+        <ModalPortal>
+          <div
+            data-testid="mail-account-editor-modal"
+            data-hit-region="modal"
+            className="fixed inset-0 z-[60] flex items-center justify-center td-backdrop p-4"
+          >
+            <div
+              onClick={(event) => event.stopPropagation()}
+              className="w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-semibold">
                     {draft.editingId ? "编辑邮箱账号" : "新增邮箱账号"}
-                  </div>
+                  </h4>
+                  <p className="text-[0.625rem] text-[var(--td-text-muted)]">
+                    凭据单向加密写入保险箱；填写期间点击外部不会关闭，请手动保存或取消
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="mail-account-editor-close"
+                  aria-label="关闭账号编辑弹窗"
+                  onClick={resetAccountForm}
+                  className="w-6 h-6 rounded-lg hover:td-surface-hover"
+                >
+                  ×
+                </button>
+              </div>
+
+              {(formError || formTip) && (
+                <div className="space-y-1">
+                  {formError && (
+                    <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
+                      {formError}
+                    </div>
+                  )}
+                  {formTip && (
+                    <div className="px-2 py-1 rounded-lg td-success-surface text-[0.625rem] break-words">
+                      {formTip}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <form
+                data-testid="mail-account-form"
+                onSubmit={handleSubmitAccount}
+                className="space-y-1.5"
+              >
 
                   <label className="block text-[0.625rem] space-y-0.5">
                     <span className="text-[var(--td-text-muted)]">服务商</span>
@@ -3348,25 +3463,18 @@ export function MailCard({
                         {oauthBusy ? "授权中" : "Gmail 授权"}
                       </button>
                     )}
-                    {draft.editingId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraft(createMailFormDraft(draft.provider));
-                          setFormError(null);
-                          setFormTip(null);
-                        }}
-                        className={SMALL_BUTTON_CLASS}
-                      >
-                        取消编辑
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      data-testid="mail-account-cancel"
+                      onClick={resetAccountForm}
+                      className={SMALL_BUTTON_CLASS}
+                    >
+                      取消
+                    </button>
                   </div>
                 </form>
-              </div>
-            )}
+            </div>
           </div>
-        </div>
         </ModalPortal>
       )}
 

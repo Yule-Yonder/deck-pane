@@ -147,6 +147,7 @@ export function CardContent({
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}
+        onModalOpenChange={onModalOpenChange}
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
@@ -214,6 +215,7 @@ export function CardContent({
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}
+        onModalOpenChange={onModalOpenChange}
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}

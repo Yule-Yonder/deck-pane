@@ -875,6 +875,12 @@ describe("邮箱账户管理", () => {
   it("切换服务商自动回填 IMAP 预设，OAuth2 仅 Gmail 可选", async () => {
     renderMailCard();
     fireEvent.click(await screen.findByTestId("mail-config"));
+    expect(screen.queryByTestId("mail-account-form")).toBeNull();
+    fireEvent.click(screen.getByTestId("mail-account-create"));
+    expect(screen.getByTestId("mail-account-editor-modal")).toHaveAttribute(
+      "data-hit-region",
+      "modal",
+    );
 
     expect(screen.getByTestId("mail-auth-type")).toBeDisabled();
 
@@ -903,6 +909,7 @@ describe("邮箱账户管理", () => {
   it("新增企业邮箱账号未填 IMAP 主机时拦截提示，填写自定义主机后按输入提交且留空 Webmail 自动推断", async () => {
     renderMailCard();
     fireEvent.click(await screen.findByTestId("mail-config"));
+    fireEvent.click(screen.getByTestId("mail-account-create"));
 
     fireEvent.change(screen.getByTestId("mail-provider-select"), {
       target: { value: "enterprise" },
@@ -945,6 +952,7 @@ describe("邮箱账户管理", () => {
   it("提交账户表单时密码输入立即清空且以新增 id=null 调用 upsertMailAccount", async () => {
     renderMailCard();
     fireEvent.click(await screen.findByTestId("mail-config"));
+    fireEvent.click(screen.getByTestId("mail-account-create"));
 
     fireEvent.change(screen.getByTestId("mail-email-input"), {
       target: { value: "new@qq.com" },
@@ -970,11 +978,13 @@ describe("邮箱账户管理", () => {
       tlsMode: "ssl",
       secret: "fake-app-password",
     });
-    await waitFor(() => {
-      expect(
-        (screen.getByTestId("mail-secret-input") as HTMLInputElement).value,
-      ).toBe("");
-    });
+    expect(await screen.findByText("账号已保存")).toBeInTheDocument();
+    expect(screen.queryByTestId("mail-account-editor-modal")).toBeNull();
+    // 再次打开新增弹窗时所有输入框与密码均为干净空白态
+    fireEvent.click(screen.getByTestId("mail-account-create"));
+    expect(
+      (screen.getByTestId("mail-secret-input") as HTMLInputElement).value,
+    ).toBe("");
   });
 
   it("删除账号需要二次确认后才调用 deleteMailAccount", async () => {
@@ -993,9 +1003,12 @@ describe("邮箱账户管理", () => {
   it("已保存账号可测试连接，未填写授权码的新建账号按钮禁用", async () => {
     renderMailCard();
     fireEvent.click(await screen.findByTestId("mail-config"));
+    fireEvent.click(screen.getByTestId("mail-account-create"));
 
     expect(screen.getByTestId("mail-test-connection")).toBeDisabled();
 
+    // 取消新增回到账号列表后再点击现有账号的「编辑」
+    fireEvent.click(screen.getByTestId("mail-account-cancel"));
     fireEvent.click(screen.getByTestId("mail-account-edit-acc-qq"));
     const testButton = screen.getByTestId("mail-test-connection");
     expect(testButton).toBeEnabled();
@@ -1019,6 +1032,7 @@ describe("邮箱账户管理", () => {
   it("新建账号填入授权码后可直接用表单参数测试连接且不落库", async () => {
     renderMailCard();
     fireEvent.click(await screen.findByTestId("mail-config"));
+    fireEvent.click(screen.getByTestId("mail-account-create"));
 
     fireEvent.change(screen.getByTestId("mail-email-input"), {
       target: { value: "new-user@qq.com" },
@@ -1061,6 +1075,7 @@ describe("邮箱账户管理", () => {
     });
     renderMailCard();
     fireEvent.click(await screen.findByTestId("mail-config"));
+    fireEvent.click(screen.getByTestId("mail-account-create"));
 
     fireEvent.change(screen.getByTestId("mail-provider-select"), {
       target: { value: "gmail" },
@@ -1095,6 +1110,72 @@ describe("邮箱账户管理", () => {
         null,
       );
     });
+  });
+
+  it("账户列表与表单分离，录入期间点击遮罩/外部不关闭，关闭或取消后完全复位表单状态", async () => {
+    const onModalOpenChange = vi.fn();
+    render(
+      <CardContent
+        card={buildCard()}
+        plugins={[]}
+        enabledPluginIds={[]}
+        dockEdge="right"
+        themeTokens={{}}
+        layoutLocked={false}
+        onModalOpenChange={onModalOpenChange}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("mail-config"));
+    await waitFor(() => expect(onModalOpenChange).toHaveBeenCalledWith(true));
+
+    // 默认只显示已绑定账号列表，新增/编辑表单隐藏不共存
+    expect(screen.getByTestId("mail-manage-row-acc-qq")).toBeInTheDocument();
+    expect(screen.queryByTestId("mail-account-form")).toBeNull();
+    expect(screen.queryByTestId("mail-account-editor-modal")).toBeNull();
+
+    // 点击现有账号「编辑」弹出独立录入弹窗
+    fireEvent.click(screen.getByTestId("mail-account-edit-acc-qq"));
+    const editorModal = screen.getByTestId("mail-account-editor-modal");
+    expect(editorModal).toBeInTheDocument();
+    expect(screen.getByText("编辑邮箱账号")).toBeInTheDocument();
+    expect((screen.getByTestId("mail-email-input") as HTMLInputElement).value).toBe(
+      "me@qq.com",
+    );
+
+    // 模拟拖选复制滑出输入框或误点桌面背景遮罩：录入弹窗及设置均不得关闭，草稿不得丢失
+    fireEvent.change(screen.getByTestId("mail-label-input"), {
+      target: { value: "修改未保存别名" },
+    });
+    fireEvent.click(editorModal);
+    fireEvent.click(screen.getByTestId("mail-account-manage"));
+    expect(screen.getByTestId("mail-account-editor-modal")).toBeInTheDocument();
+    expect((screen.getByTestId("mail-label-input") as HTMLInputElement).value).toBe(
+      "修改未保存别名",
+    );
+
+    // 仅手动点「关闭 × / 取消」关闭编辑弹窗，并同步退出外层设置弹窗
+    fireEvent.click(screen.getByTestId("mail-account-editor-close"));
+    expect(screen.queryByTestId("mail-account-editor-modal")).toBeNull();
+    fireEvent.click(screen.getByTestId("mail-account-manage"));
+    expect(screen.queryByTestId("mail-account-manage")).toBeNull();
+
+    // 重新打开设置弹窗：保持干净列表态，再次点「+ 新增邮箱账号」为空白新表单，不会延续上次编辑态
+    fireEvent.click(screen.getByTestId("mail-config"));
+    expect(screen.queryByTestId("mail-account-editor-modal")).toBeNull();
+    fireEvent.click(screen.getByTestId("mail-account-create"));
+    expect(screen.getByText("新增邮箱账号")).toBeInTheDocument();
+    expect((screen.getByTestId("mail-email-input") as HTMLInputElement).value).toBe("");
+    expect((screen.getByTestId("mail-label-input") as HTMLInputElement).value).toBe("");
+    expect(ipcMocks.upsertMailAccount).not.toHaveBeenCalled();
+
+    // 手动取消并关闭设置，onModalOpenChange 回落为 false
+    fireEvent.click(screen.getByTestId("mail-account-cancel"));
+    fireEvent.click(screen.getByTestId("mail-account-manage"));
+    await waitFor(() => expect(onModalOpenChange).toHaveBeenLastCalledWith(false));
   });
 });
 
@@ -1249,6 +1330,7 @@ describe("CardContent 与卡片画廊接入", () => {
     // 打开设置并新建企业 Exchange 账号
     fireEvent.click(screen.getByTestId("mail-config"));
     expect(screen.getByTestId("mail-protocol-badge-exchange")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("mail-account-create"));
 
     fireEvent.change(screen.getByTestId("mail-provider-select"), {
       target: { value: "enterprise" },
