@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import pathlib
@@ -16,6 +17,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_GITHUB_REPO = "lylyuanliang/deck-pane"
 RELEASE_TAG_RE = re.compile(
     r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$"
 )
@@ -165,24 +167,74 @@ def sync_version_hashes(
     return True
 
 
+def resolve_notes_lines(
+    version_file: pathlib.Path,
+    tag: str,
+    prev_tag: str | None,
+) -> list[str]:
+    """统一提取版本更新条目：优先 version.json，其次 git commit 摘要。"""
+    notes = read_version_notes(version_file, tag)
+    if notes:
+        return notes
+    changelog = collect_git_changelog(prev_tag)
+    if changelog:
+        return changelog
+    return [f"- 发布正式版本 `{tag}`。"]
+
+
+def write_updater_manifest(
+    assets_dir: pathlib.Path,
+    tag: str,
+    notes_lines: list[str],
+    records: list[dict[str, object]],
+    repo: str,
+) -> pathlib.Path | None:
+    """为 tauri-plugin-updater 生成 GitHub Releases 所需的 latest.json 清单。"""
+    setup_record = next(
+        (item for item in records if str(item["name"]).endswith("-setup.exe")),
+        None,
+    )
+    if setup_record is None:
+        return None
+
+    setup_name = str(setup_record["name"])
+    sig_path = assets_dir / f"{setup_name}.sig"
+    if not sig_path.exists():
+        return None
+
+    signature = sig_path.read_text(encoding="utf-8").strip()
+    if not signature:
+        raise ValueError(f"签名文件为空: {sig_path}")
+
+    version = tag.lstrip("v")
+    manifest = {
+        "version": version,
+        "notes": "\n".join(notes_lines),
+        "pub_date": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "platforms": {
+            "windows-x86_64": {
+                "signature": signature,
+                "url": f"https://github.com/{repo}/releases/download/{tag}/{setup_name}",
+            }
+        },
+    }
+    target = assets_dir / "latest.json"
+    target.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return target
+
+
 def render_markdown(
     tag: str,
     notes: list[str],
-    prev_tag: str | None,
     records: list[dict[str, object]],
 ) -> str:
     lines: list[str] = [f"## Deck Pane {tag}", ""]
 
     lines.append("### 更新说明")
     lines.append("")
-    if notes:
-        lines.extend(notes)
-    else:
-        changelog = collect_git_changelog(prev_tag)
-        if changelog:
-            lines.extend(changelog)
-        else:
-            lines.append(f"- 发布正式版本 `{tag}`。")
+    lines.extend(notes)
     lines.append("")
 
     lines.append("### 全端产物下载指引")
@@ -229,6 +281,16 @@ def main() -> int:
         action="store_true",
         help="回写 SHA-256 与体积信息至 version.json",
     )
+    parser.add_argument(
+        "--repo",
+        default=DEFAULT_GITHUB_REPO,
+        help="GitHub 仓库路径（owner/repo），用于生成 latest.json 下载地址",
+    )
+    parser.add_argument(
+        "--require-updater-manifest",
+        action="store_true",
+        help="若缺少 .sig 导致无法生成 latest.json，直接报错退出（用于正式 CI 发布）",
+    )
     args = parser.parse_args()
 
     assets_dir = pathlib.Path(args.assets_dir)
@@ -250,11 +312,27 @@ def main() -> int:
         return 0
 
     prev_tag = find_previous_release_tag(args.tag)
-    notes = read_version_notes(version_file, args.tag)
-    markdown = render_markdown(args.tag, notes, prev_tag, records)
+    notes = resolve_notes_lines(version_file, args.tag, prev_tag)
+    manifest_path = write_updater_manifest(
+        assets_dir,
+        args.tag,
+        notes,
+        records,
+        repo=args.repo,
+    )
+    if args.require_updater_manifest and manifest_path is None:
+        print(
+            "[generate_release_notes] 缺少 -setup.exe 或 .exe.sig，无法生成 latest.json",
+            file=sys.stderr,
+        )
+        return 1
+
+    markdown = render_markdown(args.tag, notes, records)
     out_path = pathlib.Path(args.out)
     out_path.write_text(markdown, encoding="utf-8")
     print(f"[generate_release_notes] 已生成 {out_path} ({len(records)} 项产物)")
+    if manifest_path is not None:
+        print(f"[generate_release_notes] 已生成 {manifest_path}")
     return 0
 
 

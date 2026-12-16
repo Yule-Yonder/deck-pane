@@ -123,9 +123,12 @@ jobs:
             exit $code
           }
 
-      - name: Build Tauri application and NSIS installer
+      - name: Build Tauri application and NSIS installer (with updater Minisign signature)
         shell: pwsh
-        run: npm run tauri build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --config src-tauri/tauri.updater.conf.json
 
       - name: Assemble and verify Windows release artifacts
         shell: pwsh
@@ -137,7 +140,8 @@ jobs:
           name: windows-artifacts
           path: |
             dist-release/*.exe
-            dist-release/*.zip
+            dist-release/*.sig
+            dist-release/DeckPane-*.zip
             dist-release/SHA256SUMS.txt
           retention-days: 1
 
@@ -169,14 +173,17 @@ jobs:
           name: windows-artifacts
           path: release-assets
 
-      - name: Generate SHA256SUMS and Release Notes
+      - name: Generate SHA256SUMS, Updater Manifest and Release Notes
         run: |
           python3 scripts/generate_release_notes.py \
             --tag "${TAG}" \
             --assets-dir release-assets \
             --out release_notes.md \
-            --version-file version.json
+            --version-file version.json \
+            --repo "${{ github.repository }}" \
+            --require-updater-manifest
           cat release-assets/SHA256SUMS.txt
+          cat release-assets/latest.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -187,8 +194,10 @@ jobs:
           prerelease: ${{ env.PRERELEASE == 'true' }}
           files: |
             release-assets/*.exe
-            release-assets/*.zip
+            release-assets/*.sig
+            release-assets/DeckPane-*.zip
             release-assets/SHA256SUMS.txt
+            release-assets/latest.json
 
       - name: Checkout main for CI hash sync
         uses: actions/checkout@v4

@@ -6,6 +6,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -206,8 +207,11 @@ def main() -> int:
 
         if args.run_build:
             npm_exe = shutil.which("npm.cmd") or shutil.which("npm") or "npm"
+            build_cmd = [npm_exe, "run", "tauri", "build"]
+            if os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
+                build_cmd.extend(["--", "--config", "src-tauri/tauri.updater.conf.json"])
             print(f"[package_windows] 开始本地构建 ({tag})...")
-            subprocess.run([npm_exe, "run", "tauri", "build"], cwd=ROOT_DIR, check=True)
+            subprocess.run(build_cmd, cwd=ROOT_DIR, check=True)
 
         out_dir = (
             pathlib.Path(args.out_dir)
@@ -229,6 +233,11 @@ def main() -> int:
         verify_artifacts(setup_dest, portable_dest, expected_manifests)
 
         produced = [setup_dest, portable_dest]
+        sig_src = nsis_src.with_name(f"{nsis_src.name}.sig")
+        if sig_src.exists():
+            sig_dest = out_dir / f"{setup_dest.name}.sig"
+            shutil.copy2(sig_src, sig_dest)
+            produced.append(sig_dest)
         if args.mode == "dev":
             exe_copy = out_dir / f"DeckPane-{tag}-windows-x64.exe"
             shutil.copy2(RELEASE_DIR / "deck-pane.exe", exe_copy)
