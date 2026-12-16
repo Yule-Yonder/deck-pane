@@ -10,5 +10,20 @@
     "邮箱与性能优化：Gmail OAuth2 XOAUTH2 发件、IMAP/SMTP 自动代理隧道与直连回退、转发附件拉取与图文签名；补齐风格 D 邮箱胶囊的完整邮箱功能；桌面图标本地缓存、翻页休眠、轻阴影与 SQLite 按需 checkpoint 降低资源占用",
     "修复与工程规范：统一快捷命令默认在终端运行并提供二次确认，Rust 格式与 clippy 门禁、本地构建脚本清理 dist-dev 历史产物"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v1.2.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "7c710e28ca33417569ac8da7be744d277fd600d102354df1a2ac1fdaac303873",
+      "size": 6516191,
+      "sizeText": "6.21 MiB"
+    },
+    {
+      "name": "DeckPane-v1.2.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "16554bce230a93a3fffc4740b199847f1f21d7f691a9735a408c303323e3ddcd",
+      "size": 5448272,
+      "sizeText": "5.20 MiB"
+    }
+  ]
 }
