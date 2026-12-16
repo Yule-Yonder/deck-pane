@@ -1,3 +1,14 @@
+import {
+  computeGridFrame,
+  fitSpanInGrid,
+  GAP,
+  markSpanOccupied,
+  PITCH,
+  pxToSpanCeil,
+  resolveSafeInsets,
+  type SafeInsets,
+} from "./layoutTokens";
+
 export interface SmartRect {
   x: number;
   y: number;
@@ -5,59 +16,174 @@ export interface SmartRect {
   height: number;
 }
 
-/** 优先补现有空位；空间不足时延伸同一页，宽度不足则明确失败。 */
+export interface FindSmartSlotOptions {
+  /** 扫描方向：默认 ltr（左上优先），支持 rtl 与 rtl-spine */
+  order?: "ltr" | "rtl" | "rtl-spine";
+  /** 在完整视口 GridFrame 内限制最小可用列（避免扣除左栏后二次扣左边距） */
+  minCol?: number;
+  /** 在完整视口 GridFrame 内限制最大可用列（开区间，默认 frame.cols） */
+  maxColExclusive?: number;
+  /** 左侧保留像素宽度（未传 minCol 时自动换算为安全列下界） */
+  reservedLeftPx?: number;
+}
+
+/** 优先补现有空位；空间不足时按 PITCH 延伸同一页画布，宽度不足则明确失败（绝不缩小尺寸）。 */
 export function placeWithVerticalExpansion(
   viewport: { width: number; height: number },
   occupied: SmartRect[],
   desired: { width: number; height: number },
+  safeInsets?: SafeInsets,
+  options?: FindSmartSlotOptions,
 ): { slot: SmartRect; canvasHeight: number } | null {
-  const existing = findSmartSlot(viewport, occupied, desired);
+  const existing = findSmartSlot(viewport, occupied, desired, safeInsets, options);
   if (existing) return { slot: existing, canvasHeight: viewport.height };
-  const bottom = Math.max(20, ...occupied.map((r) => r.y + r.height + 14));
-  const canvasHeight = Math.ceil((bottom + desired.height + 52) / 16) * 16;
-  const slot = findSmartSlot({ ...viewport, height: Math.max(viewport.height, canvasHeight) }, occupied, desired);
-  return slot ? { slot, canvasHeight: Math.max(viewport.height, canvasHeight) } : null;
+
+  if (
+    [viewport.width, viewport.height, desired.width, desired.height].some(
+      (value) => !Number.isFinite(value) || value <= 0,
+    ) ||
+    occupied.some(
+      (rect) =>
+        [rect.x, rect.y, rect.width, rect.height].some((value) => !Number.isFinite(value)) ||
+        rect.width <= 0 ||
+        rect.height <= 0,
+    )
+  ) {
+    return null;
+  }
+
+  const insets = resolveSafeInsets(safeInsets);
+  if (viewport.width - insets.left - insets.right < desired.width) {
+    return null;
+  }
+
+  const bottom = Math.max(insets.top, ...occupied.map((r) => r.y + r.height + GAP));
+  const desiredGridHeight = pxToSpanCeil(desired.height) * PITCH;
+  // 显式计入 insets.bottom 与额外 PITCH 余量（吸收居中对称 originY 偏移），确保扩展后纵向必定可容纳
+  const expandedHeight =
+    Math.ceil((bottom + desiredGridHeight + insets.bottom + PITCH) / PITCH) * PITCH;
+  const canvasHeight = Math.max(viewport.height, expandedHeight);
+  const slot = findSmartSlot(
+    { ...viewport, height: canvasHeight },
+    occupied,
+    desired,
+    safeInsets,
+    options,
+  );
+  return slot ? { slot, canvasHeight } : null;
 }
 
-/** 在已知画布内寻找空矩形；没有满足安全尺寸的空间时返回 null。 */
+/**
+ * 在已知画布内寻找完整容纳 desired 的节距栅格空位：
+ * - 严格保留 desired.width / desired.height，绝不降级缩小卡片；
+ * - 任意空位与已占用矩形间距 >= GAP，坐标严格对齐 origin + k * PITCH；
+ * - 支持 order: "ltr"（默认左上优先）与 "rtl" / "rtl-spine"（右侧脊线优先），
+ *   并支持在完整视口内通过 minCol / reservedLeftPx 避让左栏而不二次扣除左边距；
+ * - 放不下返回 null。
+ */
 export function findSmartSlot(
   viewport: { width: number; height: number },
   occupied: SmartRect[],
   desired: { width: number; height: number },
+  safeInsets?: SafeInsets,
+  orderOrOptions: "ltr" | "rtl" | "rtl-spine" | FindSmartSlotOptions = "ltr",
 ): SmartRect | null {
-  if ([viewport.width, viewport.height, desired.width, desired.height].some((value) => !Number.isFinite(value) || value <= 0) || occupied.some((rect) => [rect.x, rect.y, rect.width, rect.height].some((value) => !Number.isFinite(value)) || rect.width <= 0 || rect.height <= 0)) return null;
-  const step = 16;
-  const margin = 20;
-  const gap = 14;
-  const ceil = (n: number) => Math.ceil(n / step) * step;
-  const floor = (n: number) => Math.floor(n / step) * step;
-  let free: SmartRect[] = [{ x: margin, y: margin, width: viewport.width - margin * 2, height: viewport.height - margin * 2 }];
-  for (const rect of occupied) {
-    const left = rect.x - gap, top = rect.y - gap;
-    const right = rect.x + rect.width + gap, bottom = rect.y + rect.height + gap;
-    free = free.flatMap((f) => {
-      const fr = f.x + f.width, fb = f.y + f.height;
-      if (right <= f.x || left >= fr || bottom <= f.y || top >= fb) return [f];
-      return [
-        { x: f.x, y: f.y, width: left - f.x, height: f.height },
-        { x: right, y: f.y, width: fr - right, height: f.height },
-        { x: f.x, y: f.y, width: f.width, height: top - f.y },
-        { x: f.x, y: bottom, width: f.width, height: fb - bottom },
-      ].filter((r) => r.width > 0 && r.height > 0);
-    });
-    free = free.filter((r, i, all) => !all.some((o, j) => j !== i && o.x <= r.x && o.y <= r.y && o.x + o.width >= r.x + r.width && o.y + o.height >= r.y + r.height && (j < i || o.x < r.x || o.y < r.y || o.width > r.width || o.height > r.height)));
+  if (
+    [viewport.width, viewport.height, desired.width, desired.height].some(
+      (value) => !Number.isFinite(value) || value <= 0,
+    ) ||
+    occupied.some(
+      (rect) =>
+        [rect.x, rect.y, rect.width, rect.height].some((value) => !Number.isFinite(value)) ||
+        rect.width <= 0 ||
+        rect.height <= 0,
+    )
+  ) {
+    return null;
   }
-  const aligned = free.map((r) => {
-    const x = ceil(r.x), y = ceil(r.y);
-    return { x, y, width: floor(r.x + r.width) - x, height: floor(r.y + r.height) - y };
+
+  const insets = resolveSafeInsets(safeInsets);
+  // 校验原始视口真实可用宽高，防止极窄/极矮视口被 computeGridFrame 强行抬升至 320×240 后产出越界槽位
+  if (
+    viewport.width - insets.left - insets.right < desired.width ||
+    viewport.height - insets.top - insets.bottom < desired.height
+  ) {
+    return null;
+  }
+
+  const frame = computeGridFrame(viewport, insets);
+  const opts: FindSmartSlotOptions =
+    typeof orderOrOptions === "string" ? { order: orderOrOptions } : orderOrOptions;
+  const order = opts.order ?? "ltr";
+  const minCol =
+    opts.minCol !== undefined && Number.isFinite(opts.minCol)
+      ? Math.max(0, Math.min(frame.cols, Math.floor(opts.minCol)))
+      : opts.reservedLeftPx !== undefined &&
+          Number.isFinite(opts.reservedLeftPx) &&
+          opts.reservedLeftPx > 0
+        ? Math.max(
+            0,
+            Math.min(
+              frame.cols,
+              Math.ceil((Math.round(opts.reservedLeftPx) - frame.originX) / PITCH),
+            ),
+          )
+        : 0;
+  const maxColExclusive =
+    opts.maxColExclusive !== undefined && Number.isFinite(opts.maxColExclusive)
+      ? Math.max(minCol, Math.min(frame.cols, Math.floor(opts.maxColExclusive)))
+      : frame.cols;
+
+  const colSpan = pxToSpanCeil(desired.width);
+  const rowSpan = pxToSpanCeil(desired.height);
+  if (colSpan > maxColExclusive - minCol || rowSpan > frame.rows) {
+    return null;
+  }
+
+  const occ = new Uint8Array(frame.cols * frame.rows);
+  for (const rect of occupied) {
+    // 映射到栅格占用区间（含 GAP 保护，先对坐标取整避免 6 位小数精度多占 1 列）
+    const startCol = Math.max(
+      0,
+      Math.floor((Math.round(rect.x) - frame.originX) / PITCH),
+    );
+    const endCol = Math.min(
+      frame.cols,
+      Math.ceil((Math.round(rect.x + rect.width) + GAP - frame.originX) / PITCH),
+    );
+    const startRow = Math.max(
+      0,
+      Math.floor((Math.round(rect.y) - frame.originY) / PITCH),
+    );
+    const endRow = Math.min(
+      frame.rows,
+      Math.ceil((Math.round(rect.y + rect.height) + GAP - frame.originY) / PITCH),
+    );
+    if (endCol > startCol && endRow > startRow) {
+      markSpanOccupied(
+        occ,
+        frame.cols,
+        startCol,
+        startRow,
+        endCol - startCol,
+        endRow - startRow,
+        frame.rows,
+      );
+    }
+  }
+
+  const hit = fitSpanInGrid(occ, frame.cols, frame.rows, colSpan, rowSpan, {
+    order,
+    minCol,
+    maxColExclusive,
   });
-  const minWidth = ceil(Math.max(224, desired.width * 0.7));
-  const minHeight = ceil(Math.max(176, desired.height * 0.7));
-  const full = aligned.filter((r) => r.width >= desired.width && r.height >= desired.height)
-    .sort((a, b) => a.y - b.y || a.x - b.x)[0];
-  if (full) return { x: full.x, y: full.y, width: desired.width, height: desired.height };
-  const candidates = aligned.filter((r) => r.width >= minWidth && r.height >= minHeight)
-    .map((r) => ({ ...r, width: Math.min(floor(desired.width), r.width), height: Math.min(floor(desired.height), r.height) }))
-    .sort((a, b) => b.width * b.height - a.width * a.height || a.y - b.y || a.x - b.x);
-  return candidates[0] ?? null;
+  if (!hit) {
+    return null;
+  }
+  return {
+    x: frame.originX + hit.col * PITCH,
+    y: frame.originY + hit.row * PITCH,
+    width: desired.width,
+    height: desired.height,
+  };
 }

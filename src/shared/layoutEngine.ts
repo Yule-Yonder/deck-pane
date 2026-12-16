@@ -1,9 +1,15 @@
 // 桌面/抽屉双模布局引擎
-import type { CardInstance } from "./types";
-import type { DesktopRect } from "./types";
+import {
+  computeGridFrame,
+  GAP,
+  PITCH,
+  resolveSafeInsets,
+  spanToPx,
+  type SafeInsets,
+} from "./layoutTokens";
+import type { CardInstance, DesktopRect } from "./types";
 
-const GRID_STEP = 16;
-const CARD_GAP = 14;
+export { resolveSafeInsets, type SafeInsets };
 
 interface PixelRect {
   x: number;
@@ -17,7 +23,7 @@ interface ViewportSize {
   height: number;
 }
 
-/** 将比例坐标转换为像素矩形 */
+/** 将比例坐标转换为整数像素矩形 */
 function toPixelRect(rect: DesktopRect, vp: ViewportSize): PixelRect {
   return {
     x: Math.round(rect.xPct * vp.width),
@@ -42,26 +48,10 @@ export function desktopRectsOverlap(
   a: DesktopRect,
   b: DesktopRect,
   vp: ViewportSize,
-  gap = CARD_GAP,
+  gap = GAP,
 ): boolean {
   if (a.page !== undefined && b.page !== undefined && a.page !== b.page) return false;
   return intersects(toPixelRect(a, vp), toPixelRect(b, vp), gap);
-}
-
-export interface SafeInsets {
-  top?: number;
-  bottom?: number;
-  left?: number;
-  right?: number;
-}
-
-export function resolveSafeInsets(safeInsets?: SafeInsets): Required<SafeInsets> {
-  return {
-    top: Math.max(8, Math.round(safeInsets?.top ?? 24)),
-    bottom: Math.max(8, Math.round(safeInsets?.bottom ?? 24)),
-    left: Math.max(8, Math.round(safeInsets?.left ?? 24)),
-    right: Math.max(8, Math.round(safeInsets?.right ?? 24)),
-  };
 }
 
 export interface SlotBounds {
@@ -73,53 +63,94 @@ export interface SlotBounds {
   safeInsets?: SafeInsets;
 }
 
-/** 从指定区间右侧向左侧扫描不重叠的桌面空位（按 16px 栅格步进，避免跳过窄栏空隙） */
+/** 从指定区间右侧向左侧扫描不重叠的桌面空位（严格对齐节距栅格 PITCH 与间距 GAP，不改变尺寸） */
 export function findEmptyDesktopSlot(
   existingCards: CardInstance[],
   desiredSize: { width: number; height: number },
   vp: ViewportSize,
   bounds?: SlotBounds,
 ): DesktopRect {
+  const frame = computeGridFrame(vp, bounds?.safeInsets);
+  const safeVp: ViewportSize = {
+    width: frame.viewportWidth,
+    height: frame.viewportHeight,
+  };
+  const desiredW =
+    Number.isFinite(desiredSize.width) && desiredSize.width > 0
+      ? desiredSize.width
+      : spanToPx(8);
+  const desiredH =
+    Number.isFinite(desiredSize.height) && desiredSize.height > 0
+      ? desiredSize.height
+      : spanToPx(7);
+
   const occupied = existingCards
     .filter((c) => !c.hidden)
-    .map((c) => toPixelRect(c.desktopLayout, vp));
+    .map((c) => toPixelRect(c.desktopLayout, safeVp))
+    .filter(
+      (rect) =>
+        Number.isFinite(rect.x) &&
+        Number.isFinite(rect.y) &&
+        Number.isFinite(rect.w) &&
+        Number.isFinite(rect.h) &&
+        rect.w > 0 &&
+        rect.h > 0,
+    );
 
-  const insets = resolveSafeInsets(bounds?.safeInsets);
-  const minX =
-    bounds?.minX !== undefined
-      ? Math.max(insets.left, Math.ceil(bounds.minX / GRID_STEP) * GRID_STEP)
-      : insets.left;
-  const maxRight =
-    bounds?.maxRight !== undefined ? bounds.maxRight : vp.width;
-  const maxX = Math.max(minX, maxRight - desiredSize.width - insets.right);
-  const maxY = Math.max(insets.top, vp.height - desiredSize.height - insets.bottom);
-  const alignedMaxX = Math.max(minX, Math.floor(maxX / GRID_STEP) * GRID_STEP);
+  // 先对 minX 取整再算列下界，避免 xPct 6 位小数还原产生 0.0002px 舍入误差导致多缩 1 列；
+  // 当显式传入跨页 SlotBounds（如第 2 页 minX >= vp.width）时保留其真实列区间，不被单页宽截断
+  const hasExplicitMinX = bounds?.minX !== undefined && Number.isFinite(bounds.minX);
+  const hasExplicitMaxRight =
+    bounds?.maxRight !== undefined && Number.isFinite(bounds.maxRight);
+  const minCol = hasExplicitMinX
+    ? Math.max(0, Math.ceil((Math.round(bounds!.minX!) - frame.originX) / PITCH))
+    : 0;
+  const maxRight = hasExplicitMaxRight
+    ? Math.min(bounds!.maxRight!, frame.originX + 32768)
+    : frame.originX + frame.contentWidth;
+  const maxCol = Math.max(
+    minCol,
+    Math.floor((maxRight - desiredW - frame.originX) / PITCH),
+  );
+  const maxRow = Math.max(
+    0,
+    Math.floor((frame.contentHeight - desiredH) / PITCH),
+  );
 
-  for (let x = alignedMaxX; x >= minX; x -= GRID_STEP) {
-    for (let y = insets.top; y <= maxY; y += GRID_STEP * 2) {
+  for (let col = maxCol; col >= minCol; col -= 1) {
+    const x = frame.originX + col * PITCH;
+    for (let row = 0; row <= maxRow; row += 1) {
+      const y = frame.originY + row * PITCH;
       const candidate: PixelRect = {
         x,
         y,
-        w: desiredSize.width,
-        h: desiredSize.height,
+        w: desiredW,
+        h: desiredH,
       };
-      if (!occupied.some((rect) => intersects(candidate, rect, CARD_GAP))) {
+      if (!occupied.some((rect) => intersects(candidate, rect, GAP))) {
         return {
-          xPct: Number((x / vp.width).toFixed(4)),
-          yPct: Number((y / vp.height).toFixed(4)),
-          width: desiredSize.width,
-          height: desiredSize.height,
+          col,
+          row,
+          xPct: Number((x / frame.viewportWidth).toFixed(6)),
+          yPct: Number((y / frame.viewportHeight).toFixed(6)),
+          canvasY: y,
+          width: desiredW,
+          height: desiredH,
         };
       }
     }
   }
 
-  // 兜底返回扫描区左上角（如当前页右栏起点），不落入左栏固定区
+  // 兜底返回扫描区左上角栅格点（如当前页右栏起点），不落入左栏固定区
+  const fallbackX = frame.originX + minCol * PITCH;
   return {
-    xPct: Number((minX / vp.width).toFixed(4)),
-    yPct: Number((insets.top / vp.height).toFixed(4)),
-    width: desiredSize.width,
-    height: desiredSize.height,
+    col: minCol,
+    row: 0,
+    xPct: Number((fallbackX / frame.viewportWidth).toFixed(6)),
+    yPct: Number((frame.originY / frame.viewportHeight).toFixed(6)),
+    canvasY: frame.originY,
+    width: desiredW,
+    height: desiredH,
   };
 }
 
@@ -162,7 +193,7 @@ export function reorderDrawerCards(
   }));
 }
 
-/** 将可见桌面卡片依次对齐到不重叠的网格空位，隐藏卡片保持原位 */
+/** 将可见桌面卡片依次对齐到不重叠的网格空位，隐藏卡片保持原位，不改变尺寸 */
 export function autoAlignDesktopCards(
   cards: CardInstance[],
   vp: ViewportSize,
@@ -186,7 +217,10 @@ export function autoAlignDesktopCards(
 
     placed.push({
       ...card,
-      desktopLayout: slot,
+      desktopLayout: {
+        ...card.desktopLayout,
+        ...slot,
+      },
     });
   }
 

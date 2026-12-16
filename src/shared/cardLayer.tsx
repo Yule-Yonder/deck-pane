@@ -1,6 +1,7 @@
-// 桌面卡片层级栈与分页上下文：置顶层级、右栏分页坐标基准与跨页移动回调
-import { createContext, useContext } from "react";
+// 桌面卡片层级栈与分页上下文：置顶层级、右栏分页坐标基准、安全边距与实时拖拽/缩放协作回调
+import { createContext, useCallback, useContext, useMemo } from "react";
 import type { RelativeHitShape } from "./hitShapes";
+import type { SafeInsets } from "./layoutTokens";
 
 export interface CardLayerContextValue {
   /** 获取指定卡片当前 z-index；未提供时回退默认层级 */
@@ -9,6 +10,12 @@ export interface CardLayerContextValue {
   bringToFront: (cardId: string) => void;
   /** 右栏分页视口左边界（px），供绝对定位卡片换算页内偏移 */
   paneLeftPx?: number;
+  /** 桌面安全边距（含顶部环境时钟/底部胶囊控制岛避让），确保手拖/缩放与自动布局共用同一坐标系 */
+  safeInsets?: SafeInsets;
+  /** 当前正在拖动位置的卡片 ID（用于让其他卡片平滑过渡让位，拖动卡本身保持零延迟跟手） */
+  draggingCardId?: string | null;
+  /** 当前处于“空间不足无法放下、松手将弹回原位”状态的拖动卡 ID */
+  dragInvalidCardId?: string | null;
   /** 当前总页数（桌面分页态提供） */
   pageCount?: number;
   /** 允许的最大页数上限 */
@@ -25,6 +32,16 @@ export interface CardLayerContextValue {
   onDragEdgeFlip?: (direction: -1 | 1) => boolean;
   /** 异形卡片通过 Bridge 上报自定义相对命中几何形状时触发 */
   onShapedHitChange?: (cardId: string, shapes: RelativeHitShape[]) => void;
+  /** 缩放硬阻挡回调：传入上一合法跨度与期望跨度，返回不与同页邻居重叠的合法跨度 */
+  resolveResizeBounds?: (
+    cardId: string,
+    prevSpan: { colSpan: number; rowSpan: number },
+    desiredSpan: { colSpan: number; rowSpan: number },
+    limits: {
+      minSpan: { colSpan: number; rowSpan: number };
+      maxSpan: { colSpan: number; rowSpan: number };
+    },
+  ) => { colSpan: number; rowSpan: number };
 }
 
 const DEFAULT_CONTEXT: CardLayerContextValue = {
@@ -41,23 +58,101 @@ export const CardLayerProvider = CardLayerContext.Provider;
  */
 export function useCardLayer(cardId: string) {
   const ctx = useContext(CardLayerContext);
-  const isFixed = ctx.isFixedCard ? ctx.isFixedCard(cardId) : false;
-  return {
-    zIndex: ctx.getCardZIndex(cardId),
-    bringToFront: () => ctx.bringToFront(cardId),
-    paneLeftPx: ctx.paneLeftPx ?? 0,
-    isFixed,
-    pageCount: ctx.pageCount ?? 1,
-    maxPages: ctx.maxPages ?? 4,
-    currentPage: ctx.currentPage ?? 0,
-    onMoveCardToPage:
-      !isFixed && ctx.onMoveCardToPage
-        ? (targetPage: number) => ctx.onMoveCardToPage!(cardId, targetPage)
+  const {
+    getCardZIndex,
+    bringToFront: ctxBringToFront,
+    paneLeftPx = 0,
+    safeInsets,
+    draggingCardId = null,
+    dragInvalidCardId,
+    pageCount = 1,
+    maxPages = 4,
+    currentPage = 0,
+    isFixedCard,
+    onMoveCardToPage: ctxMoveCardToPage,
+    onDragEdgeHint: ctxDragEdgeHint,
+    onDragEdgeFlip: ctxDragEdgeFlip,
+    onShapedHitChange: ctxShapedHitChange,
+    resolveResizeBounds: ctxResolveResizeBounds,
+  } = ctx;
+
+  const isFixed = isFixedCard ? isFixedCard(cardId) : false;
+  const zIndex = getCardZIndex(cardId);
+  const isDragInvalid = dragInvalidCardId === cardId;
+
+  const bringToFront = useCallback(
+    () => ctxBringToFront(cardId),
+    [ctxBringToFront, cardId],
+  );
+
+  const onMoveCardToPage = useMemo(
+    () =>
+      !isFixed && ctxMoveCardToPage
+        ? (targetPage: number) => ctxMoveCardToPage(cardId, targetPage)
         : undefined,
-    onDragEdgeHint: !isFixed ? ctx.onDragEdgeHint : undefined,
-    onDragEdgeFlip: !isFixed ? ctx.onDragEdgeFlip : undefined,
-    onShapedHitChange: ctx.onShapedHitChange
-      ? (shapes: RelativeHitShape[]) => ctx.onShapedHitChange!(cardId, shapes)
-      : undefined,
-  };
+    [isFixed, ctxMoveCardToPage, cardId],
+  );
+
+  const onDragEdgeHint = !isFixed ? ctxDragEdgeHint : undefined;
+  const onDragEdgeFlip = !isFixed ? ctxDragEdgeFlip : undefined;
+
+  const onShapedHitChange = useMemo(
+    () =>
+      ctxShapedHitChange
+        ? (shapes: RelativeHitShape[]) => ctxShapedHitChange(cardId, shapes)
+        : undefined,
+    [ctxShapedHitChange, cardId],
+  );
+
+  const resolveResizeBounds = useMemo(
+    () =>
+      ctxResolveResizeBounds
+        ? (
+            prevSpan: { colSpan: number; rowSpan: number },
+            desiredSpan: { colSpan: number; rowSpan: number },
+            limits: {
+              minSpan: { colSpan: number; rowSpan: number };
+              maxSpan: { colSpan: number; rowSpan: number };
+            },
+          ) => ctxResolveResizeBounds(cardId, prevSpan, desiredSpan, limits)
+        : undefined,
+    [ctxResolveResizeBounds, cardId],
+  );
+
+  return useMemo(
+    () => ({
+      zIndex,
+      bringToFront,
+      paneLeftPx,
+      safeInsets,
+      draggingCardId,
+      isDragInvalid,
+      isFixed,
+      pageCount,
+      maxPages,
+      currentPage,
+      onMoveCardToPage,
+      onDragEdgeHint,
+      onDragEdgeFlip,
+      onShapedHitChange,
+      resolveResizeBounds,
+    }),
+    [
+      zIndex,
+      bringToFront,
+      paneLeftPx,
+      safeInsets,
+      draggingCardId,
+      isDragInvalid,
+      isFixed,
+      pageCount,
+      maxPages,
+      currentPage,
+      onMoveCardToPage,
+      onDragEdgeHint,
+      onDragEdgeFlip,
+      onShapedHitChange,
+      resolveResizeBounds,
+    ],
+  );
 }

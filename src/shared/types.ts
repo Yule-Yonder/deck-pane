@@ -46,13 +46,21 @@ export interface DesktopRect {
   page?: number;
   /** 页内画布纵坐标（逻辑像素），允许超出当前视口 */
   canvasY?: number;
+  /** 栅格列起点（0-based，像素 X = originX + col * PITCH） */
+  col?: number;
+  /** 栅格行起点（0-based，像素 Y = originY + row * PITCH） */
+  row?: number;
+  /** 栅格列跨度（像素宽 = colSpan * PITCH - GAP） */
+  colSpan?: number;
+  /** 栅格行跨度（像素高 = rowSpan * PITCH - GAP） */
+  rowSpan?: number;
   /** 相对工作区宽度的比例 0..1 */
   xPct: number;
   /** 相对工作区高度的比例 0..1 */
   yPct: number;
-  /** 像素宽度，按微网格 16px 对齐 */
+  /** 像素宽度，按节距栅格 n * PITCH - GAP 对齐 */
   width: number;
-  /** 像素高度 */
+  /** 像素高度，按节距栅格 n * PITCH - GAP 对齐 */
   height: number;
 }
 
