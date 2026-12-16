@@ -3,7 +3,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
-import type { CardInstance, PrivacyDomain, PrivacySettings, PrivacySnapshot } from "./types";
+import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, PrivacyDomain, PrivacySettings, PrivacySnapshot } from "./types";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
@@ -444,6 +444,10 @@ export interface IpcEventMap {
   "drawer:shown": boolean;
   "settings:navigate-tab": string;
   "ui:open-backup": void;
+  /** 应用在线更新状态变化快照 */
+  "app:update-state": AppUpdateSnapshot;
+  /** 应用在线更新下载进度 */
+  "app:update-progress": AppUpdateProgress;
 }
 
 /** 判断当前是否处于 Tauri WebView 运行时环境中 */
@@ -1853,4 +1857,55 @@ export function listenPluginsChanged(
   handler: (payload: IpcEventMap["plugin:plugins-changed"]) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("plugin:plugins-changed", handler);
+}
+
+const DEFAULT_APP_RELEASES_URL =
+  "https://github.com/lylyuanliang/deck-pane/releases/latest";
+
+function fallbackAppUpdateSnapshot(): AppUpdateSnapshot {
+  return {
+    currentVersion: "0.0.0",
+    installMode: "portable",
+    status: "idle",
+    latestVersion: null,
+    notes: null,
+    pubDate: null,
+    releaseUrl: DEFAULT_APP_RELEASES_URL,
+    checkedAt: null,
+    error: null,
+  };
+}
+
+/** 读取当前应用更新状态快照（读取内存态或 24 小时磁盘缓存，不发网络请求） */
+export function getAppUpdateSnapshot(): Promise<AppUpdateSnapshot> {
+  return safeInvoke(
+    "get_app_update_snapshot",
+    undefined,
+    fallbackAppUpdateSnapshot,
+  );
+}
+
+/** 主动检查应用更新（force=true 时绕过 24 小时冷却直接请求 GitHub Releases） */
+export function checkAppUpdate(force = true): Promise<AppUpdateSnapshot> {
+  return safeInvoke("check_app_update", { force }, () => ({
+    ...fallbackAppUpdateSnapshot(),
+    status: "up_to_date",
+  }));
+}
+
+/** 下载、验证签名并安装应用更新（仅 NSIS 安装版可用，完成后将退出当前进程） */
+export function downloadAndInstallAppUpdate(): Promise<void> {
+  return safeInvoke("download_and_install_app_update", undefined, () => undefined);
+}
+
+export function listenAppUpdateState(
+  handler: (payload: IpcEventMap["app:update-state"]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("app:update-state", handler);
+}
+
+export function listenAppUpdateProgress(
+  handler: (payload: IpcEventMap["app:update-progress"]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("app:update-progress", handler);
 }

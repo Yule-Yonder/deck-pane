@@ -147,6 +147,42 @@ export interface DockSettings {
   fontFamily?: string;
   /** 全局字号缩放（0.85 ~ 1.30，步进 0.05） */
   fontScale?: number;
+  /** 启动后低频静默检查应用更新开关（默认 true，24 小时冷却） */
+  autoCheckUpdates?: boolean;
+  /** 用户点“跳过此版本”的应用版本号（隐藏设置小红点） */
+  ignoredAppVersion?: string | null;
+}
+
+/** 应用安装形态 */
+export type AppInstallMode = "installed" | "portable";
+
+/** 应用在线更新状态 */
+export type AppUpdateStatus =
+  | "idle"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "error";
+
+/** 应用更新状态快照 */
+export interface AppUpdateSnapshot {
+  currentVersion: string;
+  installMode: AppInstallMode;
+  status: AppUpdateStatus;
+  latestVersion: string | null;
+  notes: string | null;
+  pubDate: string | null;
+  releaseUrl: string;
+  checkedAt: number | null;
+  error: string | null;
+}
+
+/** 应用更新下载进度 */
+export interface AppUpdateProgress {
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
 }
 
 /** 提醒设置的前端视图（与 Rust 侧 ReminderSettings 对齐） */

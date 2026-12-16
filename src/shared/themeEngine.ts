@@ -236,6 +236,8 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   ignoredPluginVersions: {},
   fontFamily: "",
   fontScale: 1,
+  autoCheckUpdates: true,
+  ignoredAppVersion: null,
   enabledPlugins: [
     "builtin.themes",
     "builtin.clipboard",

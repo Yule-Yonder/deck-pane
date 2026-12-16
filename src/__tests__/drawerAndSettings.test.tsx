@@ -10,8 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoadedPlugin, PluginUpdateInfo } from "../shared/ipc";
-import type { CardInstance } from "../shared/types";
-import type { DockSettings } from "../shared/types";
+import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, DockSettings } from "../shared/types";
 import { DrawerApp } from "../windows/DrawerApp";
 import { SettingsApp } from "../windows/SettingsApp";
 
@@ -75,6 +74,16 @@ const ipcMocks = vi.hoisted(() => ({
   listenEvent: vi.fn(),
   reminderCreateTest: vi.fn(async () => "rem-test"),
   listSystemFonts: vi.fn(async (): Promise<string[]> => []),
+  getAppUpdateSnapshot: vi.fn<() => Promise<AppUpdateSnapshot>>(),
+  checkAppUpdate: vi.fn<(force?: boolean) => Promise<AppUpdateSnapshot>>(),
+  downloadAndInstallAppUpdate: vi.fn(async () => undefined),
+  listenAppUpdateState: vi.fn(
+    async (_cb: (snap: AppUpdateSnapshot) => void) => () => {},
+  ),
+  listenAppUpdateProgress: vi.fn(
+    async (_cb: (prog: AppUpdateProgress) => void) => () => {},
+  ),
+  openExternalUrl: vi.fn(async () => undefined),
 }));
 
 vi.mock("../shared/ipc", () => ({
@@ -133,6 +142,12 @@ vi.mock("../shared/ipc", () => ({
   listenEvent: ipcMocks.listenEvent,
   reminderCreateTest: ipcMocks.reminderCreateTest,
   listSystemFonts: ipcMocks.listSystemFonts,
+  getAppUpdateSnapshot: ipcMocks.getAppUpdateSnapshot,
+  checkAppUpdate: ipcMocks.checkAppUpdate,
+  downloadAndInstallAppUpdate: ipcMocks.downloadAndInstallAppUpdate,
+  listenAppUpdateState: ipcMocks.listenAppUpdateState,
+  listenAppUpdateProgress: ipcMocks.listenAppUpdateProgress,
+  openExternalUrl: ipcMocks.openExternalUrl,
 }));
 
 const baseSettings: DockSettings = {
@@ -315,6 +330,32 @@ function setupDefaultMocks(
   ipcMocks.listNotes.mockResolvedValue([]);
   ipcMocks.listVaultEntries.mockResolvedValue([]);
   ipcMocks.listenCardsUpdated.mockResolvedValue(() => {});
+  ipcMocks.getAppUpdateSnapshot.mockResolvedValue({
+    currentVersion: "1.2.0",
+    installMode: "installed",
+    status: "up_to_date",
+    latestVersion: null,
+    notes: null,
+    pubDate: null,
+    releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
+    checkedAt: 1700000000,
+    error: null,
+  });
+  ipcMocks.checkAppUpdate.mockResolvedValue({
+    currentVersion: "1.2.0",
+    installMode: "installed",
+    status: "up_to_date",
+    latestVersion: null,
+    notes: null,
+    pubDate: null,
+    releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
+    checkedAt: 1700000100,
+    error: null,
+  });
+  ipcMocks.downloadAndInstallAppUpdate.mockResolvedValue(undefined);
+  ipcMocks.listenAppUpdateState.mockResolvedValue(() => {});
+  ipcMocks.listenAppUpdateProgress.mockResolvedValue(() => {});
+  ipcMocks.openExternalUrl.mockResolvedValue(undefined);
   ipcMocks.listenSettingsUpdated.mockResolvedValue(() => {});
   ipcMocks.listenPluginsUpdated.mockResolvedValue(() => {});
   ipcMocks.listenHotkeyNewCard.mockResolvedValue(() => {});
@@ -1361,5 +1402,115 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
         expect.objectContaining({ orbStyle: "auto" }),
       );
     });
+  });
+
+  it("NSIS 安装版发现新版本时展示小红点、支持下载进度条与跳过版本消除红点", async () => {
+    let emitState: ((snap: AppUpdateSnapshot) => void) | undefined;
+    let emitProgress: ((prog: AppUpdateProgress) => void) | undefined;
+    ipcMocks.listenAppUpdateState.mockImplementation(async (cb) => {
+      emitState = cb;
+      return () => {};
+    });
+    ipcMocks.listenAppUpdateProgress.mockImplementation(async (cb) => {
+      emitProgress = cb;
+      return () => {};
+    });
+    ipcMocks.getAppUpdateSnapshot.mockResolvedValue({
+      currentVersion: "1.2.0",
+      installMode: "installed",
+      status: "available",
+      latestVersion: "1.3.0",
+      notes: "- 修复在线更新稳定性",
+      pubDate: "2026-12-16T00:00:00Z",
+      releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.3.0",
+      checkedAt: 1700000000,
+      error: null,
+    });
+
+    render(<SettingsApp />);
+
+    expect(await screen.findByTestId("nav-general-update-dot")).toBeInTheDocument();
+    expect(screen.getByTestId("app-install-mode-badge")).toHaveTextContent("NSIS 安装版");
+    expect(screen.getByTestId("app-update-available-box")).toHaveTextContent("v1.3.0");
+    expect(screen.getByTestId("app-update-available-box")).toHaveTextContent("修复在线更新稳定性");
+
+    // 跳过此版本：保存 ignoredAppVersion 并立即隐藏侧边栏红点
+    fireEvent.click(screen.getByTestId("skip-app-update-btn"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ignoredAppVersion: "1.3.0" }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("nav-general-update-dot")).toBeNull();
+    });
+
+    // 关闭启动静默检查开关
+    fireEvent.click(screen.getByTestId("auto-check-updates-toggle"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ autoCheckUpdates: false }),
+      );
+    });
+
+    // 点击立即更新并接收后端下载进度推送
+    fireEvent.click(screen.getByTestId("install-app-update-btn"));
+    expect(ipcMocks.downloadAndInstallAppUpdate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      emitState?.({
+        currentVersion: "1.2.0",
+        installMode: "installed",
+        status: "downloading",
+        latestVersion: "1.3.0",
+        notes: "- 修复在线更新稳定性",
+        pubDate: "2026-12-16T00:00:00Z",
+        releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.3.0",
+        checkedAt: 1700000000,
+        error: null,
+      });
+      emitProgress?.({ downloaded: 64, total: 100, percent: 64 });
+    });
+
+    expect(screen.getByTestId("app-update-progress-bar")).toHaveTextContent("64%");
+  });
+
+  it("绿色便携版检测到新版本时提示不支持原地更新并引导跳转 Releases 下载页", async () => {
+    const portableAvailable: AppUpdateSnapshot = {
+      currentVersion: "1.2.0",
+      installMode: "portable",
+      status: "available",
+      latestVersion: "1.4.0",
+      notes: "- 便携版说明",
+      pubDate: null,
+      releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.4.0",
+      checkedAt: 1700000000,
+      error: null,
+    };
+    ipcMocks.getAppUpdateSnapshot.mockResolvedValue({
+      currentVersion: "1.2.0",
+      installMode: "portable",
+      status: "idle",
+      latestVersion: null,
+      notes: null,
+      pubDate: null,
+      releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
+      checkedAt: null,
+      error: null,
+    });
+    ipcMocks.checkAppUpdate.mockResolvedValue(portableAvailable);
+
+    render(<SettingsApp />);
+
+    expect(await screen.findByTestId("app-install-mode-badge")).toHaveTextContent("绿色便携版");
+    fireEvent.click(screen.getByTestId("check-app-update-btn"));
+
+    expect(await screen.findByTestId("portable-update-disabled-notice")).toBeInTheDocument();
+    expect(screen.queryByTestId("install-app-update-btn")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("open-app-release-url-btn"));
+    expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.4.0",
+    );
   });
 });
