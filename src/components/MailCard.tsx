@@ -628,6 +628,8 @@ export function MailCard({
   activeFolderRef.current = activeNav === "sent" ? "sent" : "inbox";
   const sentSyncedOnceRef = useRef(false);
   const overviewSeqRef = useRef(0);
+  const syncSeqRef = useRef(0);
+  const missedAutoSyncRef = useRef(false);
   const [contactSearchQuery, setContactSearchQuery] = useState("");
   const [errorTip, setErrorTip] = useState<string | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
@@ -775,7 +777,8 @@ export function MailCard({
   /* ---------- 手动 / 定时同步（隐私锁锁定期间仍可后台拉取收件箱未读计数） ---------- */
   const handleSync = useCallback(
     async (targetAccountId: string | null, folderOverride?: MailFolder) => {
-      const seq = ++overviewSeqRef.current;
+      const syncSeq = ++syncSeqRef.current;
+      missedAutoSyncRef.current = false;
       setSyncBusy(true);
       setErrorTip(null);
       const targetFolder: MailFolder = privacyLockedRef.current
@@ -787,26 +790,36 @@ export function MailCard({
             ? await syncMailAccounts(targetAccountId, fetchLimit, "sent")
             : await syncMailAccounts(targetAccountId, fetchLimit);
         if (snapshot && Array.isArray(snapshot.accounts)) {
-          const normalized = normalizeOverview(snapshot);
-          if (privacyLockedRef.current && normalized.messages.length > 0) {
-            normalized.messages = [];
-          }
-          if (!folderOverride || folderOverride === activeFolderRef.current) {
+          // 仅当本次同步仍为最新请求且目标文件夹与当前视图一致时才写回，避免慢同步切夹串数据；
+          // 写回前推进 overviewSeqRef，使在途的旧 reloadOverview 缓存无法反向覆写新同步结果。
+          if (syncSeq === syncSeqRef.current && targetFolder === activeFolderRef.current) {
+            const normalized = normalizeOverview(snapshot);
+            if (privacyLockedRef.current && normalized.messages.length > 0) {
+              normalized.messages = [];
+            }
+            overviewSeqRef.current += 1;
             setOverview(normalized);
           }
-        } else {
+        } else if (syncSeq === syncSeqRef.current) {
           await refreshRef.current();
         }
       } catch (err) {
-        if (seq === overviewSeqRef.current) {
+        if (syncSeq === syncSeqRef.current) {
           setErrorTip(errorText(err, "同步邮件失败"));
         }
       } finally {
-        setSyncBusy(false);
+        if (syncSeq === syncSeqRef.current) {
+          setSyncBusy(false);
+        }
       }
     },
     [fetchLimit],
   );
+
+  const handleSyncRef = useRef(handleSync);
+  handleSyncRef.current = handleSync;
+  const autoSyncMinutesRef = useRef(autoSyncMinutes);
+  autoSyncMinutesRef.current = autoSyncMinutes;
 
   // 解锁瞬间自动拉取当前文件夹列表与草稿（无需等切屏或手动点刷新）
   const prevPrivacyLockedRef = useRef(privacy.locked);
@@ -817,27 +830,33 @@ export function MailCard({
     prevPrivacyLockedRef.current = privacy.locked;
   }, [privacy.locked]);
 
-  // autoSyncMinutes > 0 时：启动约 3 秒先静默收件一次，再按配置间隔定期同步，卸载或配置为 0 时清理定时器
+  // autoSyncMinutes > 0 时：启动约 3 秒先静默收件一次，再按配置间隔定期同步，卸载或配置为 0 时清理定时器。
+  // 若启动或定时触发时窗口处于隐藏态（document.hidden），记录 missedAutoSyncRef，待恢复可见/打开抽屉时立即补拉一次。
   const initialAutoSyncDoneRef = useRef(false);
   useEffect(() => {
     if (autoSyncMinutes <= 0) {
+      missedAutoSyncRef.current = false;
       return undefined;
     }
     let startupTimer: number | null = null;
     if (!initialAutoSyncDoneRef.current) {
-      initialAutoSyncDoneRef.current = true;
       startupTimer = window.setTimeout(() => {
-        if (!document.hidden) {
-          void handleSync(null);
+        if (document.hidden) {
+          missedAutoSyncRef.current = true;
+          return;
         }
+        initialAutoSyncDoneRef.current = true;
+        void handleSync(null);
       }, 3_000);
     }
     const timer = window.setInterval(() => {
       // 低内存红线：窗口不可见（最小化 / 被遮挡 / 抽屉已收起）时跳过后台拉取，
-      // 避免无谓的 IMAP 连接、TLS 握手与保险箱解密开销
+      // 避免无谓的 IMAP 连接、TLS 握手与保险箱解密开销；切回前台时再补一次同步。
       if (document.hidden) {
+        missedAutoSyncRef.current = true;
         return;
       }
+      initialAutoSyncDoneRef.current = true;
       void handleSync(null);
     }, autoSyncMinutes * 60_000);
     return () => {
@@ -856,9 +875,26 @@ export function MailCard({
         void refreshRef.current();
       }
     };
+    const triggerMissedSyncIfNeeded = () => {
+      if (!active || document.hidden) {
+        return;
+      }
+      if (autoSyncMinutesRef.current > 0 && missedAutoSyncRef.current) {
+        missedAutoSyncRef.current = false;
+        initialAutoSyncDoneRef.current = true;
+        void handleSyncRef.current(null);
+      }
+    };
     const handleVisibility = () => {
       if (active && !document.hidden) {
         void refreshRef.current();
+        triggerMissedSyncIfNeeded();
+      }
+    };
+    const handleDrawerShown = () => {
+      if (active) {
+        void refreshRef.current();
+        triggerMissedSyncIfNeeded();
       }
     };
     window.addEventListener("focus", syncLatest);
@@ -889,7 +925,7 @@ export function MailCard({
       }
     };
     bind(() => listenMailUpdated(syncLatest));
-    bind(() => listenDrawerShown(syncLatest));
+    bind(() => listenDrawerShown(handleDrawerShown));
 
     return () => {
       active = false;
@@ -2416,6 +2452,53 @@ export function MailCard({
     );
   };
 
+  const renderAccountErrorBanners = () => {
+    const scopeAccounts = activeAccountId
+      ? overview.accounts.filter((account) => account.id === activeAccountId)
+      : overview.accounts;
+    const failedAccounts = scopeAccounts.filter(
+      (account) => Boolean(account.lastError && account.lastError.trim()),
+    );
+    if (failedAccounts.length === 0) {
+      return null;
+    }
+    return (
+      <div data-testid="mail-account-error-banner" className="space-y-1">
+        {failedAccounts.map((account) => (
+          <div
+            key={account.id}
+            className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 td-error-surface text-[0.625rem]"
+          >
+            <div className="min-w-0 flex-1 break-words leading-relaxed">
+              <span className="font-semibold">{account.label} 同步失败：</span>
+              <span>{account.lastError}</span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={syncBusy}
+                onClick={() => void handleSync(account.id)}
+                className="px-1.5 py-0.5 rounded td-surface-hover text-[0.625rem] font-medium disabled:opacity-60"
+              >
+                重试
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleEditAccount(account);
+                  setSettingsOpen(true);
+                }}
+                className="px-1.5 py-0.5 rounded td-surface-hover text-[0.625rem] font-medium"
+              >
+                设置
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   const renderContent = () => {
     // 私密门禁优先于保险箱锁定：锁定期间正文组件不挂载，但保留未读计数提示引导解锁
     if (privacy.locked) {
@@ -2493,6 +2576,7 @@ export function MailCard({
         ) : (
           <>
             {renderAccountTabs(activeNav === "inbox")}
+            {renderAccountErrorBanners()}
             {overview.messages.length === 0 ? (
               <button
                 type="button"
@@ -2578,7 +2662,13 @@ export function MailCard({
                 }
                 return;
               }
-              setCompactMailboxOpen((previous) => !previous);
+              const next = !compactMailboxOpen;
+              setCompactMailboxOpen(next);
+              if (next && autoSyncMinutesRef.current > 0 && missedAutoSyncRef.current) {
+                missedAutoSyncRef.current = false;
+                initialAutoSyncDoneRef.current = true;
+                void handleSyncRef.current(null);
+              }
             }}
             onCompose={() =>
               openComposeWindow({
@@ -2915,13 +3005,19 @@ export function MailCard({
                         </div>
                         <div className="text-[0.625rem] truncate text-[var(--td-text-muted)]">
                           {PROVIDER_PRESETS[account.provider]?.label ?? account.provider} ·{" "}
-                          {account.protocol === "exchange" ? "Exchange EWS" : "IMAP"} ·{" "}
-                          {account.imapHost}:{account.imapPort} ·{" "}
-                          {account.protocol === "exchange"
-                            ? account.tlsMode === "ssl_no_host"
-                              ? "https (忽略证书域名)"
-                              : "https"
-                            : account.tlsMode}
+                          {account.provider === "gmail" && account.authType === "oauth2" ? (
+                            <>Gmail API · HTTPS 443</>
+                          ) : (
+                            <>
+                              {account.protocol === "exchange" ? "Exchange EWS" : "IMAP"} ·{" "}
+                              {account.imapHost}:{account.imapPort} ·{" "}
+                              {account.protocol === "exchange"
+                                ? account.tlsMode === "ssl_no_host"
+                                  ? "https (忽略证书域名)"
+                                  : "https"
+                                : account.tlsMode}
+                            </>
+                          )}
                         </div>
                         {account.lastError && (
                           <div className="text-[0.625rem] break-words text-[var(--td-danger)]">
@@ -3110,7 +3206,7 @@ export function MailCard({
                         {draft.provider === "qq"
                           ? "QQ 邮箱请先在网页端「设置 → 账号与安全 → 安全设置」开启 IMAP/SMTP 服务，并填入生成的 16 位授权码（不是 QQ 登录密码）。"
                           : draft.provider === "gmail"
-                            ? "Gmail 请开启两步验证后在 Google 账号安全设置生成 16 位「应用专用密码」，或将下方登录方式切为 OAuth2 浏览器授权。"
+                            ? "应用专用密码走 IMAP 993 / SMTP 465；若代理节点封禁 993 端口，请将下方登录方式切为「OAuth2（HTTPS 443）」。"
                             : draft.provider === "163"
                               ? "163 邮箱需先在网页端开启 IMAP/SMTP 服务，并填入生成的授权码（不是登录密码）。"
                               : "企业邮箱填登录密码或专用密码；若为 Exchange 内网可切换下方 EWS 协议。"}
@@ -3132,8 +3228,8 @@ export function MailCard({
                         }
                         className={INPUT_CLASS}
                       >
-                        <option value="password">密码 / 授权码</option>
-                        <option value="oauth2">OAuth2（仅 Gmail）</option>
+                        <option value="password">应用专用密码（IMAP 993 / SMTP 465）</option>
+                        <option value="oauth2">OAuth2（推荐 · 走 HTTPS 443）</option>
                       </select>
                     </label>
                   )}
@@ -3152,8 +3248,8 @@ export function MailCard({
                         }
                         className={INPUT_CLASS}
                       >
-                        <option value="password">密码 / 授权码</option>
-                        <option value="oauth2">OAuth2（仅 Gmail）</option>
+                        <option value="password">应用专用密码（IMAP 993 / SMTP 465）</option>
+                        <option value="oauth2">OAuth2（推荐 · 走 HTTPS 443）</option>
                       </select>
                     </label>
                   )}
@@ -3207,7 +3303,7 @@ export function MailCard({
                         />
                       </label>
                       <span className="block text-[0.5625rem] leading-relaxed text-[var(--td-text-muted)]">
-                        在 Google Cloud Console 创建「桌面应用 (Desktop app)」OAuth 2.0 凭据，先点「保存账号」再点「Gmail 授权」完成浏览器登录；收件与 SMTP 发件均已支持 XOAUTH2。
+                        在 Google Cloud Console 启用「Gmail API」并创建「桌面应用 (Desktop app)」OAuth 2.0 凭据，先点「保存账号」再点「Gmail 授权」；授权后收信、读正文与发件全部走 HTTPS 443，不受代理封禁 993/465 邮件端口影响。
                       </span>
                     </>
                   )}
