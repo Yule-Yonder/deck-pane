@@ -326,22 +326,22 @@ input[type="range"] {
 @keyframes td-context-menu-in {
   from {
     opacity: 0;
-    transform: scale(0.95) translateY(-3px);
+    transform: translate3d(0, -3px, 0) scale(0.95);
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes td-context-toast-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -353,7 +353,7 @@ input[type="range"] {
     0 16px 40px rgb(15 23 42 / 0.18),
     0 2px 8px rgb(15 23 42 / 0.08),
     inset 0 1px 0 rgb(255 255 255 / 0.35);
-  animation: td-context-menu-in 110ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: td-context-menu-in 110ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 :root[data-td-scheme="dark"] .td-context-menu {
@@ -1120,10 +1120,10 @@ input[type="range"] {
 
 /* ---------- Theme Pack v2 桌面语义外观分层（仅作用于桌面端，抽屉/设置/弹窗保持实底或高对比） ---------- */
 [data-window="desktop"] [data-td-card] {
+  contain: layout style;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease;
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
 /* 无框极简模式：常态去掉背景与边框，依赖高对比文字投影直接融入壁纸；禁止大面积 backdrop-filter */
@@ -1213,4 +1213,15 @@ input[type="range"] {
 
 [data-window="desktop"] [data-td-card-shell="shaped"][data-td-hit-shape="circle"] {
   border-radius: 9999px !important;
+}
+
+/* 全局减动效无障碍与低算力兜底：统一关闭非必要过渡与关键帧动画 */
+@media (prefers-reduced-motion: reduce) {
+  .td-context-menu,
+  .td-context-toast {
+    animation-duration: 0.01ms !important;
+  }
+  [data-window="desktop"] [data-td-card] {
+    transition-duration: 0.01ms !important;
+  }
 }

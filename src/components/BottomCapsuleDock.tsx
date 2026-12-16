@@ -1,5 +1,5 @@
 // 桌面底部居中胶囊控制岛（Theme Pack v2 原生 Chrome 原语：页码胶囊、快速全折叠、环境时钟开关与主题/布局控制，零 backdrop-filter）
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   ChevronDown,
   Clock,
@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { MAX_DESKTOP_PAGES } from "../shared/pagination";
 import type { PageThumb } from "../shared/pageThumbs";
+import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 
 interface BottomCapsuleDockProps {
   currentPage: number;
@@ -34,6 +35,7 @@ interface BottomCapsuleDockProps {
   onNewCard: () => void;
   onCycleTheme: () => void;
   onAlignDesktop: () => void;
+  onResetRecommendedSizes?: () => void;
   onOpenSettings: () => void;
 }
 
@@ -56,6 +58,7 @@ export function BottomCapsuleDock({
   onNewCard,
   onCycleTheme,
   onAlignDesktop,
+  onResetRecommendedSizes,
   onOpenSettings,
 }: BottomCapsuleDockProps) {
   const [minimized, setMinimized] = useState(false);
@@ -63,23 +66,15 @@ export function BottomCapsuleDock({
   const [hoverPage, setHoverPage] = useState<number | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setMoreOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMoreOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [moreOpen]);
+  const closeMorePopover = useCallback(() => {
+    setMoreOpen(false);
+  }, []);
+
+  useDesktopOutsideDismiss({
+    active: moreOpen,
+    containerRef: rootRef,
+    onDismiss: closeMorePopover,
+  });
 
   const handleWheel = (event: React.WheelEvent) => {
     if (pageCount <= 1 || Math.abs(event.deltaY) < 6) return;
@@ -210,8 +205,22 @@ export function BottomCapsuleDock({
             className="px-2.5 py-1.5 rounded-xl hover:td-surface-hover flex items-center gap-1 cursor-pointer"
           >
             <Grid size={13} />
-            <span>重置布局</span>
+            <span>整理布局</span>
           </button>
+          {onResetRecommendedSizes && (
+            <button
+              type="button"
+              data-testid="dock-action-reset-sizes"
+              onClick={() => {
+                setMoreOpen(false);
+                onResetRecommendedSizes();
+              }}
+              className="px-2.5 py-1.5 rounded-xl hover:td-surface-hover flex items-center gap-1 cursor-pointer"
+            >
+              <Grid size={13} />
+              <span>恢复推荐尺寸</span>
+            </button>
+          )}
           <button
             type="button"
             data-testid="dock-action-cycle-theme"

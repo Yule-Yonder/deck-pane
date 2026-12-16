@@ -640,7 +640,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
         const last = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
         const clk = last?.find((c) => c.id === "desktop-clock-1");
         expect(clk?.hidden).toBe(false);
-        expect(last?.find((c) => c.id === "starter-commands")?.desktopLayout.height).toBe(56);
+        expect(last?.find((c) => c.id === "starter-commands")?.desktopLayout.height).toBe(48);
       });
     } finally {
       Object.defineProperty(window, "innerWidth", { value: origWidth, configurable: true });
@@ -822,7 +822,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
 
       fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
       const compactBtn = screen.getByTestId("orb-action-align-desktop");
-      expect(compactBtn).toHaveAttribute("aria-label", "重置布局");
+      expect(compactBtn).toHaveAttribute("aria-label", "整理布局");
       fireEvent.click(compactBtn);
 
       await waitFor(() => {
@@ -1107,7 +1107,7 @@ describe("CardShell 与 FloatingOrb 交互完善", () => {
       "card-shell-1",
       expect.objectContaining({
         width: 368,
-        height: 352,
+        height: 368,
       }),
       true,
     );
@@ -1730,7 +1730,7 @@ describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", (
       "starter-organizer",
       expect.objectContaining({
         width: 688,
-        height: 512,
+        height: 528,
       }),
       true,
     );

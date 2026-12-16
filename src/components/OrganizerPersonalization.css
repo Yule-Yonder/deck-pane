@@ -2,8 +2,7 @@
   z-index: 12;
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
-  background: rgb(var(--td-scrim-rgb, 12 23 44) / 0.26);
-  backdrop-filter: blur(4px);
+  background: rgb(var(--td-scrim-rgb, 12 23 44) / 0.34);
   container: options / size;
 }
 .organizer-options > section {

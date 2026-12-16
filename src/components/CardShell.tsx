@@ -1,8 +1,24 @@
-// 桌面悬浮卡片通用外壳：毛玻璃样式、拖拽定位（16px 吸附）、悬停显隐操作栏、更多菜单与右下角拖拽缩放
-import { useEffect, useRef, useState } from "react";
+// 桌面悬浮卡片通用外壳：毛玻璃样式、节距栅格拖拽/缩放吸附（32px 节距 / 16px 间距）、悬停显隐操作栏、更多菜单
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useCardLayer } from "../shared/cardLayer";
-import { MAX_DESKTOP_PAGES, PAGE_BAR_RESERVE_PX } from "../shared/pagination";
+import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
+import {
+  computeGridFrame,
+  GAP,
+  MIN_COMPACT_SIZE,
+  MIN_STANDARD_CARD_HEIGHT,
+  MIN_STANDARD_CARD_WIDTH,
+  PAGE_BAR_RESERVE_PX,
+  PITCH,
+  pxToSpan,
+  snapPxToGridCoord,
+  snapSize,
+  spanToPx,
+} from "../shared/layoutTokens";
+import { resolveRightPaneMinCol } from "../shared/gridReflow";
+import { MAX_DESKTOP_PAGES } from "../shared/pagination";
+import { createRafThrottle } from "../shared/rafScheduler";
 import {
   recommendedSizeForCardVariant,
   supportsCompactCardVariant,
@@ -40,8 +56,8 @@ interface Props {
   children: ReactNode;
 }
 
-const MIN_CARD_WIDTH = 224;
-const MIN_CARD_HEIGHT = 176;
+const MIN_CARD_WIDTH = MIN_STANDARD_CARD_WIDTH;
+const MIN_CARD_HEIGHT = MIN_STANDARD_CARD_HEIGHT;
 /** 拖拽卡片靠近左右边缘触发跨页引导与停留自动翻页的像素热区 */
 const DRAG_EDGE_ZONE_PX = 28;
 /** 光标在边缘停留后自动翻页的延迟（ms） */
@@ -81,6 +97,9 @@ export function CardShell({
     zIndex: desktopZIndex,
     bringToFront,
     paneLeftPx,
+    safeInsets,
+    draggingCardId,
+    isDragInvalid,
     isFixed,
     pageCount,
     maxPages,
@@ -88,6 +107,7 @@ export function CardShell({
     onMoveCardToPage,
     onDragEdgeHint,
     onDragEdgeFlip,
+    resolveResizeBounds,
   } = useCardLayer(card.id);
   const inPagedSlot = !isDrawer && !isFixed && onMoveCardToPage !== undefined;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -95,34 +115,38 @@ export function CardShell({
   const [titleDraft, setTitleDraft] = useState(card.title);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const interactionCleanupRef = useRef<(() => void) | null>(null);
+  const onUpdateLayoutRef = useRef(onUpdateLayout);
+  onUpdateLayoutRef.current = onUpdateLayout;
+  const onDragEdgeHintRef = useRef(onDragEdgeHint);
+  onDragEdgeHintRef.current = onDragEdgeHint;
+  const onDragEdgeFlipRef = useRef(onDragEdgeFlip);
+  onDragEdgeFlipRef.current = onDragEdgeFlip;
+  const resolveResizeBoundsRef = useRef(resolveResizeBounds);
+  resolveResizeBoundsRef.current = resolveResizeBounds;
+
+  useEffect(
+    () => () => {
+      interactionCleanupRef.current?.();
+      interactionCleanupRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     setTitleDraft(card.title);
   }, [card.title]);
 
-  useEffect(() => {
-    if (!menuOpen) {
-      return;
-    }
-    const handleOutsideMouseDown = (evt: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(evt.target as Node)) {
-        setMenuOpen(false);
-        setConfirmDelete(false);
-      }
-    };
-    const handleKeyDown = (evt: KeyboardEvent) => {
-      if (evt.key === "Escape") {
-        setMenuOpen(false);
-        setConfirmDelete(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideMouseDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleOutsideMouseDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [menuOpen]);
+  const closeCardMenu = useCallback(() => {
+    setMenuOpen(false);
+    setConfirmDelete(false);
+  }, []);
+
+  useDesktopOutsideDismiss({
+    active: !isDrawer && menuOpen,
+    containerRef: menuRef,
+    onDismiss: closeCardMenu,
+  });
 
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (layoutLocked || isDrawer) {
@@ -132,6 +156,7 @@ export function CardShell({
       return;
     }
     e.preventDefault();
+    interactionCleanupRef.current?.();
 
     const vpW = Math.max(window.innerWidth, 320);
     const vpH = Math.max(window.innerHeight, 240);
@@ -156,61 +181,88 @@ export function CardShell({
     const updateEdgeHint = (next: "prev" | "next" | null) => {
       if (edgeHint === next) return;
       edgeHint = next;
-      onDragEdgeHint?.(next);
+      onDragEdgeHintRef.current?.(next);
       clearEdgeTimer();
-      if (next && onDragEdgeFlip) {
+      if (next && onDragEdgeFlipRef.current) {
         const direction: -1 | 1 = next === "prev" ? -1 : 1;
         edgeTimer = window.setTimeout(() => {
           edgeTimer = null;
-          if (onDragEdgeFlip(direction)) {
+          if (onDragEdgeFlipRef.current?.(direction)) {
             activePage = Math.max(0, Math.min(maxPages - 1, activePage + direction));
             flippedByHold = true;
             edgeHint = null;
-            onDragEdgeHint?.(null);
-            // 翻入新页后将卡片坐标钳回页内合法区间，避免松手时因仍处于边缘越界坐标触发二次跨页
-            const safeMinX = Math.max(8, paneLeftPx + 16);
-            const safeMaxX = Math.max(safeMinX, vpW - latestLayout.width - 16);
+            onDragEdgeHintRef.current?.(null);
+            // 翻入新页后将卡片坐标钳回页内合法栅格区间，避免松手时因仍处于边缘越界坐标触发二次跨页
+            const frame = computeGridFrame({ width: vpW, height: vpH }, safeInsets);
+            const minCol = !isFixed && paneLeftPx > 0 ? resolveRightPaneMinCol(frame, paneLeftPx) : 0;
+            const safeMinX = frame.originX + minCol * PITCH;
+            const safeMaxX = Math.max(safeMinX, frame.originX + frame.contentWidth - latestLayout.width);
             const landedX = direction > 0 ? safeMinX : safeMaxX;
             latestLayout = {
               ...latestLayout,
               page: activePage,
-              xPct: Number((landedX / vpW).toFixed(4)),
+              xPct: Number((landedX / vpW).toFixed(6)),
             };
-            onUpdateLayout(card.id, latestLayout, false);
+            onUpdateLayoutRef.current(card.id, latestLayout, false);
           }
         }, DRAG_EDGE_HOLD_MS);
       }
     };
 
     const computeSnappedLayout = (clientX: number, clientY: number): DesktopRect => {
+      const frame = computeGridFrame({ width: vpW, height: vpH }, safeInsets);
+      const colSpan = card.desktopLayout.colSpan ?? pxToSpan(card.desktopLayout.width);
+      const rowSpan = card.desktopLayout.rowSpan ?? pxToSpan(card.desktopLayout.height);
       const rawX = baseX + (clientX - startX);
       const rawY = baseY + (clientY - startY);
-      const snappedX = Math.round(rawX / 16) * 16;
-      const snappedY = Math.round(rawY / 16) * 16;
-      const maxX = Math.max(8, vpW * MAX_DESKTOP_PAGES - card.desktopLayout.width - 8);
-      const bottomReserve = inPagedSlot ? PAGE_BAR_RESERVE_PX : 8;
-      const maxY = Math.max(8, vpH - card.desktopLayout.height - bottomReserve);
-      const clampedX = Math.max(8, Math.min(maxX, snappedX));
-      const clampedY = Math.max(8, Math.min(maxY, snappedY));
+      const minCol = !isFixed && paneLeftPx > 0 ? resolveRightPaneMinCol(frame, paneLeftPx) : 0;
+      const maxCol =
+        card.desktopLayout.page !== undefined || paneLeftPx > 0
+          ? Math.max(minCol, frame.cols - colSpan)
+          : Math.max(minCol, Math.floor((vpW * MAX_DESKTOP_PAGES - frame.originX - card.desktopLayout.width) / PITCH));
+      const maxRow = Math.max(0, frame.rows - rowSpan);
+      const col = Math.max(minCol, snapPxToGridCoord(rawX, frame.originX, maxCol));
+      const row = snapPxToGridCoord(rawY, frame.originY, maxRow);
+      const clampedX = frame.originX + col * PITCH;
+      const clampedY = frame.originY + row * PITCH;
       return {
         ...card.desktopLayout,
         ...(card.desktopLayout.page !== undefined ? { page: activePage } : {}),
-        xPct: Number((clampedX / vpW).toFixed(4)),
-        yPct: Number((clampedY / vpH).toFixed(4)),
-        ...(card.desktopLayout.canvasY !== undefined ? { canvasY: clampedY } : {}),
+        col,
+        row,
+        colSpan,
+        rowSpan,
+        xPct: Number((clampedX / vpW).toFixed(6)),
+        yPct: Number((clampedY / vpH).toFixed(6)),
+        canvasY: clampedY,
       };
     };
 
     let lastClientX = startX;
     let movedHorizontally = false;
+    let pointerMoved = false;
+    let lastCommittedLayout = card.desktopLayout;
+    const layoutSame = (a: DesktopRect, b: DesktopRect) =>
+      a.xPct === b.xPct &&
+      a.yPct === b.yPct &&
+      a.canvasY === b.canvasY &&
+      a.page === b.page &&
+      a.width === b.width &&
+      a.height === b.height;
+    const throttledCommit = createRafThrottle((nextLayout: DesktopRect) => {
+      if (layoutSame(nextLayout, lastCommittedLayout)) return;
+      lastCommittedLayout = nextLayout;
+      onUpdateLayoutRef.current(card.id, nextLayout, false);
+    });
 
     const onMouseMove = (mv: MouseEvent) => {
+      pointerMoved = true;
       lastClientX = mv.clientX;
       if (Math.abs(mv.clientX - startX) > 12) {
         movedHorizontally = true;
       }
       latestLayout = computeSnappedLayout(mv.clientX, mv.clientY);
-      onUpdateLayout(card.id, latestLayout, false);
+      throttledCommit.schedule(latestLayout);
       if (inPagedSlot) {
         const inPrevEdge = activePage > 0 && mv.clientX <= paneLeftPx + DRAG_EDGE_ZONE_PX;
         const inNextEdge = activePage + 1 < maxPages && mv.clientX >= vpW - DRAG_EDGE_ZONE_PX;
@@ -223,18 +275,42 @@ export function CardShell({
       }
     };
 
-    const onMouseUp = () => {
+    const cleanupDrag = () => {
       clearEdgeTimer();
-      const releaseEdge = edgeHint;
+      throttledCommit.cancel();
       edgeHint = null;
-      onDragEdgeHint?.(null);
+      onDragEdgeHintRef.current?.(null);
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onMouseUp);
+      if (interactionCleanupRef.current === cleanupOnUnmount) {
+        interactionCleanupRef.current = null;
+      }
+    };
+
+    const cleanupOnUnmount = () => {
+      // 停留边缘自动翻页会将卡片从旧页槽位迁入新页槽位触发旧实例卸载，
+      // 此时用户尚未松手，保留 window 监听交由 mouseup/blur 正常收尾提交并自清理
+      if (flippedByHold) {
+        return;
+      }
+      cleanupDrag();
+    };
+
+    const onMouseUp = () => {
+      const releaseEdge = edgeHint;
+      cleanupDrag();
+      // 仅点击标题栏未发生拖动时，不触发冗余避让或写盘
+      if (!pointerMoved && !flippedByHold) {
+        return;
+      }
       // 仅对显式分页卡片，在真正拖动到边缘热区松手且未由停留自动翻页时触发跨页信号
       let finalLayout = latestLayout;
       if (inPagedSlot && flippedByHold && card.desktopLayout.page !== undefined) {
-        const safeMinX = Math.max(8, paneLeftPx);
-        const safeMaxX = Math.max(safeMinX, vpW - latestLayout.width - 8);
+        const frame = computeGridFrame({ width: vpW, height: vpH }, safeInsets);
+        const minCol = !isFixed && paneLeftPx > 0 ? resolveRightPaneMinCol(frame, paneLeftPx) : 0;
+        const safeMinX = frame.originX + minCol * PITCH;
+        const safeMaxX = Math.max(safeMinX, frame.originX + frame.contentWidth - latestLayout.width);
         const clampedScreenX = Math.max(
           safeMinX,
           Math.min(safeMaxX, latestLayout.xPct * vpW),
@@ -242,7 +318,7 @@ export function CardShell({
         finalLayout = {
           ...latestLayout,
           page: activePage,
-          xPct: Number((clampedScreenX / vpW).toFixed(4)),
+          xPct: Number((clampedScreenX / vpW).toFixed(6)),
         };
       } else if (
         inPagedSlot &&
@@ -255,7 +331,7 @@ export function CardShell({
       ) {
         finalLayout = {
           ...latestLayout,
-          xPct: Number(((paneLeftPx - 48) / vpW).toFixed(4)),
+          xPct: Number(((paneLeftPx - 48) / vpW).toFixed(6)),
         };
       } else if (
         inPagedSlot &&
@@ -267,14 +343,16 @@ export function CardShell({
       ) {
         finalLayout = {
           ...latestLayout,
-          xPct: Number(((vpW - latestLayout.width + 48) / vpW).toFixed(4)),
+          xPct: Number(((vpW - latestLayout.width + 48) / vpW).toFixed(6)),
         };
       }
-      onUpdateLayout(card.id, finalLayout, true);
+      onUpdateLayoutRef.current(card.id, finalLayout, true);
     };
 
+    interactionCleanupRef.current = cleanupOnUnmount;
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("blur", onMouseUp);
   };
 
   const handleResizeMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -283,6 +361,7 @@ export function CardShell({
     }
     e.preventDefault();
     e.stopPropagation();
+    interactionCleanupRef.current?.();
 
     const vpW = Math.max(window.innerWidth, 320);
     const vpH = Math.max(window.innerHeight, 240);
@@ -290,36 +369,94 @@ export function CardShell({
     const startY = e.clientY;
     const baseW = card.desktopLayout.width;
     const baseH = card.desktopLayout.height;
+    const frame = computeGridFrame({ width: vpW, height: vpH }, safeInsets);
     const leftPx = Math.round(card.desktopLayout.xPct * vpW);
     const topPx = card.desktopLayout.canvasY ?? Math.round(card.desktopLayout.yPct * vpH);
-    const minResizeW = baseW >= 160 && baseW < MIN_CARD_WIDTH ? baseW : MIN_CARD_WIDTH;
-    const minResizeH = baseH >= 160 && baseH < MIN_CARD_HEIGHT ? baseH : MIN_CARD_HEIGHT;
-    const maxW = Math.max(minResizeW, vpW - leftPx - 8);
-    const bottomReserve = inPagedSlot ? PAGE_BAR_RESERVE_PX : 8;
-    const maxH = Math.max(minResizeH, vpH - topPx - bottomReserve);
+    const minResizeW =
+      baseW >= MIN_COMPACT_SIZE && baseW < MIN_CARD_WIDTH ? snapSize(baseW) : MIN_CARD_WIDTH;
+    const minResizeH =
+      baseH >= MIN_COMPACT_SIZE && baseH < MIN_CARD_HEIGHT ? snapSize(baseH) : MIN_CARD_HEIGHT;
+    const maxW = Math.max(minResizeW, frame.originX + frame.contentWidth - leftPx);
+    const maxH = Math.max(minResizeH, frame.originY + frame.contentHeight - topPx);
     let latestLayout = card.desktopLayout;
+    let previewChanged = false;
+    let lastValidSpan = {
+      colSpan: card.desktopLayout.colSpan ?? pxToSpan(baseW, 1),
+      rowSpan: card.desktopLayout.rowSpan ?? pxToSpan(baseH, 1),
+    };
 
     const computeResizedLayout = (clientX: number, clientY: number): DesktopRect => {
-      const snappedW = Math.round((baseW + (clientX - startX)) / 16) * 16;
-      const snappedH = Math.round((baseH + (clientY - startY)) / 16) * 16;
+      const minColSpan = pxToSpan(minResizeW, 1);
+      const minRowSpan = pxToSpan(minResizeH, 1);
+      // 向下取整确保缩放最大尺寸绝不突破安全区边界
+      const maxColSpan = Math.max(minColSpan, Math.floor((maxW + GAP) / PITCH));
+      const maxRowSpan = Math.max(minRowSpan, Math.floor((maxH + GAP) / PITCH));
+      const desiredColSpan = Math.max(
+        minColSpan,
+        Math.min(maxColSpan, pxToSpan(baseW + (clientX - startX), minColSpan)),
+      );
+      const desiredRowSpan = Math.max(
+        minRowSpan,
+        Math.min(maxRowSpan, pxToSpan(baseH + (clientY - startY), minRowSpan)),
+      );
+      // 右下角缩放碰到同页邻居时执行硬阻挡：碰撞轴精准卡停，另一无障碍轴仍可自由延伸
+      const bounded = resolveResizeBoundsRef.current
+        ? resolveResizeBoundsRef.current(
+            lastValidSpan,
+            { colSpan: desiredColSpan, rowSpan: desiredRowSpan },
+            {
+              minSpan: { colSpan: minColSpan, rowSpan: minRowSpan },
+              maxSpan: { colSpan: maxColSpan, rowSpan: maxRowSpan },
+            },
+          )
+        : { colSpan: desiredColSpan, rowSpan: desiredRowSpan };
+      lastValidSpan = bounded;
       return {
         ...card.desktopLayout,
-        width: Math.max(minResizeW, Math.min(maxW, snappedW)),
-        height: Math.max(minResizeH, Math.min(maxH, snappedH)),
+        colSpan: bounded.colSpan,
+        rowSpan: bounded.rowSpan,
+        width: spanToPx(bounded.colSpan),
+        height: spanToPx(bounded.rowSpan),
       };
     };
 
+    let lastCommittedResize = card.desktopLayout;
+    const throttledResize = createRafThrottle((nextLayout: DesktopRect) => {
+      if (
+        nextLayout.width === lastCommittedResize.width &&
+        nextLayout.height === lastCommittedResize.height
+      ) {
+        return;
+      }
+      previewChanged = true;
+      lastCommittedResize = nextLayout;
+      onUpdateLayoutRef.current(card.id, nextLayout, false);
+    });
+
     const onMouseMove = (mv: MouseEvent) => {
       latestLayout = computeResizedLayout(mv.clientX, mv.clientY);
-      onUpdateLayout(card.id, latestLayout, false);
+      throttledResize.schedule(latestLayout);
+    };
+
+    const cleanupResize = () => {
+      throttledResize.cancel();
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      if (interactionCleanupRef.current === cleanupResize) {
+        interactionCleanupRef.current = null;
+      }
     };
 
     const onMouseUp = () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-      onUpdateLayout(card.id, latestLayout, true);
+      cleanupResize();
+      // 未发生任何尺寸变化且从未推送过缩放预览时直接返回，避免误入拖拽碰撞避让分支
+      if (!previewChanged && latestLayout.width === baseW && latestLayout.height === baseH) {
+        return;
+      }
+      onUpdateLayoutRef.current(card.id, latestLayout, true);
     };
 
+    interactionCleanupRef.current = cleanupResize;
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
   };
@@ -342,7 +479,13 @@ export function CardShell({
   const vpH = Math.max(window.innerHeight, 240);
   const resolvedTopPx =
     card.desktopLayout.canvasY !== undefined
-      ? Math.max(8, Math.min(card.desktopLayout.canvasY, Math.max(8, vpH - PAGE_BAR_RESERVE_PX - 80)))
+      ? Math.max(
+          8,
+          Math.min(
+            card.desktopLayout.canvasY,
+            Math.max(8, vpH - PAGE_BAR_RESERVE_PX - Math.min(80, card.desktopLayout.height || 80)),
+          ),
+        )
       : undefined;
 
   const isCompactRectCapsule =
@@ -354,7 +497,7 @@ export function CardShell({
     isCollapsed
       ? 44
       : isCompactRectCapsule
-        ? 56
+        ? card.desktopLayout.height || 48
         : card.desktopLayout.height;
 
   const framelessShapedDesktop = !isDrawer && isShaped && !isCollapsed;
@@ -375,9 +518,14 @@ export function CardShell({
 
   const shapedToolbarInteractive =
     !isShaped || shapedHover || menuOpen || renaming || isCollapsed;
-  // 异形卡悬停交互或卡片「⋯」菜单/重命名展开时，临时抬升宿主卡片层级到普通卡片（20..65）之上、悬浮球/弹窗（≥70）之下，防止被相邻卡片遮盖
+  const isPeerReflowing =
+    !isDrawer && draggingCardId !== null && draggingCardId !== card.id;
+  // 异形卡悬停交互、卡片「⋯」菜单展开或当前卡片正在拖动/处于无效落点时，抬升层级避免被邻卡遮挡
   const elevatedOverlayZIndex =
-    !isDrawer && ((isShaped && (shapedHover || menuOpen || renaming)) || menuOpen)
+    !isDrawer &&
+    ((isShaped && (shapedHover || menuOpen || renaming)) ||
+      menuOpen ||
+      draggingCardId === card.id)
       ? Math.max(desktopZIndex ?? 20, 68)
       : desktopZIndex;
 
@@ -389,16 +537,12 @@ export function CardShell({
         color: "var(--td-text-primary)",
       }
     : {
-        left: inPagedSlot
-          ? `${cardLeftPx}px`
-          : `${card.desktopLayout.xPct * 100}%`,
-        top:
-          resolvedTopPx !== undefined
-            ? `${resolvedTopPx}px`
-            : `${card.desktopLayout.yPct * 100}%`,
+        left: `${cardLeftPx}px`,
+        top: `${cardTopPx}px`,
         width: `${renderedWidthPx}px`,
         height: `${renderedHeightPx}px`,
         zIndex: elevatedOverlayZIndex,
+        boxSizing: "border-box" as const,
         backgroundColor: framelessShapedDesktop ? "transparent" : "var(--td-card-bg)",
         borderColor: framelessShapedDesktop ? "transparent" : "var(--td-card-border)",
         borderRadius: "var(--td-card-radius)",
@@ -415,8 +559,14 @@ export function CardShell({
             : "w-full shrink-0 min-h-[168px] max-h-[400px]"
       }`
     : `group/card ${inPagedSlot ? "absolute" : "fixed"} z-20 flex flex-col ${
-        framelessShapedDesktop ? "" : "border transition-shadow"
-      }`;
+        framelessShapedDesktop
+          ? isPeerReflowing
+            ? "transition-[left,top] duration-200 ease-out motion-reduce:transition-none"
+            : ""
+          : isPeerReflowing
+            ? "border transition-[left,top,box-shadow] duration-200 ease-out motion-reduce:transition-none"
+            : "border transition-shadow"
+      }${isDragInvalid ? " ring-2 ring-[var(--td-danger)]" : ""}`;
 
   const shapedHitAttr =
     isShaped && effectiveHitShape !== "rect" ? "shaped-card" : "card";
@@ -762,6 +912,7 @@ export function CardShell({
       data-td-hit-shape={effectiveHitShape}
       data-td-locked={layoutLocked ? "true" : "false"}
       data-collapsed={isCollapsed ? "true" : "false"}
+      data-drag-invalid={isDragInvalid ? "true" : undefined}
       onMouseEnter={isShaped ? () => setShapedHover(true) : undefined}
       onMouseLeave={isShaped ? () => setShapedHover(false) : undefined}
       onMouseDownCapture={!isDrawer ? bringToFront : undefined}

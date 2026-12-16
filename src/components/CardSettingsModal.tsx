@@ -1,5 +1,6 @@
-// 卡片设置弹窗：插件 configSchema + 磁贴尺寸 + 尺寸预览，修改即时生效（无需保存）
+// 卡片设置弹窗：插件 configSchema + 自定义扩展操作区 + 磁贴尺寸 + 尺寸预览，修改即时生效（无需保存）
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { SchemaField } from "../shared/types";
 import type { CardInstance, OrganizerTileSize } from "../shared/types";
 import { SchemaForm } from "../shared/schemaForm";
@@ -17,6 +18,8 @@ interface Props {
   schema?: Record<string, SchemaField>;
   /** 是否渲染磁贴尺寸编辑与预览（仅磁贴类卡片） */
   withTileSize?: boolean;
+  /** 卡片专属扩展设置区（如桌面快捷整理的布局、视图与快捷操作） */
+  extraContent?: ReactNode;
   onClose: () => void;
   onChange: (patch: Pick<CardInstance, "pluginConfig" | "tileSize">) => void;
 }
@@ -37,6 +40,7 @@ export function CardSettingsModal({
   card,
   schema,
   withTileSize = false,
+  extraContent,
   onClose,
   onChange,
 }: Props) {
@@ -46,6 +50,8 @@ export function CardSettingsModal({
   const [tileSizeDraft, setTileSizeDraft] = useState<OrganizerTileSize>(
     clampOrganizerTileSize(card.tileSize),
   );
+  const latestCardRef = useRef(card);
+  latestCardRef.current = card;
   const pendingRef = useRef<Pick<
     CardInstance,
     "pluginConfig" | "tileSize"
@@ -53,6 +59,14 @@ export function CardSettingsModal({
   const timerRef = useRef<number | null>(null);
 
   const hasSchema = Boolean(schema && Object.keys(schema).length > 0);
+
+  useEffect(() => {
+    setConfigDraft(card.pluginConfig ?? {});
+  }, [card.pluginConfig]);
+
+  useEffect(() => {
+    setTileSizeDraft(clampOrganizerTileSize(card.tileSize));
+  }, [card.tileSize]);
 
   const flush = () => {
     if (timerRef.current !== null) {
@@ -85,10 +99,23 @@ export function CardSettingsModal({
   const buildPatch = (
     nextConfig: Record<string, unknown>,
     nextTile: OrganizerTileSize,
-  ): Pick<CardInstance, "pluginConfig" | "tileSize"> => ({
-    pluginConfig: hasSchema ? nextConfig : card.pluginConfig,
-    tileSize: withTileSize ? clampOrganizerTileSize(nextTile) : card.tileSize,
-  });
+  ): Pick<CardInstance, "pluginConfig" | "tileSize"> => {
+    const latestCard = latestCardRef.current;
+    // 仅将 schema 管理的字段覆盖到最新 pluginConfig，避免覆盖 extraContent 刚写入的布局/视图配置
+    let mergedConfig = latestCard.pluginConfig;
+    if (hasSchema && schema) {
+      mergedConfig = { ...(latestCard.pluginConfig ?? {}) };
+      for (const key of Object.keys(schema)) {
+        if (key in nextConfig) {
+          mergedConfig[key] = nextConfig[key];
+        }
+      }
+    }
+    return {
+      pluginConfig: mergedConfig,
+      tileSize: withTileSize ? clampOrganizerTileSize(nextTile) : latestCard.tileSize,
+    };
+  };
 
   const handleConfigChange = (next: Record<string, unknown>) => {
     setConfigDraft(next);
@@ -125,14 +152,14 @@ export function CardSettingsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-80 rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
+        className="w-80 max-h-[85vh] overflow-y-auto rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold">{card.title} · 设置</h3>
           <button
             type="button"
             onClick={handleClose}
-            className="w-6 h-6 rounded-lg hover:td-surface-hover text-xs"
+            className="w-6 h-6 rounded-lg hover:td-surface-hover text-xs cursor-pointer"
           >
             ×
           </button>
@@ -145,6 +172,8 @@ export function CardSettingsModal({
             onChange={handleConfigChange}
           />
         )}
+
+        {extraContent}
 
         {withTileSize && (
           <>

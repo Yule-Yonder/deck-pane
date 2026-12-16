@@ -90,7 +90,7 @@ export function CompactCommandsStrip({
                       ? undefined
                       : { backgroundColor: "rgb(var(--td-scrim-rgb, 15 23 42) / 0.08)" }
                   }
-                  className={`px-2.5 py-1 rounded-full text-[0.6875rem] font-semibold inline-flex items-center gap-1 truncate min-w-0 max-w-[144px] justify-center transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-full text-[0.6875rem] font-semibold inline-flex items-center gap-1 truncate min-w-0 max-w-[144px] justify-center transition-[background-color,border-color,color,transform] duration-150 cursor-pointer ${
                     idx === 0
                       ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] shadow-sm hover:brightness-110"
                       : "text-[var(--td-text-primary)] hover:opacity-90"

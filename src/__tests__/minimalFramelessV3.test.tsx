@@ -390,20 +390,20 @@ describe("Minimal Frameless v3（方向 3）卡片多态与分区布局", () => 
     const outClk = arranged!.cards.find((c) => c.id === "clk")!;
     const outVault = arranged!.cards.find((c) => c.id === "vlt")!;
     const outTodo = arranged!.cards.find((c) => c.id === "todo")!;
-    expect(outOrg.desktopLayout.width).toBe(440);
-    expect(outOrg.desktopLayout.height).toBeLessThanOrEqual(408);
-    expect(outMail.desktopLayout.width).toBe(396);
-    expect(outMail.desktopLayout.height).toBe(56);
-    expect(outClk.desktopLayout.width).toBe(192);
-    expect(outClk.desktopLayout.height).toBe(192);
-    expect(outVault.desktopLayout.width).toBe(192);
-    expect(outVault.desktopLayout.height).toBe(192);
+    expect(outOrg.desktopLayout.width).toBe(432);
+    expect(outOrg.desktopLayout.height).toBeLessThanOrEqual(400);
+    expect(outMail.desktopLayout.width).toBe(368);
+    expect(outMail.desktopLayout.height).toBe(48);
+    expect(outClk.desktopLayout.width).toBe(176);
+    expect(outClk.desktopLayout.height).toBe(176);
+    expect(outVault.desktopLayout.width).toBe(176);
+    expect(outVault.desktopLayout.height).toBe(176);
     expect(outVault.desktopLayout.canvasY).toBe(outClk.desktopLayout.canvasY);
     expect(Math.round(outVault.desktopLayout.xPct * 1440)).toBe(
-      Math.round(outClk.desktopLayout.xPct * 1440) + 192 + 12,
+      Math.round(outClk.desktopLayout.xPct * 1440) + 176 + 16,
     );
-    expect(outTodo.desktopLayout.width).toBe(396);
-    expect(outTodo.desktopLayout.height).toBe(220);
+    expect(outTodo.desktopLayout.width).toBe(368);
+    expect(outTodo.desktopLayout.height).toBe(208);
 
     // 整理卡内部 icon-only 展示条数随卡片尺寸动态计算（而非写死 12 条）
     const capSmall = computeOrganizerIconGridCapacity(296, 152, 74);

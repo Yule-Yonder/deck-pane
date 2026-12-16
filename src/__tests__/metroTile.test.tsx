@@ -75,7 +75,17 @@ const baseOrganizerCard: CardInstance = {
   drawerOrder: 0,
 };
 
+function openOrganizerSettings() {
+  const trigger = screen.queryByTitle("卡片设置");
+  if (trigger) {
+    fireEvent.click(trigger);
+  }
+}
+
 function personalize(...choices: string[]) {
+  if (!screen.queryByRole("button", { name: "个性化" })) {
+    openOrganizerSettings();
+  }
   fireEvent.click(screen.getByRole("button", { name: "个性化" }));
   const dialog = within(screen.getByRole("dialog", { name: "个性化" }));
   for (const name of [...choices, "应用"]) {
@@ -302,10 +312,26 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       hideSystemIcons: false, tileView: "grid", organizerMode: "auto", orbitStyle: "gallery",
       organizerLayout: { areas: [], loose: ["docs"] }, orbitBackground: { id: "stars", opacity: 64 },
     };
-    render(<DesktopOrganizerNativeCard card={{ ...baseOrganizerCard, pluginConfig: config }} onUpdateCard={update} />);
+    render(
+      <CardContent
+        card={{ ...baseOrganizerCard, pluginConfig: config }}
+        plugins={[organizerPlugin]}
+        enabledPluginIds={["builtin.desktop-organizer"]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        onUpdateCard={update}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
     await screen.findByText("VSCode");
+    // 原常驻整理工具栏已收敛进卡片设置弹窗，卡片正文顶部不再渲染
+    expect(document.querySelector(".organizer-tools")).toBeNull();
+    expect(screen.queryByRole("button", { name: "个性化" })).toBeNull();
     expect(screen.queryByText("自动分类")).toBeNull();
     expect(screen.queryByText("3D 环")).toBeNull();
+    openOrganizerSettings();
     const open = screen.getByRole("button", { name: "个性化" });
     fireEvent.click(open);
     expect(screen.getByText("分类展示")).toHaveAttribute("aria-pressed", "true");
@@ -317,8 +343,9 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(screen.getByText("3D 卡廊")).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByText("3D 扇面"));
     fireEvent.click(screen.getByText("取消"));
-    expect(open).toHaveFocus();
-    fireEvent.click(open);
+    expect(screen.queryByRole("dialog", { name: "个性化" })).toBeNull();
+    openOrganizerSettings();
+    fireEvent.click(screen.getByRole("button", { name: "个性化" }));
     fireEvent.keyDown(screen.getByText("分类展示"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(update).not.toHaveBeenCalled();
@@ -331,20 +358,35 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
 
   it("自动布局只在采纳后写入，单项尺寸仅在自定义模式生效", async () => {
     const update = vi.fn();
-    const view = (card: CardInstance) => <DesktopOrganizerNativeCard card={card} onUpdateCard={update} />;
+    const view = (card: CardInstance) => (
+      <CardContent
+        card={card}
+        plugins={[organizerPlugin]}
+        enabledPluginIds={["builtin.desktop-organizer"]}
+        dockEdge="right"
+        themeTokens={{ "--td-card-bg": "#fff" }}
+        layoutLocked={false}
+        onUpdateCard={update}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />
+    );
     const { rerender } = render(view(baseOrganizerCard));
     await screen.findByText("VSCode");
+    openOrganizerSettings();
     fireEvent.click(screen.getByRole("button", { name: "自动布局" }));
     expect(screen.getByRole("dialog", { name: "自动布局" })).toBeInTheDocument();
     expect(screen.getByText("开发工具")).toBeInTheDocument();
     fireEvent.click(screen.getByText("取消"));
     expect(update).not.toHaveBeenCalled();
+    openOrganizerSettings();
     fireEvent.click(screen.getByRole("button", { name: "自动布局" }));
     fireEvent.click(screen.getByText("生成分区"));
     const last = () => update.mock.calls.at(-1)![0] as CardInstance;
     expect(last().pluginConfig?.organizerMode).toBe("custom");
     rerender(view(last()));
-    fireEvent.click(screen.getByText("编辑分区"));
+    openOrganizerSettings();
+    fireEvent.click(screen.getByRole("button", { name: "编辑分区" }));
     fireEvent.change(screen.getByLabelText("VSCode 磁贴大小"), {target:{value:"large"}});
     rerender(view(last()));
     const width = () => screen.getByText("VSCode").closest("button")?.getAttribute("data-metro-size");
@@ -394,13 +436,15 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       expect(screen.getByLabelText("分区 " + name)).toBeInTheDocument();
       expect(screen.getByLabelText("跳转到分区")).toHaveValue("1");
     }
-    fireEvent.click(screen.getByText("背景"));
+    openOrganizerSettings();
+    fireEvent.click(screen.getByRole("button", { name: "背景" }));
     fireEvent.click(screen.getByText("草原"));
     fireEvent.click(screen.getByText("取消"));
     expect(background()).toBeNull();
     expect(update).toHaveBeenCalledTimes(3);
 
-    fireEvent.click(screen.getByText("背景"));
+    openOrganizerSettings();
+    fireEvent.click(screen.getByRole("button", { name: "背景" }));
     fireEvent.click(screen.getByText("星空"));
     fireEvent.click(screen.getByText("大海"));
     fireEvent.change(screen.getByLabelText("壁纸不透明度"), { target: { value: "61" } });
@@ -412,7 +456,8 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     rerender(show({ ...last(), pluginConfig: { ...last().pluginConfig, organizerMode: "auto" } }));
     expect(background()).toBeNull();
     rerender(show(last()));
-    fireEvent.click(screen.getByText("背景"));
+    openOrganizerSettings();
+    fireEvent.click(screen.getByRole("button", { name: "背景" }));
     fireEvent.click(screen.getByText("清除背景"));
     rerender(show(last()));
     expect(background()).toBeNull();
@@ -470,7 +515,8 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
 
     expect(urlTile).toHaveAttribute("data-metro-tone", "url");
 
-    // 点击切换为方格墙视图
+    // 打开卡片设置弹窗，切换为方格墙视图
+    openOrganizerSettings();
     const viewToggleBtn = screen.getByTestId("organizer-view-toggle");
     expect(viewToggleBtn).toHaveTextContent("方格墙");
     fireEvent.click(viewToggleBtn);
@@ -610,7 +656,8 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     personalize("自定义卡片展示", "卡片平铺");
     rerender(view(last()));
     expect(screen.getByRole("region", { name: "开发" })).toContainElement(screen.getByText("VSCode"));
-    fireEvent.click(screen.getByText("编辑分区"));
+    openOrganizerSettings();
+    fireEvent.click(screen.getByRole("button", { name: "编辑分区" }));
     fireEvent.click(screen.getByTitle("移除分区，图标回到未分区"));
     fireEvent.click(screen.getByText("确认移除"));
     rerender(view(last()));
@@ -693,6 +740,9 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     const cardFlowSlider = (await screen.findByTestId(
       "tile-flow-slider",
     )) as HTMLInputElement;
+    // 设置弹窗内「隐藏系统桌面图标」只应出现一次（不与卡片主体重复），且切换时真实调用原生接口
+    const hideSwitches = screen.getAllByLabelText("隐藏系统桌面图标");
+    expect(hideSwitches).toHaveLength(1);
     // 设置弹窗必须挂载 td-modal-surface，确保通透主题下依然清晰可读
     expect(cardFlowSlider.closest(".td-modal-surface")).not.toBeNull();
     expect(cardFlowSlider.value).toBe("208");
@@ -700,6 +750,11 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     await waitFor(() => expect(onUpdateCard).toHaveBeenCalled());
     const patched = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
     expect(patched.tileSize).toEqual({ flow: 224, grid: 136 });
+
+    fireEvent.click(hideSwitches[0]);
+    await waitFor(() =>
+      expect(ipcMocks.setDesktopIconsHidden).toHaveBeenCalledWith(false),
+    );
   });
 
   it("支持零重排 O(1) 单击选中与右键高亮切换，且不修改 class/style 触发桌面 MutationObserver", async () => {
