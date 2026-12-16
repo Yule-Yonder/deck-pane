@@ -39,6 +39,8 @@ flate2 = "1.0"
 cron = "0.12"
 # 提醒到点的系统通知通道（失败时降级为应用内 reminder:due 事件）
 tauri-plugin-notification = "2"
+# 应用在线更新（NSIS 签名校验与覆盖安装；仅启用 native-tls 与系统代理，不引入 rustls）
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 # 提醒调度所需的本地时区时间计算（cron 的 API 直接暴露 chrono 类型，必须显式声明）
 chrono = "0.4"
 

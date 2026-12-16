@@ -5,6 +5,7 @@ mod organizer_wallpaper;
 pub mod plugins;
 pub mod reminders;
 pub mod storage;
+pub mod updater;
 pub mod win32;
 
 use crate::commands::AppState;
@@ -565,7 +566,7 @@ fn start_wal_checkpoint_loop(app: AppHandle) {
 }
 
 /// 应用退出前统一恢复桌面图标状态并释放全部 Win32 句柄
-fn cleanup_on_exit(app: &AppHandle) {
+pub(crate) fn cleanup_on_exit(app: &AppHandle) {
     // 退出前做一次非阻塞 WAL 收尾整理，避免下轮启动背着上一轮的日志文件跑
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mail_db) = state.mail_db.try_lock() {
@@ -588,6 +589,9 @@ pub fn run() {
     let app = tauri::Builder::default()
         // 提醒到点的系统通知通道（失败由调度器降级为应用内 reminder:due 事件）
         .plugin(tauri_plugin_notification::init())
+        // 应用自更新引擎（Minisign 验签 + NSIS 原地更新，由 updater 模块封装调用）
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::AppUpdateRuntime::default())
         // 桌面图标只读协议：只放行 icon-cache 内的 `<hash>.png`，图标本体不再经 IPC 传 base64
         .register_uri_scheme_protocol("tdicon", |ctx, request| {
             commands::respond_icon_protocol(ctx.app_handle(), &request)
@@ -797,6 +801,13 @@ pub fn run() {
                 start_display_change_worker(app.handle().clone(), rx);
             }
             app.manage(Mutex::new(handles));
+            // 启动 10 秒后低频静默检查应用更新（受 autoCheckUpdates 与 24 小时冷却期控制）
+            {
+                let update_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    updater::maybe_check_on_startup(&update_handle).await;
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -838,6 +849,9 @@ pub fn run() {
             commands::list_system_fonts,
             commands::reload_plugins,
             commands::app_version,
+            commands::get_app_update_snapshot,
+            commands::check_app_update,
+            commands::download_and_install_app_update,
             commands::plugin_market_detail,
             commands::plugin_market_index,
             commands::install_plugin,

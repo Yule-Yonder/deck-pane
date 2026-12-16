@@ -30,6 +30,7 @@
   "bundle": {
     "active": true,
     "targets": "nsis",
+    "createUpdaterArtifacts": false,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -48,6 +49,17 @@
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
         "installerHooks": "nsis/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY0QUM2Mzc0NUExNUY4MTkKUldRWitCVmFkR09zOUtjTFBZcEc5ZGhQTGlGK3V2VFVHeGtJYUhwRkNHaFBqYUVLb2dLdVlQZisK",
+      "endpoints": [
+        "https://github.com/lylyuanliang/deck-pane/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

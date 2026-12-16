@@ -173,6 +173,10 @@ fn default_font_scale() -> f64 {
     1.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// 字体家族名的最大字符数：只用于挡住手改配置塞进来的超长垃圾串
 const FONT_FAMILY_MAX_CHARS: usize = 96;
 
@@ -267,6 +271,12 @@ pub struct DockSettingsData {
     /// 桌面环境时钟微件开关：auto（跟随主题）/ on / off
     #[serde(default = "default_auto_mode")]
     pub ambient_clock: String,
+    /// 启动后低频静默检查应用更新开关（默认开启，24 小时冷却）
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// 用户点击“跳过此版本”的应用版本号（隐藏设置小红点，不屏蔽手动检查）
+    #[serde(default)]
+    pub ignored_app_version: Option<String>,
 }
 
 impl Default for DockSettingsData {
@@ -302,6 +312,8 @@ impl Default for DockSettingsData {
             font_scale: default_font_scale(),
             desktop_chrome_mode: default_auto_mode(),
             ambient_clock: default_auto_mode(),
+            auto_check_updates: true,
+            ignored_app_version: None,
         }
     }
 }
@@ -5947,6 +5959,27 @@ pub async fn plugin_market_detail(
 #[tauri::command]
 pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// 获取应用更新当前状态快照（读取内存态或 24 小时磁盘缓存，不发网络请求）
+#[tauri::command]
+pub fn get_app_update_snapshot(app: AppHandle) -> crate::updater::AppUpdateSnapshot {
+    crate::updater::get_app_update_snapshot(&app)
+}
+
+/// 主动检查应用更新（`force=true` 绕过 24 小时冷却直接请求 GitHub Releases `latest.json`）
+#[tauri::command]
+pub async fn check_app_update(
+    app: AppHandle,
+    force: Option<bool>,
+) -> Result<crate::updater::AppUpdateSnapshot, String> {
+    crate::updater::check_app_update(&app, force.unwrap_or(true)).await
+}
+
+/// 下载并校验签名后执行原地更新（仅限 NSIS 安装版；便携版直接拒绝并引导前往下载页）
+#[tauri::command]
+pub async fn download_and_install_app_update(app: AppHandle) -> Result<(), String> {
+    crate::updater::download_and_install_app_update(&app).await
 }
 /// 拉取插件市场索引（24 小时缓存 + 网络失败降级到旧缓存）
 ///
