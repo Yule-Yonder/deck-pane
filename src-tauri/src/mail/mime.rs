@@ -10,8 +10,11 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use rand::RngCore;
 
-/// 单封附件总大小上限（10 MB）：附件需整体进内存组 MIME
+/// 单封附件总大小上限（10 MB）：附件需整体进内存组 MIME 或经 IPC 回传转发
 pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+/// 后端直接落盘下载的单附件大小上限（50 MB）：免 Base64 跨 IPC 传输，放宽常见大文档下载
+pub const MAX_DOWNLOAD_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
 /// 单个附件
 #[derive(Debug, Clone, PartialEq, Eq)]

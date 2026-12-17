@@ -34,6 +34,11 @@
             "type": "number",
             "title": "自动同步间隔（分钟，0 表示关闭）",
             "default": 5
+          },
+          "attachmentDownloadDir": {
+            "type": "string",
+            "title": "附件下载位置（为空时每次下载弹窗选择）",
+            "default": ""
           }
         }
       }

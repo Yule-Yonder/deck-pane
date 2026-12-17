@@ -29,6 +29,10 @@ const ipcMocks = vi.hoisted(() => ({
   >(),
   readMailDetail: vi.fn(),
   fetchMailAttachments: vi.fn(),
+  downloadMailAttachment: vi.fn(),
+  pickDirectory: vi.fn(),
+  openFolderOrTerminal: vi.fn(),
+  executeContextMenuAction: vi.fn(),
   getMailChannelSettings: vi.fn(),
   saveMailChannelSettings: vi.fn(),
   setMailSeen: vi.fn(),
@@ -211,6 +215,14 @@ beforeEach(() => {
   );
   ipcMocks.setMailSeen.mockResolvedValue(undefined);
   ipcMocks.fetchMailAttachments.mockResolvedValue([]);
+  ipcMocks.downloadMailAttachment.mockResolvedValue({
+    savedPath: "D:\\MailAttachments\\合同.pdf",
+    fileName: "合同.pdf",
+    size: 2048,
+  });
+  ipcMocks.pickDirectory.mockResolvedValue("D:\\MailAttachments");
+  ipcMocks.openFolderOrTerminal.mockResolvedValue(undefined);
+  ipcMocks.executeContextMenuAction.mockResolvedValue({ executed: true });
   ipcMocks.getMailChannelSettings.mockImplementation(async (accountId: string) => ({
     accountId,
     smtpHost: "",
@@ -1657,5 +1669,234 @@ describe("CardContent 与卡片画廊接入", () => {
     });
     expect(screen.getByText("已发送专有主题")).toBeInTheDocument();
     expect(screen.queryByText("慢同步延迟返回的收件箱主题")).not.toBeInTheDocument();
+  });
+
+  it("邮箱附件下载位置默认为空：初次下载弹框选择目录，勾选默认后持久化并直接落盘", async () => {
+    const attachment = {
+      id: "imap-0",
+      name: "季度总结.pdf",
+      mime: "application/pdf",
+      size: 4096,
+    };
+    ipcMocks.readMailDetail.mockResolvedValue(
+      buildDetail(QQ_UNREAD, { attachments: [attachment] }),
+    );
+    ipcMocks.pickDirectory.mockResolvedValue("D:\\Docs\\MailDownloads");
+    ipcMocks.downloadMailAttachment.mockResolvedValue({
+      savedPath: "D:\\Docs\\MailDownloads\\季度总结.pdf",
+      fileName: "季度总结.pdf",
+      size: 4096,
+    });
+
+    const { onUpdateCard } = renderMailCard(buildCard({ pluginConfig: {} }));
+    fireEvent.click(await screen.findByTestId("mail-item-acc-qq-101"));
+    const attBtn = await screen.findByTestId("mail-attachment-item-imap-0");
+
+    // 1. 默认未配置下载位置，点击附件弹出选择目录弹窗，且默认不勾选“设为默认”
+    fireEvent.click(attBtn);
+    const modal = await screen.findByTestId("mail-attachment-dir-modal");
+    const rememberCheckbox = within(modal).getByTestId(
+      "mail-attachment-prompt-remember",
+    ) as HTMLInputElement;
+    expect(rememberCheckbox.checked).toBe(false);
+    expect(ipcMocks.downloadMailAttachment).not.toHaveBeenCalled();
+
+    // 2. 点击「选择文件夹」填充路径，勾选设为默认后确认下载
+    fireEvent.click(within(modal).getByTestId("mail-attachment-prompt-pick"));
+    await waitFor(() => {
+      expect(
+        (within(modal).getByTestId("mail-attachment-prompt-dir") as HTMLInputElement).value,
+      ).toBe("D:\\Docs\\MailDownloads");
+    });
+    fireEvent.click(rememberCheckbox);
+    expect(rememberCheckbox.checked).toBe(true);
+    fireEvent.click(within(modal).getByTestId("mail-attachment-prompt-confirm"));
+
+    await waitFor(() => {
+      expect(ipcMocks.downloadMailAttachment).toHaveBeenCalledWith({
+        accountId: "acc-qq",
+        uid: 101,
+        folder: "inbox",
+        attachmentId: "imap-0",
+        attachmentName: "季度总结.pdf",
+        attachmentSize: 4096,
+        targetDir: "D:\\Docs\\MailDownloads",
+      });
+    });
+
+    // 验证勾选默认下载位置后已写入 card.pluginConfig
+    expect(onUpdateCard).toHaveBeenCalled();
+    const updatedCard = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
+    expect(updatedCard.pluginConfig?.attachmentDownloadDir).toBe("D:\\Docs\\MailDownloads");
+
+    // 验证下载成功反馈条及「打开文件 / 打开所在目录」操作
+    const feedback = await screen.findByTestId("mail-attachment-download-feedback");
+    expect(feedback).toHaveTextContent("季度总结.pdf");
+    fireEvent.click(within(feedback).getByTestId("mail-attachment-open-file"));
+    fireEvent.click(within(feedback).getByTestId("mail-attachment-reveal-dir"));
+    expect(ipcMocks.executeContextMenuAction).toHaveBeenCalledWith(
+      "D:\\Docs\\MailDownloads\\季度总结.pdf",
+      "open",
+    );
+    expect(ipcMocks.executeContextMenuAction).toHaveBeenCalledWith(
+      "D:\\Docs\\MailDownloads\\季度总结.pdf",
+      "revealInExplorer",
+    );
+
+    // 3. 已有默认下载位置后再次点击附件：不再弹框，直接下载
+    fireEvent.click(screen.getByTestId("mail-attachment-item-imap-0"));
+    await waitFor(() => {
+      expect(ipcMocks.downloadMailAttachment).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId("mail-attachment-dir-modal")).not.toBeInTheDocument();
+  });
+
+  it("初次下载不勾选设为默认时仅本次下载，且支持在邮箱卡片设置页变更或清除默认下载位置", async () => {
+    const attachment = {
+      id: "imap-1",
+      name: "发票.png",
+      mime: "image/png",
+      size: 1024,
+    };
+    ipcMocks.readMailDetail.mockResolvedValue(
+      buildDetail(QQ_UNREAD, { attachments: [attachment] }),
+    );
+    ipcMocks.pickDirectory
+      .mockResolvedValueOnce("E:\\TempSave")
+      .mockResolvedValueOnce("F:\\PermanentAttachments");
+    ipcMocks.downloadMailAttachment.mockResolvedValue({
+      savedPath: "E:\\TempSave\\发票.png",
+      fileName: "发票.png",
+      size: 1024,
+    });
+
+    const { onUpdateCard } = renderMailCard(buildCard({ pluginConfig: {} }));
+    fireEvent.click(await screen.findByTestId("mail-item-acc-qq-101"));
+    fireEvent.click(await screen.findByTestId("mail-attachment-item-imap-1"));
+
+    const modal = await screen.findByTestId("mail-attachment-dir-modal");
+    fireEvent.click(within(modal).getByTestId("mail-attachment-prompt-pick"));
+    await waitFor(() => {
+      expect(
+        (within(modal).getByTestId("mail-attachment-prompt-dir") as HTMLInputElement).value,
+      ).toBe("E:\\TempSave");
+    });
+    // 不勾选设为默认，直接开始下载
+    fireEvent.click(within(modal).getByTestId("mail-attachment-prompt-confirm"));
+    await waitFor(() => {
+      expect(ipcMocks.downloadMailAttachment).toHaveBeenCalledWith(
+        expect.objectContaining({ targetDir: "E:\\TempSave" }),
+      );
+    });
+    expect(onUpdateCard).not.toHaveBeenCalled();
+
+    // 打开邮箱卡片设置 -> 卡片配置页签，验证默认为空并可变更/清除
+    fireEvent.click(screen.getByTestId("mail-config"));
+    const settingsDialog = await screen.findByTestId("mail-account-manage");
+    fireEvent.click(within(settingsDialog).getByTestId("mail-settings-tab-card"));
+
+    const dirInput = within(settingsDialog).getByTestId(
+      "mail-attachment-download-dir",
+    ) as HTMLInputElement;
+    expect(dirInput.value).toBe("");
+
+    // 点击「选择文件夹」变更默认下载位置
+    fireEvent.click(within(settingsDialog).getByTestId("mail-pick-download-dir"));
+    await waitFor(() => {
+      expect(onUpdateCard).toHaveBeenCalled();
+    });
+    const afterPick = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
+    expect(afterPick.pluginConfig?.attachmentDownloadDir).toBe("F:\\PermanentAttachments");
+    expect(dirInput.value).toBe("F:\\PermanentAttachments");
+
+    // 点击「清除」恢复默认为空
+    fireEvent.click(within(settingsDialog).getByTestId("mail-clear-download-dir"));
+    await waitFor(() => {
+      expect(dirInput.value).toBe("");
+    });
+    const afterClear = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
+    expect(afterClear.pluginConfig?.attachmentDownloadDir).toBe("");
+  });
+
+  it("附件并发下载独立维护禁用态、切信不串显下载反馈，且目录弹窗支持 Esc 关闭", async () => {
+    const attA = { id: "imap-0", name: "报告A.pdf", mime: "application/pdf", size: 100 };
+    const attB = { id: "imap-1", name: "报告B.pdf", mime: "application/pdf", size: 200 };
+    const attOther = { id: "imap-0", name: "另一封.pdf", mime: "application/pdf", size: 50 };
+
+    ipcMocks.readMailDetail.mockImplementation(async (_acc: string, uid: number) => {
+      if (uid === QQ_UNREAD.uid) {
+        return buildDetail(QQ_UNREAD, { attachments: [attA, attB] });
+      }
+      return buildDetail(QQ_READ, { attachments: [attOther] });
+    });
+
+    let resolveA!: (value: { savedPath: string; fileName: string; size: number }) => void;
+    let resolveB!: (value: { savedPath: string; fileName: string; size: number }) => void;
+    ipcMocks.downloadMailAttachment
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveB = resolve;
+          }),
+      );
+
+    renderMailCard(
+      buildCard({ pluginConfig: { attachmentDownloadDir: "D:\\MailDownloads" } }),
+    );
+    fireEvent.click(await screen.findByTestId(`mail-item-acc-qq-${QQ_UNREAD.uid}`));
+    const btnA = (await screen.findByTestId("mail-attachment-item-imap-0")) as HTMLButtonElement;
+    const btnB = (await screen.findByTestId("mail-attachment-item-imap-1")) as HTMLButtonElement;
+
+    // 1. 并发点击 A 与 B：两者均禁用；A 先完成后，B 仍保持禁用
+    fireEvent.click(btnA);
+    fireEvent.click(btnB);
+    expect(btnA.disabled).toBe(true);
+    expect(btnB.disabled).toBe(true);
+
+    resolveA({
+      savedPath: "D:\\MailDownloads\\报告A.pdf",
+      fileName: "报告A.pdf",
+      size: 100,
+    });
+    await waitFor(() => {
+      expect(btnA.disabled).toBe(false);
+    });
+    expect(btnB.disabled).toBe(true);
+
+    // 2. 在 B 尚未完成时切换到另一封邮件 QQ_READ（同样有 imap-0）：
+    //    B 后续 resolve 后不应串显到 QQ_READ 的详情页，且 QQ_READ 的 imap-0 不被误禁用
+    fireEvent.click(screen.getByTestId(`mail-item-acc-qq-${QQ_READ.uid}`));
+    const otherBtn = (await screen.findByTestId(
+      "mail-attachment-item-imap-0",
+    )) as HTMLButtonElement;
+    expect(otherBtn).toHaveTextContent("另一封.pdf");
+    expect(otherBtn.disabled).toBe(false);
+
+    resolveB({
+      savedPath: "D:\\MailDownloads\\报告B.pdf",
+      fileName: "报告B.pdf",
+      size: 200,
+    });
+    await waitFor(() => {
+      expect(ipcMocks.downloadMailAttachment).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId("mail-attachment-download-feedback")).not.toBeInTheDocument();
+
+    // 3. 未设置默认目录时，目录选择弹窗按 Escape 应关闭
+    cleanup();
+    renderMailCard(buildCard({ pluginConfig: {} }));
+    fireEvent.click(await screen.findByTestId(`mail-item-acc-qq-${QQ_READ.uid}`));
+    fireEvent.click(await screen.findByTestId("mail-attachment-item-imap-0"));
+    expect(await screen.findByTestId("mail-attachment-dir-modal")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("mail-attachment-dir-modal")).not.toBeInTheDocument();
+    });
   });
 });
