@@ -839,7 +839,7 @@ export function DeckContextMenuHost() {
                       );
                     }}
                     placeholder="输入新名称"
-                    className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-slate-900 outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
+                    className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] caret-[var(--td-accent)] select-text selection:bg-[var(--td-accent)]/30 selection:text-[var(--td-text-primary)] outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
                   />
                   {renameMode.error && (
                     <div
