@@ -1,8 +1,9 @@
 // Windows Phone Metro 磁贴样式映射、密度切换与快捷整理渲染测试
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CardContent } from "../components/CardContent";
+import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 import { DesktopOrganizerNativeCard } from "../components/BuiltinPluginCards";
 import type { LoadedPlugin } from "../shared/ipc";
 import {
@@ -24,6 +25,11 @@ import type { CardInstance } from "../shared/types";
 
 const ipcMocks = vi.hoisted(() => ({
   listDesktopShortcuts: vi.fn(),
+  listenDesktopShortcutsChanged: vi.fn(),
+  listDesktopNewTemplates: vi.fn(),
+  createDesktopItem: vi.fn(),
+  openUserDesktopFolder: vi.fn(),
+  renameLocalPath: vi.fn(),
   launchTool: vi.fn(),
   openFolderOrTerminal: vi.fn(),
   setDesktopIconsHidden: vi.fn(),
@@ -34,6 +40,11 @@ vi.mock("../shared/ipc", async (importOriginal) => {
   return {
     ...actual,
     listDesktopShortcuts: ipcMocks.listDesktopShortcuts,
+    listenDesktopShortcutsChanged: ipcMocks.listenDesktopShortcutsChanged,
+    listDesktopNewTemplates: ipcMocks.listDesktopNewTemplates,
+    createDesktopItem: ipcMocks.createDesktopItem,
+    openUserDesktopFolder: ipcMocks.openUserDesktopFolder,
+    renameLocalPath: ipcMocks.renameLocalPath,
     launchTool: ipcMocks.launchTool,
     openFolderOrTerminal: ipcMocks.openFolderOrTerminal,
     setDesktopIconsHidden: ipcMocks.setDesktopIconsHidden,
@@ -272,6 +283,44 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ipcMocks.setDesktopIconsHidden.mockResolvedValue(undefined);
+    ipcMocks.listenDesktopShortcutsChanged.mockResolvedValue(() => {});
+    ipcMocks.listDesktopNewTemplates.mockResolvedValue([
+      {
+        id: "folder",
+        label: "文件夹",
+        extension: "",
+        defaultName: "新建文件夹",
+        isDir: true,
+        iconKind: "folder",
+      },
+      {
+        id: "txt",
+        label: "文本文档",
+        extension: ".txt",
+        defaultName: "新建文本文档.txt",
+        isDir: false,
+        iconKind: "text",
+      },
+      {
+        id: "docx",
+        label: "Word 文档",
+        extension: ".docx",
+        defaultName: "新建 Word 文档.docx",
+        isDir: false,
+        iconKind: "doc",
+      },
+    ]);
+    ipcMocks.createDesktopItem.mockResolvedValue({
+      path: "C:\\Users\\Me\\Desktop\\新建文件夹",
+      name: "新建文件夹",
+      isDir: true,
+    });
+    ipcMocks.openUserDesktopFolder.mockResolvedValue(undefined);
+    ipcMocks.renameLocalPath.mockResolvedValue({
+      oldPath: "C:\\Users\\Me\\Desktop\\新建文件夹",
+      newPath: "C:\\Users\\Me\\Desktop\\项目资料",
+      newName: "项目资料",
+    });
     ipcMocks.listDesktopShortcuts.mockResolvedValue([
       {
         name: "VSCode",
@@ -1038,5 +1087,185 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     await waitFor(() => expect(onUpdateCard).toHaveBeenCalledTimes(1));
     const patched = onUpdateCard.mock.calls[0][0] as CardInstance;
     expect(patched.tileSize).toEqual({ flow: 200, grid: 108 });
+  });
+
+  it("桌面目录原生自发现推送新增项目与外部重命名时实时更新并迁移自定义分区键", async () => {
+    let pushChanged:
+      | ((payload: {
+          shortcuts: Array<{
+            name: string;
+            path: string;
+            kind: string;
+            scope: string;
+          }>;
+          renames: Array<{ oldPath: string; newPath: string }>;
+        }) => void)
+      | null = null;
+    ipcMocks.listDesktopShortcuts.mockResolvedValue([
+      {
+        name: "旧方案.docx",
+        path: "C:\\Users\\Demo\\Desktop\\旧方案.docx",
+        kind: "file",
+        scope: "user",
+      },
+    ]);
+    ipcMocks.listenDesktopShortcutsChanged.mockImplementation(async (handler) => {
+      pushChanged = handler;
+      return () => {
+        pushChanged = null;
+      };
+    });
+
+    const onUpdateCard = vi.fn();
+    const card: CardInstance = {
+      ...baseOrganizerCard,
+      pluginConfig: {
+        hideSystemIcons: true,
+        organizerMode: "custom",
+        organizerLayout: {
+          areas: [
+            {
+              id: "area-work",
+              name: "工作文档",
+              x: 0,
+              y: 0,
+              width: 220,
+              height: 180,
+              paths: ["c:\\users\\demo\\desktop\\旧方案.docx"],
+            },
+          ],
+          loose: [],
+        },
+      },
+    };
+
+    render(
+      <DesktopOrganizerNativeCard card={card} onUpdateCard={onUpdateCard} />,
+    );
+
+    expect(await screen.findByText("旧方案.docx")).toBeInTheDocument();
+    await waitFor(() => expect(pushChanged).toBeTypeOf("function"));
+
+    // 模拟桌面外部新增快捷方式、文件夹，同时把旧文档重命名
+    await act(async () => {
+      pushChanged?.({
+        shortcuts: [
+          {
+            name: "新方案.docx",
+            path: "C:\\Users\\Demo\\Desktop\\新方案.docx",
+            kind: "file",
+            scope: "user",
+          },
+          {
+            name: "项目合集",
+            path: "C:\\Users\\Demo\\Desktop\\项目合集",
+            kind: "folder",
+            scope: "user",
+          },
+          {
+            name: "Cursor",
+            path: "C:\\Users\\Demo\\Desktop\\Cursor.lnk",
+            kind: "app",
+            scope: "user",
+          },
+        ],
+        renames: [
+          {
+            oldPath: "C:\\Users\\Demo\\Desktop\\旧方案.docx",
+            newPath: "C:\\Users\\Demo\\Desktop\\新方案.docx",
+          },
+        ],
+      });
+    });
+
+    expect(await screen.findByText("新方案.docx")).toBeInTheDocument();
+    expect(screen.getByText("项目合集")).toBeInTheDocument();
+    expect(screen.getByText("Cursor")).toBeInTheDocument();
+    expect(screen.queryByText("旧方案.docx")).not.toBeInTheDocument();
+    // 确认未额外重复调用 listDesktopShortcuts（零重复扫描）
+    expect(ipcMocks.listDesktopShortcuts).toHaveBeenCalledTimes(1);
+    // 确认自定义分区路径键已自动迁移到新文件名
+    await waitFor(() => expect(onUpdateCard).toHaveBeenCalled());
+    const lastUpdated = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
+    const migratedLayout = lastUpdated.pluginConfig?.organizerLayout as {
+      areas: Array<{ paths: string[] }>;
+    };
+    expect(migratedLayout.areas[0].paths).toEqual([
+      "c:\\users\\demo\\desktop\\新方案.docx",
+    ]);
+  });
+
+  it("桌面卡片标题栏 + 按钮与空白区右键支持原生风格新建文件夹、ShellNew 模板及自定义文件", async () => {
+    render(
+      <>
+        <DeckContextMenuHost />
+        <CardContent
+          card={baseOrganizerCard}
+          plugins={[organizerPlugin]}
+          enabledPluginIds={["builtin.desktop-organizer"]}
+          dockEdge="right"
+          themeTokens={{ "--td-card-bg": "#fff" }}
+          layoutLocked={false}
+          onUpdateCard={vi.fn()}
+          onUpdateLayout={vi.fn()}
+          onDeleteCard={vi.fn()}
+        />
+      </>,
+    );
+
+    await screen.findByText("VSCode");
+
+    // 1. 点击标题栏「+ 新建」按钮弹出包含文件夹、文本文档、系统探测 Word 模板的菜单
+    fireEvent.click(screen.getByTestId("organizer-new-button"));
+    const menu = await screen.findByTestId("deck-context-menu");
+    expect(within(menu).getByText("新建文件夹")).toBeInTheDocument();
+    expect(within(menu).getByText("新建文本文档 (.txt)")).toBeInTheDocument();
+    expect(within(menu).getByText("新建Word 文档 (.docx)")).toBeInTheDocument();
+
+    // 2. 点击「新建文件夹」：落盘创建后自动弹出即时命名框，输入新名称回车调用 renameLocalPath
+    fireEvent.click(within(menu).getByText("新建文件夹"));
+    await waitFor(() => {
+      expect(ipcMocks.createDesktopItem).toHaveBeenCalledWith({
+        templateId: "folder",
+      });
+    });
+    const renameModal = await screen.findByTestId("organizer-create-modal");
+    const nameInput = within(renameModal).getByTestId(
+      "organizer-create-name-input",
+    ) as HTMLInputElement;
+    expect(nameInput.value).toBe("新建文件夹");
+    fireEvent.change(nameInput, { target: { value: "项目资料" } });
+    fireEvent.click(within(renameModal).getByTestId("organizer-create-confirm"));
+    await waitFor(() => {
+      expect(ipcMocks.renameLocalPath).toHaveBeenCalledWith(
+        "C:\\Users\\Me\\Desktop\\新建文件夹",
+        "项目资料",
+      );
+    });
+
+    // 3. 在桌面卡片空白处右键：显示新建菜单与「打开桌面文件夹」，并支持新建自定义扩展名文件
+    ipcMocks.createDesktopItem.mockResolvedValueOnce({
+      path: "C:\\Users\\Me\\Desktop\\notes.json",
+      name: "notes.json",
+      isDir: false,
+    });
+    const organizerRoot = screen.getByText("VSCode").closest("[data-organizer-custom]")!;
+    fireEvent.contextMenu(organizerRoot, { clientX: 180, clientY: 220 });
+    const blankMenu = await screen.findByTestId("deck-context-menu");
+    expect(within(blankMenu).getByText("在资源管理器中打开桌面")).toBeInTheDocument();
+    fireEvent.click(within(blankMenu).getByText("新建自定义文件…"));
+
+    const customModal = await screen.findByTestId("organizer-create-modal");
+    const customInput = within(customModal).getByTestId(
+      "organizer-create-name-input",
+    ) as HTMLInputElement;
+    fireEvent.change(customInput, { target: { value: "notes.json" } });
+    fireEvent.click(within(customModal).getByTestId("organizer-create-confirm"));
+    await waitFor(() => {
+      expect(ipcMocks.createDesktopItem).toHaveBeenCalledWith({
+        templateId: "custom",
+        name: "notes.json",
+      });
+    });
   });
 });

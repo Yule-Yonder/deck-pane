@@ -3,6 +3,7 @@ pub mod acrylic;
 pub mod capsule;
 pub mod context_menu;
 pub mod desktop_layer;
+pub mod desktop_watcher;
 pub mod edge_handle;
 pub mod fonts;
 pub mod foreground_hook;

@@ -3,9 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {
   Check,
+  FilePlus,
+  FolderPlus,
   Image as ImageIcon,
   LayoutGrid,
   Pencil,
+  Plus,
   RefreshCw,
   Rows3,
   SlidersHorizontal,
@@ -35,13 +38,28 @@ import {
 } from "../shared/organizerLayout";
 import type { ShortcutSize } from "../shared/organizerLayout";
 import { CardSettingsModal } from "./CardSettingsModal";
-import { getSystemStats } from "../shared/ipc";
-import { launchTool } from "../shared/ipc";
-import { listDesktopShortcuts } from "../shared/ipc";
-import { listenEvent } from "../shared/ipc";
-import { openFolderOrTerminal } from "../shared/ipc";
-import { resolveShortcutIconSrc } from "../shared/ipc";
-import { openDeckContextMenu } from "../shared/nativeContextMenu";
+import { ModalPortal } from "./ModalPortal";
+import {
+  DEFAULT_DESKTOP_NEW_TEMPLATES,
+  createDesktopItem,
+  getSystemStats,
+  launchTool,
+  listDesktopNewTemplates,
+  listDesktopShortcuts,
+  listenDesktopShortcutsChanged,
+  listenEvent,
+  openFolderOrTerminal,
+  openUserDesktopFolder,
+  renameLocalPath,
+  resolveShortcutIconSrc,
+} from "../shared/ipc";
+import type { DesktopNewTemplate } from "../shared/ipc";
+import {
+  openDeckContextMenu,
+  splitEditableFileName,
+  validateLocalFileName,
+} from "../shared/nativeContextMenu";
+import type { CustomContextMenuAction } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
 import { resolveCardPresentation } from "../shared/themeEngine";
 import {
@@ -197,6 +215,8 @@ export function DesktopOrganizerNativeCard({
   settingsOpen = false,
   onCloseSettings,
   settingsSchema,
+  createMenuRequest,
+  onModalOpenChange,
 }: {
   card: CardInstance;
   singleClickOpen?: boolean;
@@ -206,6 +226,9 @@ export function DesktopOrganizerNativeCard({
   settingsOpen?: boolean;
   onCloseSettings?: () => void;
   settingsSchema?: Record<string, SchemaField>;
+  /** 标题栏「+ 新建」按钮触发坐标请求（seq 变化时弹出新建菜单） */
+  createMenuRequest?: { seq: number; x: number; y: number } | null;
+  onModalOpenChange?: (open: boolean) => void;
 }) {
   const launching = useRef(false);
   const cfg = card.pluginConfig ?? {};
@@ -248,13 +271,60 @@ export function DesktopOrganizerNativeCard({
   const [iconBoxSize, setIconBoxSize] = useState<{ width: number; height: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // 懒加载缓存的桌面「新建」模板清单（含 Windows 注册表 ShellNew 探测项）
+  const newTemplatesCacheRef = useRef<DesktopNewTemplate[] | null>(null);
+  // 建完即命名（对齐 Windows 原生右键新建）与自定义文件创建弹窗状态
+  const [createDialog, setCreateDialog] = useState<
+    | {
+        mode: "rename-created";
+        path: string;
+        originalName: string;
+        isDir: boolean;
+        draft: string;
+        hiddenExt: string;
+        selectionEnd: number;
+        error: string | null;
+        submitting: boolean;
+      }
+    | {
+        mode: "custom-file";
+        draft: string;
+        error: string | null;
+        submitting: boolean;
+      }
+    | null
+  >(null);
+  const createInputRef = useRef<HTMLInputElement | null>(null);
+  const lastCreateSeqRef = useRef<number>(0);
   const cardRef = useRef(card);
   cardRef.current = card;
+  const onUpdateCardRef = useRef(onUpdateCard);
+  onUpdateCardRef.current = onUpdateCard;
   const syncedMissingPrefRef = useRef(false);
+
+  useEffect(() => {
+    onModalOpenChange?.(Boolean(createDialog));
+  }, [createDialog, onModalOpenChange]);
+
+  // 命名弹窗打开后自动聚焦并按 Windows 规则仅选中文件名主干（保留扩展名）
+  useEffect(() => {
+    if (!createDialog) return;
+    const timer = window.setTimeout(() => {
+      const input = createInputRef.current;
+      if (!input) return;
+      input.focus();
+      if (createDialog.mode === "rename-created") {
+        input.setSelectionRange(0, createDialog.selectionEnd);
+      } else {
+        input.select();
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [createDialog?.mode, createDialog?.mode === "rename-created" ? createDialog.path : ""]);
 
   const updateOrganizer = (patch: Record<string, unknown>) => {
     const current = cardRef.current;
-    onUpdateCard({
+    onUpdateCardRef.current({
       ...current,
       pluginConfig: { ...current.pluginConfig, ...patch },
     });
@@ -285,6 +355,51 @@ export function DesktopOrganizerNativeCard({
     }
   }, [loadShortcuts]);
 
+  // 订阅后端桌面目录原生自发现事件：外部新增/删除/重命名快捷方式、文件夹、文件时零轮询实时同步
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listenDesktopShortcutsChanged((payload) => {
+      if (disposed || !payload) return;
+      if (Array.isArray(payload.shortcuts)) {
+        setShortcuts(payload.shortcuts);
+        setErrorMsg(null);
+      }
+      if (Array.isArray(payload.renames) && payload.renames.length > 0) {
+        const rawLayout = cardRef.current.pluginConfig?.organizerLayout;
+        if (rawLayout) {
+          let nextLayout = readOrganizerLayout(rawLayout);
+          let changed = false;
+          for (const rename of payload.renames) {
+            if (!rename?.oldPath || !rename?.newPath) continue;
+            const migrated = renameOrganizerLayoutPath(
+              nextLayout,
+              rename.oldPath,
+              rename.newPath,
+            );
+            if (migrated) {
+              nextLayout = migrated;
+              changed = true;
+            }
+          }
+          if (changed) {
+            updateOrganizer({ organizerLayout: nextLayout });
+          }
+        }
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const handleToggleIcons = async (checked: boolean) => {
     setErrorMsg(null);
     updateOrganizer({ hideSystemIcons: checked });
@@ -300,6 +415,243 @@ export function DesktopOrganizerNativeCard({
   const handleToggleTileView = () => {
     updateOrganizer({ tileView: tileView === "flow" ? "grid" : "flow" });
   };
+
+  // 按需加载并缓存本机桌面新建模板（仅首次点击新建/空白右键时查询，启动 0 开销）
+  const ensureDesktopNewTemplates = useCallback(async (): Promise<DesktopNewTemplate[]> => {
+    if (newTemplatesCacheRef.current) {
+      return newTemplatesCacheRef.current;
+    }
+    try {
+      const fetched = await listDesktopNewTemplates();
+      const resolved =
+        Array.isArray(fetched) && fetched.length > 0
+          ? fetched
+          : [...DEFAULT_DESKTOP_NEW_TEMPLATES];
+      newTemplatesCacheRef.current = resolved;
+      return resolved;
+    } catch {
+      return [...DEFAULT_DESKTOP_NEW_TEMPLATES];
+    }
+  }, []);
+
+  // 执行模板一键新建（落盘后自动刷新并弹出即时命名浮层，还原 Windows 原生桌面右键新建手感）
+  const handleQuickCreateFromTemplate = useCallback(
+    async (template: DesktopNewTemplate) => {
+      setErrorMsg(null);
+      try {
+        const created = await createDesktopItem({ templateId: template.id });
+        if (!created) {
+          setErrorMsg(`当前环境暂不支持新建${template.isDir ? "文件夹" : "文件"}`);
+          return;
+        }
+        void loadShortcuts();
+        const split = splitEditableFileName(created.name, created.isDir);
+        setCreateDialog({
+          mode: "rename-created",
+          path: created.path,
+          originalName: created.name,
+          isDir: created.isDir,
+          draft: split.editableName,
+          hiddenExt: split.hiddenExt,
+          selectionEnd: split.selectionEnd,
+          error: null,
+          submitting: false,
+        });
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : `新建${template.label}失败`,
+        );
+      }
+    },
+    [loadShortcuts],
+  );
+
+  // 打开主题化「新建 / 桌面空白」右键菜单（同时服务于标题栏 + 按钮与空白区鼠标右键）
+  const openCreateContextMenu = useCallback(
+    async (x: number, y: number, source: "blank" | "button") => {
+      const templates = await ensureDesktopNewTemplates();
+      const mapTemplateIcon = (tpl: DesktopNewTemplate): CustomContextMenuAction["icon"] => {
+        if (tpl.isDir) return "folder-plus";
+        if (tpl.iconKind === "zip") return "archive";
+        return "file-text";
+      };
+
+      const actions: CustomContextMenuAction[] = templates.map((tpl) => ({
+        id: `desktop-new-${tpl.id}`,
+        label: tpl.isDir
+          ? "新建文件夹"
+          : tpl.extension
+            ? `新建${tpl.label} (${tpl.extension})`
+            : `新建${tpl.label}`,
+        icon: mapTemplateIcon(tpl),
+        primary: tpl.isDir,
+        onSelect: () => handleQuickCreateFromTemplate(tpl),
+      }));
+
+      actions.push({
+        id: "desktop-new-custom-file",
+        label: "新建自定义文件…",
+        icon: "file-plus",
+        onSelect: () => {
+          setErrorMsg(null);
+          setCreateDialog({
+            mode: "custom-file",
+            draft: "",
+            error: null,
+            submitting: false,
+          });
+        },
+      });
+
+      if (source === "blank") {
+        actions.push(
+          {
+            id: "desktop-refresh",
+            label: "刷新桌面",
+            icon: "refresh",
+            onSelect: () => {
+              void loadShortcuts();
+            },
+          },
+          {
+            id: "desktop-open-folder",
+            label: "在资源管理器中打开桌面",
+            icon: "folder-open",
+            onSelect: async () => {
+              try {
+                await openUserDesktopFolder();
+              } catch (err) {
+                setErrorMsg(
+                  err instanceof Error ? err.message : "打开桌面文件夹失败",
+                );
+              }
+            },
+          },
+        );
+      }
+
+      openDeckContextMenu({
+        kind: "custom",
+        title: source === "blank" ? "桌面快捷操作" : "新建到桌面",
+        subtitle: "参考 Windows 原生右键新建能力",
+        badge: "新建",
+        iconKind: "folder",
+        x,
+        y,
+        actions,
+      });
+    },
+    [ensureDesktopNewTemplates, handleQuickCreateFromTemplate, loadShortcuts],
+  );
+
+  // 响应标题栏「+」按钮的坐标触发
+  useEffect(() => {
+    if (!createMenuRequest || createMenuRequest.seq === lastCreateSeqRef.current) {
+      return;
+    }
+    lastCreateSeqRef.current = createMenuRequest.seq;
+    void openCreateContextMenu(createMenuRequest.x, createMenuRequest.y, "button");
+  }, [createMenuRequest, openCreateContextMenu]);
+
+  // 提交「建完即命名」或「自定义新建文件」弹窗
+  const handleSubmitCreateDialog = useCallback(
+    async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (!createDialog || createDialog.submitting) return;
+
+      if (createDialog.mode === "custom-file") {
+        const validationError = validateLocalFileName(createDialog.draft);
+        if (validationError) {
+          setCreateDialog((prev) =>
+            prev ? { ...prev, error: validationError } : null,
+          );
+          return;
+        }
+        const trimmedName = createDialog.draft.trim();
+        setCreateDialog((prev) =>
+          prev ? { ...prev, submitting: true, error: null } : null,
+        );
+        try {
+          const created = await createDesktopItem({
+            templateId: "custom",
+            name: trimmedName,
+          });
+          if (!created) {
+            setCreateDialog((prev) =>
+              prev
+                ? { ...prev, submitting: false, error: "当前环境暂不支持新建文件" }
+                : null,
+            );
+            return;
+          }
+          setCreateDialog(null);
+          void loadShortcuts();
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+                ? err
+                : "新建文件失败";
+          setCreateDialog((prev) =>
+            prev ? { ...prev, submitting: false, error: msg } : null,
+          );
+        }
+        return;
+      }
+
+      // 建完即命名模式：未改动名称时直接完成，无需额外重命名 IPC
+      const finalName = `${createDialog.draft.trim()}${createDialog.hiddenExt}`;
+      const validationError = validateLocalFileName(finalName);
+      if (validationError) {
+        setCreateDialog((prev) =>
+          prev ? { ...prev, error: validationError } : null,
+        );
+        return;
+      }
+      if (finalName === createDialog.originalName) {
+        setCreateDialog(null);
+        return;
+      }
+
+      setCreateDialog((prev) =>
+        prev ? { ...prev, submitting: true, error: null } : null,
+      );
+      try {
+        const renamed = await renameLocalPath(createDialog.path, finalName);
+        if (renamed) {
+          const rawLayout = cardRef.current.pluginConfig?.organizerLayout;
+          if (rawLayout) {
+            const migrated = renameOrganizerLayoutPath(
+              readOrganizerLayout(rawLayout),
+              renamed.oldPath,
+              renamed.newPath,
+            );
+            if (migrated) {
+              updateOrganizer({ organizerLayout: migrated });
+            }
+          }
+        }
+        setCreateDialog(null);
+        void loadShortcuts();
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : "重命名失败";
+        setCreateDialog((prev) =>
+          prev ? { ...prev, submitting: false, error: msg } : null,
+        );
+      }
+    },
+    [createDialog, loadShortcuts],
+  );
 
   const handleOpenShortcut = async (item: DesktopShortcut, kind: OrganizerGroupKind) => {
     if (launching.current) return;
@@ -853,7 +1205,127 @@ export function DesktopOrganizerNativeCard({
   );
 
   return (
-    <div ref={container} className={`relative h-full flex flex-col gap-1.5 ${orbit ? "organizer-3d" : "min-h-0"}`} data-organizer-custom={custom}>
+    <div
+      ref={container}
+      className={`relative h-full flex flex-col gap-1.5 ${orbit ? "organizer-3d" : "min-h-0"}`}
+      data-organizer-custom={custom}
+      onContextMenu={(e) => {
+        const targetEl = e.target as HTMLElement | null;
+        if (
+          targetEl?.closest(
+            'input, textarea, [contenteditable="true"], [data-hit-region="modal"]',
+          )
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        void openCreateContextMenu(e.clientX, e.clientY, "blank");
+      }}
+    >
+      {createDialog && (
+        <ModalPortal>
+          <div
+            data-hit-region="modal"
+            data-testid="organizer-create-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
+            onPointerDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setCreateDialog(null);
+              }
+            }}
+          >
+            <form
+              onSubmit={(event) => void handleSubmitCreateDialog(event)}
+              className="w-full max-w-sm rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-sm">
+                  {createDialog.mode === "rename-created" && createDialog.isDir ? (
+                    <FolderPlus size={15} className="text-amber-500" />
+                  ) : (
+                    <FilePlus size={15} className="text-[var(--td-accent)]" />
+                  )}
+                  <span>
+                    {createDialog.mode === "custom-file"
+                      ? "新建自定义文件"
+                      : createDialog.isDir
+                        ? "命名新建文件夹"
+                        : "命名新建文件"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCreateDialog(null)}
+                  className="px-2 py-1 rounded-md td-surface-hover text-[0.625rem] font-medium text-[var(--td-text-secondary)]"
+                >
+                  {createDialog.mode === "rename-created" ? "保留默认名" : "取消"}
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <input
+                  ref={createInputRef}
+                  data-testid="organizer-create-name-input"
+                  type="text"
+                  value={createDialog.draft}
+                  disabled={createDialog.submitting}
+                  placeholder={
+                    createDialog.mode === "custom-file"
+                      ? "例如：notes.json、script.py、todo.txt"
+                      : "输入新名称后按回车确认"
+                  }
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setCreateDialog((prev) =>
+                      prev ? { ...prev, draft: value, error: null } : null,
+                    );
+                  }}
+                  className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] caret-[var(--td-accent)] select-text selection:bg-[var(--td-accent)]/30 selection:text-[var(--td-text-primary)] outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
+                />
+                {createDialog.mode === "rename-created" && (
+                  <p className="text-[0.625rem] text-[var(--td-text-muted)]">
+                    已在桌面创建「{createDialog.originalName}」，直接输入新名称回车即可改名，按 Esc 保留默认名。
+                  </p>
+                )}
+                {createDialog.error && (
+                  <div
+                    role="alert"
+                    className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words"
+                  >
+                    {createDialog.error}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateDialog(null)}
+                  className="px-2.5 py-1 rounded-lg td-surface-hover text-[0.6875rem] text-[var(--td-text-secondary)]"
+                >
+                  {createDialog.mode === "rename-created" ? "保留默认" : "取消"}
+                </button>
+                <button
+                  type="submit"
+                  data-testid="organizer-create-confirm"
+                  disabled={createDialog.submitting || !createDialog.draft.trim()}
+                  className="px-3 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 disabled:opacity-60"
+                >
+                  {createDialog.submitting
+                    ? "处理中…"
+                    : createDialog.mode === "custom-file"
+                      ? "立即新建"
+                      : "确认命名"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </ModalPortal>
+      )}
       {settingsOpen && onCloseSettings && (
         <CardSettingsModal
           card={card}
@@ -956,6 +1428,20 @@ export function DesktopOrganizerNativeCard({
         )}
         {compactVariant && (
           <div className="ml-auto flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="organizer-compact-new-button"
+              title="新建文件夹或文件"
+              aria-label="新建文件夹或文件"
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                void openCreateContextMenu(rect.left, rect.bottom + 4, "button");
+              }}
+              className="inline-flex items-center justify-center w-6 h-6 rounded-lg td-surface-item border td-border-soft text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)] shrink-0 cursor-pointer"
+            >
+              <Plus size={12} />
+            </button>
             <button
               type="button"
               data-testid="organizer-compact-refresh"
@@ -2746,6 +3232,12 @@ export function BuiltinPluginCard({
   onDeleteCard,
 }: BuiltinCardProps) {
   const [configOpen, setConfigOpen] = useState(false);
+  const [organizerCreateModalOpen, setOrganizerCreateModalOpen] = useState(false);
+  const [organizerCreateMenuReq, setOrganizerCreateMenuReq] = useState<{
+    seq: number;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const cardType = plugin.manifest.contributes.cardTypes?.find(
     (ct) => ct.typeId === card.pluginTypeId,
@@ -2761,8 +3253,8 @@ export function BuiltinPluginCard({
     : undefined;
 
   useEffect(() => {
-    onModalOpenChange?.(configOpen);
-  }, [configOpen, onModalOpenChange]);
+    onModalOpenChange?.(configOpen || organizerCreateModalOpen);
+  }, [configOpen, organizerCreateModalOpen, onModalOpenChange]);
 
   const themeAppearance = useThemeAppearance();
   const presentation = resolveCardPresentation(card, themeAppearance, variant, cardType);
@@ -2781,6 +3273,8 @@ export function BuiltinPluginCard({
             settingsOpen={configOpen}
             onCloseSettings={() => setConfigOpen(false)}
             settingsSchema={hasSchema ? cardType?.configSchema : undefined}
+            createMenuRequest={organizerCreateMenuReq}
+            onModalOpenChange={setOrganizerCreateModalOpen}
           />
         );
       case "todo-list":
@@ -2837,18 +3331,42 @@ export function BuiltinPluginCard({
         onDeleteCard={onDeleteCard}
         background={background && <OrbitBackground wallpaper={background} />}
         extraHeaderActions={
-          hasSettings ? (
-            <button
-              type="button"
-              title="卡片设置"
-              onClick={(e) => {
-                e.stopPropagation();
-                setConfigOpen(true);
-              }}
-              className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
-            >
-              ⚙
-            </button>
+          supportsTileSize || hasSettings ? (
+            <div className="flex items-center gap-1">
+              {supportsTileSize && (
+                <button
+                  type="button"
+                  data-testid="organizer-new-button"
+                  title="新建文件夹或文件"
+                  aria-label="新建文件夹或文件"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setOrganizerCreateMenuReq((prev) => ({
+                      seq: (prev?.seq ?? 0) + 1,
+                      x: rect.left,
+                      y: rect.bottom + 4,
+                    }));
+                  }}
+                  className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+                >
+                  <Plus size={13} />
+                </button>
+              )}
+              {hasSettings && (
+                <button
+                  type="button"
+                  title="卡片设置"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConfigOpen(true);
+                  }}
+                  className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+                >
+                  ⚙
+                </button>
+              )}
+            </div>
           ) : null
         }
       >

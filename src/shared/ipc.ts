@@ -219,6 +219,71 @@ export function resolveShortcutIconSrc(item: {
   return dataUrl ? dataUrl : undefined;
 }
 
+/** 桌面外部重命名记录（供桌面整理卡自动迁移自定义分区路径键） */
+export interface DesktopPathRename {
+  oldPath: string;
+  newPath: string;
+}
+
+/** 桌面目录自发现变更推送载荷（由后端原生目录监听防抖合并后广播） */
+export interface DesktopShortcutsChangedPayload {
+  shortcuts: DesktopShortcut[];
+  renames: DesktopPathRename[];
+}
+
+/** 桌面「新建」菜单模板项（对齐 Windows 原生右键 ShellNew 能力） */
+export interface DesktopNewTemplate {
+  id: string;
+  label: string;
+  extension: string;
+  defaultName: string;
+  isDir: boolean;
+  iconKind: string;
+}
+
+/** 桌面新建文件夹/文件的落盘结果 */
+export interface CreatedDesktopItem {
+  path: string;
+  name: string;
+  isDir: boolean;
+}
+
+/** 纯浏览器/测试环境默认兜底的桌面新建模板列表 */
+export const DEFAULT_DESKTOP_NEW_TEMPLATES: DesktopNewTemplate[] = [
+  {
+    id: "folder",
+    label: "文件夹",
+    extension: "",
+    defaultName: "新建文件夹",
+    isDir: true,
+    iconKind: "folder",
+  },
+  {
+    id: "txt",
+    label: "文本文档",
+    extension: ".txt",
+    defaultName: "新建文本文档.txt",
+    isDir: false,
+    iconKind: "text",
+  },
+  {
+    id: "md",
+    label: "Markdown 文档",
+    extension: ".md",
+    defaultName: "新建文档.md",
+    isDir: false,
+    iconKind: "text",
+  },
+  {
+    id: "zip",
+    label: "压缩 (zipped) 文件夹",
+    extension: ".zip",
+    defaultName: "新建压缩文件夹.zip",
+    isDir: false,
+    iconKind: "zip",
+  },
+];
+
 /** 外部拖入路径分类元数据 */
 export interface DroppedPathItem {
   path: string;
@@ -439,6 +504,8 @@ export interface IpcEventMap {
     screenY: number;
     occluded: boolean;
   };
+  /** 桌面新增、删除或重命名快捷方式/文件夹/文件时的实时推送快照 */
+  "desktop:shortcuts-changed": DesktopShortcutsChangedPayload;
   "card:reveal": { cardId: string };
   "state:contacts-updated": void;
   "dock:mode-changed": DockMode;
@@ -840,6 +907,30 @@ export function getSystemStats(): Promise<SystemStats> {
 /** 扫描当前用户桌面与公共桌面快捷方式元数据 */
 export function listDesktopShortcuts(): Promise<DesktopShortcut[]> {
   return safeInvoke("list_desktop_shortcuts", undefined, () => []);
+}
+
+/** 列出当前系统支持在桌面新建的文件夹与文件模板（含 Windows ShellNew 探测项） */
+export function listDesktopNewTemplates(): Promise<DesktopNewTemplate[]> {
+  return safeInvoke("list_desktop_new_templates", undefined, () => [
+    ...DEFAULT_DESKTOP_NEW_TEMPLATES,
+  ]);
+}
+
+/** 在用户真实桌面目录原子新建文件夹或文件（默认自动防重名，支持 ShellNew 真实模板与自定义扩展名） */
+export function createDesktopItem(params: {
+  templateId: string;
+  name?: string;
+}): Promise<CreatedDesktopItem | null> {
+  const args: Record<string, unknown> = { templateId: params.templateId };
+  if (params.name?.trim()) {
+    args.name = params.name.trim();
+  }
+  return safeInvoke("create_desktop_item", args, () => null);
+}
+
+/** 在系统资源管理器中打开当前用户真实桌面目录 */
+export function openUserDesktopFolder(): Promise<void> {
+  return safeInvoke("open_user_desktop_folder", undefined, () => undefined);
 }
 
 /** 执行快捷命令（默认在交互终端运行；silent=true 时无黑框静默执行并截取末尾 20 行） */
@@ -1949,4 +2040,11 @@ export function listenAppUpdateProgress(
   handler: (payload: IpcEventMap["app:update-progress"]) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("app:update-progress", handler);
+}
+
+/** 订阅后端桌面目录实时自发现变更事件（低占用事件驱动，含外部重命名映射） */
+export function listenDesktopShortcutsChanged(
+  handler: (payload: IpcEventMap["desktop:shortcuts-changed"]) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("desktop:shortcuts-changed", handler);
 }

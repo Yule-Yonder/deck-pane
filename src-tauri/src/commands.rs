@@ -4835,6 +4835,35 @@ pub async fn list_desktop_shortcuts(
     .map_err(|e| format!("扫描桌面快捷方式线程异常: {e}"))
 }
 
+/// 列出桌面卡片「新建」入口支持的文件夹与文件模板（含 Windows 注册表 ShellNew 探测项）
+#[tauri::command]
+pub async fn list_desktop_new_templates() -> Result<Vec<shell_ops::DesktopNewTemplate>, String> {
+    tokio::task::spawn_blocking(shell_ops::list_desktop_new_templates)
+        .await
+        .map_err(|e| format!("读取新建模板清单线程异常: {e}"))
+}
+
+/// 在用户真实桌面目录原子新建文件夹或文件（自动防重名，支持 ShellNew 真实模板与自定义扩展名）
+#[tauri::command]
+pub async fn create_desktop_item(
+    template_id: String,
+    name: Option<String>,
+) -> Result<shell_ops::CreatedDesktopItem, String> {
+    tokio::task::spawn_blocking(move || {
+        shell_ops::create_desktop_item(&template_id, name.as_deref())
+    })
+    .await
+    .map_err(|e| format!("新建桌面项目线程异常: {e}"))?
+}
+
+/// 在资源管理器中打开当前用户真实桌面目录
+#[tauri::command]
+pub async fn open_user_desktop_folder() -> Result<(), String> {
+    tokio::task::spawn_blocking(shell_ops::open_user_desktop_folder)
+        .await
+        .map_err(|e| format!("打开桌面目录线程异常: {e}"))?
+}
+
 /// `tdicon` 自定义只读协议：从图标缓存目录返回 `<hash>.png`
 ///
 /// 安全边界：文件名必须先通过 [`shell_ops::sanitize_icon_request_path`]，

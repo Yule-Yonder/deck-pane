@@ -26,6 +26,8 @@ use crate::win32::desktop_layer::start_hit_test_hook;
 use crate::win32::desktop_layer::DesktopLayerHandle;
 use crate::win32::desktop_layer::HitRegionTracker;
 use crate::win32::desktop_layer::HitTestHookHandle;
+use crate::win32::desktop_watcher::start_desktop_watcher;
+use crate::win32::desktop_watcher::DesktopWatcherHandle;
 use crate::win32::edge_handle::EdgeHandleWindow;
 use crate::win32::edge_handle::ScreenRect;
 use crate::win32::foreground_hook::start_foreground_watcher;
@@ -66,6 +68,7 @@ pub struct RuntimeHandles {
     pub desktop_layer: Option<DesktopLayerHandle>,
     pub hit_test_hook: Option<HitTestHookHandle>,
     pub foreground_watcher: Option<ForegroundWatcherHandle>,
+    pub desktop_watcher: Option<DesktopWatcherHandle>,
     pub hotkey_listener: Option<HotkeyListenerHandle>,
     pub hotkey_failures: Vec<String>,
     pub edge_handle: Option<EdgeHandleWindow>,
@@ -85,6 +88,9 @@ impl RuntimeHandles {
         }
         if let Some(mut watcher) = self.foreground_watcher.take() {
             watcher.stop();
+        }
+        if let Some(mut desktop_watcher) = self.desktop_watcher.take() {
+            desktop_watcher.stop();
         }
         if let Some(mut hotkeys) = self.hotkey_listener.take() {
             hotkeys.stop();
@@ -797,6 +803,16 @@ pub fn run() {
             }
 
             sync_edge_handle(app.handle(), &mut handles, &settings);
+            {
+                let watch_app = app.handle().clone();
+                let watch_icon_cache_dir = app.state::<AppState>().paths.icon_cache_dir.clone();
+                match start_desktop_watcher(watch_icon_cache_dir, move |payload| {
+                    let _ = watch_app.emit("desktop:shortcuts-changed", &payload);
+                }) {
+                    Ok(desktop_watcher) => handles.desktop_watcher = Some(desktop_watcher),
+                    Err(err) => eprintln!("[desktop-watcher] 启动桌面目录监听失败: {err}"),
+                }
+            }
             match spawn_app_hotkey_listener(app.handle(), settings.hotkeys, settings.drawer_trigger)
             {
                 Ok((hk_handle, failed)) => {
@@ -915,6 +931,9 @@ pub fn run() {
             commands::write_system_clipboard,
             commands::get_system_stats,
             commands::list_desktop_shortcuts,
+            commands::list_desktop_new_templates,
+            commands::create_desktop_item,
+            commands::open_user_desktop_folder,
             commands::classify_dropped_paths,
             commands::run_quick_command,
             commands::read_plugin_entry,

@@ -8,9 +8,11 @@ import {
   CopyPlus,
   ExternalLink,
   FileArchive,
+  FilePlus,
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   FolderSearch,
   Globe,
   Info,
@@ -18,6 +20,7 @@ import {
   Link2,
   MoreHorizontal,
   Pencil,
+  RefreshCw,
   Scissors,
   Shield,
   StickyNote,
@@ -102,6 +105,18 @@ function renderCustomActionIcon(
       return <Shield className="w-3.5 h-3.5" />;
     case "terminal":
       return <Terminal className="w-3.5 h-3.5" />;
+    case "folder-plus":
+      return <FolderPlus className="w-3.5 h-3.5 text-amber-500" />;
+    case "file-plus":
+      return <FilePlus className="w-3.5 h-3.5 text-[var(--td-accent)]" />;
+    case "file-text":
+      return <FileText className="w-3.5 h-3.5" />;
+    case "archive":
+      return <FileArchive className="w-3.5 h-3.5" />;
+    case "refresh":
+      return <RefreshCw className="w-3.5 h-3.5" />;
+    case "folder-open":
+      return <FolderOpen className="w-3.5 h-3.5" />;
     default:
       return <ChevronRight className="w-3.5 h-3.5" />;
   }
@@ -317,6 +332,8 @@ export function DeckContextMenuHost() {
         iconNode = <Globe className="w-4 h-4 text-[var(--td-accent)]" />;
       } else if (request.iconKind === "vault") {
         iconNode = <KeyRound className="w-4 h-4 text-amber-500" />;
+      } else if (request.iconKind === "folder") {
+        iconNode = <FolderPlus className="w-4 h-4 text-amber-500" />;
       }
 
       const customItems: MenuCommandDescriptor[] = request.actions.map(
