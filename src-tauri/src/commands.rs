@@ -2210,6 +2210,282 @@ pub async fn fetch_mail_attachments(
     Ok(attachments)
 }
 
+/// 邮箱附件落盘下载结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAttachmentDownloadResult {
+    pub saved_path: String,
+    pub file_name: String,
+    pub size: u64,
+}
+
+/// 清洗邮件附件文件名，彻底杜绝路径穿越、非法字符与 Windows 保留设备名
+pub fn sanitize_attachment_filename(raw_name: &str) -> String {
+    // 先取最后一段非空路径组件，避免恶意附件名携带 `../../` 或盘符
+    let leaf = raw_name
+        .rsplit(['/', '\\'])
+        .find(|seg| !seg.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+
+    let mut cleaned: String = leaf
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+
+    // Windows 不允许文件名以空格或句点结尾
+    while cleaned.ends_with([' ', '.']) {
+        cleaned.pop();
+    }
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return "attachment.bin".to_string();
+    }
+
+    // 避免 Windows 保留设备名（CON/PRN/AUX/NUL/COM1..9/LPT1..9），按首个 `.` 前并去尾空格判定（拦截 CON.tar.gz / NUL .txt）
+    let stem_upper = cleaned
+        .split('.')
+        .next()
+        .unwrap_or(&cleaned)
+        .trim_end()
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem_upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    let mut safe = if is_reserved {
+        format!("_{cleaned}")
+    } else {
+        cleaned
+    };
+
+    // 限制单段文件名最大长度（保留扩展名与去重后缀余量，避免撞上 Windows 文件名/MAX_PATH 限制）
+    const MAX_ATTACHMENT_FILENAME_CHARS: usize = 180;
+    if safe.chars().count() > MAX_ATTACHMENT_FILENAME_CHARS {
+        let dot_pos = safe.rfind('.').filter(|&p| p > 0 && p < safe.len() - 1);
+        if let Some(pos) = dot_pos {
+            let ext_with_dot = &safe[pos..];
+            let ext_chars = ext_with_dot.chars().count();
+            if ext_chars < MAX_ATTACHMENT_FILENAME_CHARS {
+                let stem_budget = MAX_ATTACHMENT_FILENAME_CHARS - ext_chars;
+                let mut truncated_stem: String = safe[..pos].chars().take(stem_budget).collect();
+                while truncated_stem.ends_with([' ', '.']) {
+                    truncated_stem.pop();
+                }
+                if truncated_stem.is_empty() {
+                    truncated_stem.push_str("attachment");
+                }
+                safe = format!("{truncated_stem}{ext_with_dot}");
+            } else {
+                safe = safe.chars().take(MAX_ATTACHMENT_FILENAME_CHARS).collect();
+            }
+        } else {
+            safe = safe.chars().take(MAX_ATTACHMENT_FILENAME_CHARS).collect();
+        }
+        while safe.ends_with([' ', '.']) {
+            safe.pop();
+        }
+        if safe.is_empty() {
+            return "attachment.bin".to_string();
+        }
+    }
+    safe
+}
+
+/// 将附件字节原子写入目标目录，遇同名文件自动追加 `(1)` / `(2)` 后缀绝不覆盖已有文件
+pub fn write_attachment_unique(
+    target_dir: &Path,
+    raw_name: &str,
+    bytes: &[u8],
+) -> Result<MailAttachmentDownloadResult, String> {
+    use std::io::Write;
+
+    if !target_dir.exists() || !target_dir.is_dir() {
+        return Err("附件下载目录不存在或不可访问，请重新选择下载位置".to_string());
+    }
+
+    let safe_name = sanitize_attachment_filename(raw_name);
+    let safe_path = Path::new(&safe_name);
+    let stem = safe_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("attachment");
+    let ext = safe_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+
+    for idx in 0..=999usize {
+        let candidate_name = if idx == 0 {
+            safe_name.clone()
+        } else if let Some(ext_str) = ext {
+            format!("{stem} ({idx}).{ext_str}")
+        } else {
+            format!("{stem} ({idx})")
+        };
+        let candidate_path = target_dir.join(&candidate_name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate_path)
+        {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(bytes) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&candidate_path);
+                    return Err(format!("写入附件文件失败: {err}"));
+                }
+                return Ok(MailAttachmentDownloadResult {
+                    saved_path: candidate_path.to_string_lossy().into_owned(),
+                    file_name: candidate_name,
+                    size: bytes.len() as u64,
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!("保存附件到目标目录失败: {err}"));
+            }
+        }
+    }
+
+    Err("目标目录中同名附件过多，请清理后重试".to_string())
+}
+
+/// 直接从邮箱服务端拉取单个附件并落盘到指定目录（免 Base64 回传前端、原子防重名）
+#[tauri::command]
+pub async fn download_mail_attachment(
+    state: State<'_, AppState>,
+    account_id: String,
+    uid: u32,
+    folder: Option<String>,
+    attachment_id: Option<String>,
+    attachment_name: String,
+    attachment_size: Option<u64>,
+    target_dir: String,
+) -> Result<MailAttachmentDownloadResult, String> {
+    if mail_privacy_locked(&state) {
+        return Err("邮件已锁定，请先解锁后再下载附件".to_string());
+    }
+    let trimmed_dir = target_dir.trim().to_string();
+    if trimmed_dir.is_empty() {
+        return Err("请先选择附件下载位置".to_string());
+    }
+    let target_path = PathBuf::from(&trimmed_dir);
+    if !target_path.exists() || !target_path.is_dir() {
+        return Err("附件下载目录不存在或不可访问，请重新选择下载位置".to_string());
+    }
+
+    let folder = normalize_mail_folder(folder.as_deref()).to_string();
+    let (account, remote_id) = {
+        let db = state
+            .mail_db
+            .lock()
+            .map_err(|_| "邮箱数据库锁已损坏".to_string())?;
+        let account = db
+            .get_account(&account_id)?
+            .ok_or_else(|| "未找到对应的邮箱账号".to_string())?;
+        let remote_id = db.read_remote_id_in_folder(&account_id, &folder, uid)?;
+        (account, remote_id)
+    };
+    let credentials = state.read_mail_credentials(&account_id)?;
+    let account_for_persist = account.clone();
+    let credentials_for_persist = credentials.clone();
+    let provider = account.provider.clone();
+    let expected_size = attachment_size.and_then(|v| usize::try_from(v).ok());
+
+    let (result, rotated_refresh) = tokio::task::spawn_blocking(move || {
+        let (attachment, rotated) = if is_exchange_account(&account) {
+            let item_id = remote_id
+                .ok_or_else(|| "缺少 Exchange 邮件 ItemId，请先刷新同步邮箱".to_string())?;
+            let target = build_ews_target(&account)?;
+            let auth = resolve_ews_auth(&account, &credentials)?;
+            ews_client::fetch_single_attachment(
+                &target,
+                &auth,
+                &item_id,
+                attachment_id.as_deref(),
+                &attachment_name,
+                expected_size,
+            )
+            .map(|a| (a, None))?
+        } else if is_gmail_api_account(&account) {
+            let msg_id = remote_id
+                .ok_or_else(|| "缺少 Gmail 邮件 ID，请先点击「收件」同步最新列表".to_string())?;
+            run_with_gmail_api_token(&account.id, &credentials, |token| {
+                gmail_api::fetch_single_attachment(
+                    token,
+                    &msg_id,
+                    attachment_id.as_deref(),
+                    &attachment_name,
+                    expected_size,
+                )
+            })
+            .map_err(|err| err.message)?
+        } else {
+            let target = build_imap_target(&account);
+            let auth = resolve_imap_auth(&account, &credentials)?;
+            imap_client::fetch_single_attachment_in_folder(
+                &target,
+                &auth,
+                &folder,
+                uid,
+                attachment_id.as_deref(),
+                &attachment_name,
+                expected_size,
+            )
+            .map(|a| (a, None))
+            .map_err(|err| presets::with_provider_hint(&provider, &err))?
+        };
+
+        let preferred_name = if attachment.name.trim().is_empty() {
+            attachment_name.as_str()
+        } else {
+            attachment.name.as_str()
+        };
+        let saved = write_attachment_unique(&target_path, preferred_name, &attachment.data)?;
+        Ok::<_, String>((saved, rotated))
+    })
+    .await
+    .map_err(|err| format!("附件下载线程异常: {err}"))??;
+
+    persist_rotated_gmail_refresh_token(
+        &state,
+        &account_for_persist,
+        &credentials_for_persist,
+        rotated_refresh,
+    );
+    Ok(result)
+}
+
 /// 标已读 / 标未读（双向同步 IMAP `\Seen` / EWS 与本地缓存）
 #[tauri::command]
 pub async fn set_mail_seen(
@@ -4549,6 +4825,27 @@ pub async fn open_folder_or_terminal(path: String, open_terminal: bool) -> Resul
         .map_err(|e| format!("打开路径线程异常: {e}"))?
 }
 
+/// 弹出 Windows 原生文件夹选择对话框（用户取消时返回 `None`，绑定调用窗口为 owner 防止被置顶抽屉遮挡）
+#[tauri::command]
+pub async fn pick_directory(
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let owner_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let owner_hwnd = {
+        let _ = window;
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        shell_ops::pick_directory(title.as_deref(), initial_dir.as_deref(), owner_hwnd)
+    })
+    .await
+    .map_err(|e| format!("文件夹选择对话框线程异常: {e}"))?
+}
+
 /// 在当前光标位置弹出指定本地文件或目录的 Windows 原生 Shell 右键菜单
 #[tauri::command]
 pub async fn show_native_context_menu(
@@ -6018,6 +6315,47 @@ mod tests {
         assert_eq!(arr[29]["id"], "hist-29");
         assert_eq!(sanitize_settings_tab(Some("themes")), Some("themes"));
         assert_eq!(sanitize_settings_tab(Some("../evil")), None);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn sanitizes_attachment_filenames_and_writes_unique_copies() {
+        assert_eq!(
+            sanitize_attachment_filename("../../evil/报表:2026?.pdf"),
+            "报表_2026_.pdf"
+        );
+        assert_eq!(sanitize_attachment_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_attachment_filename("CON.tar.gz"), "_CON.tar.gz");
+        assert_eq!(sanitize_attachment_filename("NUL .txt"), "_NUL .txt");
+        assert_eq!(sanitize_attachment_filename("   ...  "), "attachment.bin");
+        let long_name = format!("{}.pdf", "长".repeat(260));
+        let sanitized_long = sanitize_attachment_filename(&long_name);
+        assert!(sanitized_long.ends_with(".pdf"));
+        assert!(sanitized_long.chars().count() <= 180);
+
+        let root = std::env::temp_dir().join(format!(
+            "deck_pane_mail_att_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let first = write_attachment_unique(&root, "合同.pdf", b"v1").unwrap();
+        assert_eq!(first.file_name, "合同.pdf");
+        assert_eq!(first.size, 2);
+
+        let second = write_attachment_unique(&root, "合同.pdf", b"v2-bytes").unwrap();
+        assert_eq!(second.file_name, "合同 (1).pdf");
+        assert_eq!(second.size, 8);
+        assert_eq!(fs::read(&first.saved_path).unwrap(), b"v1");
+        assert_eq!(fs::read(&second.saved_path).unwrap(), b"v2-bytes");
+
+        let missing = root.join("not-exists");
+        let missing_err = write_attachment_unique(&missing, "合同.pdf", b"v3").unwrap_err();
+        assert!(missing_err.contains("目录不存在"));
 
         fs::remove_dir_all(&root).ok();
     }

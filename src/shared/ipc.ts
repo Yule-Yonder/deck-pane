@@ -381,6 +381,13 @@ export interface MailAttachmentData {
   tooLarge: boolean;
 }
 
+/** 邮件附件落盘下载结果（由后端直接写入指定目录） */
+export interface MailAttachmentDownloadResult {
+  savedPath: string;
+  fileName: string;
+  size: number;
+}
+
 /** 邮件正文详情（正文仅在后端缓存命中或按需拉取后返回） */
 export interface MailMessageDetail {
   accountId: string;
@@ -761,6 +768,21 @@ export function exportBackupJson(content: string): Promise<string> {
 /** 打开数据根目录，返回实际路径 */
 export function openDataDir(): Promise<string> {
   return safeInvoke("open_data_dir", {}, () => "");
+}
+
+/** 弹出 Windows 原生文件夹选择对话框（用户取消或非 Tauri 环境返回 null） */
+export function pickDirectory(options?: {
+  title?: string;
+  initialDir?: string;
+}): Promise<string | null> {
+  const args: Record<string, unknown> = {};
+  if (options?.title?.trim()) {
+    args.title = options.title.trim();
+  }
+  if (options?.initialDir?.trim()) {
+    args.initialDir = options.initialDir.trim();
+  }
+  return safeInvoke("pick_directory", args, () => null);
 }
 
 /** 打开目标文件夹或终端 */
@@ -1343,6 +1365,34 @@ export function fetchMailAttachments(
     folder ? { accountId, uid, folder } : { accountId, uid },
     () => [],
   );
+}
+
+/** 直接从后端拉取单个邮件附件并落盘到目标目录（原子防重名，返回最终保存路径） */
+export function downloadMailAttachment(params: {
+  accountId: string;
+  uid: number;
+  folder?: MailFolder;
+  attachmentId?: string;
+  attachmentName: string;
+  attachmentSize?: number;
+  targetDir: string;
+}): Promise<MailAttachmentDownloadResult | null> {
+  const args: Record<string, unknown> = {
+    accountId: params.accountId,
+    uid: params.uid,
+    attachmentName: params.attachmentName,
+    targetDir: params.targetDir,
+  };
+  if (params.folder) {
+    args.folder = params.folder;
+  }
+  if (params.attachmentId) {
+    args.attachmentId = params.attachmentId;
+  }
+  if (typeof params.attachmentSize === "number") {
+    args.attachmentSize = params.attachmentSize;
+  }
+  return safeInvoke("download_mail_attachment", args, () => null);
 }
 
 /** 标已读 / 标未读（双向同步 IMAP \Seen / EWS 与本地缓存） */

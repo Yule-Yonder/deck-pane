@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FolderOpen,
   Forward,
   Inbox,
   Loader2,
@@ -26,7 +27,9 @@ import {
 import {
   deleteMailAccount,
   deleteMailDraft,
+  downloadMailAttachment,
   emptyMailOverview,
+  executeContextMenuAction,
   fetchMailAttachments,
   listenContactsUpdated,
   listenDrawerShown,
@@ -34,6 +37,8 @@ import {
   listMailDrafts,
   normalizeMailFetchLimit,
   openExternalUrl,
+  openFolderOrTerminal,
+  pickDirectory,
   queryContacts,
   queryMailOverview,
   readMailDetail,
@@ -47,6 +52,7 @@ import type {
   MailAccountInput,
   MailAccountProtocol,
   MailAccountSummary,
+  MailAttachmentDownloadResult,
   MailAttachmentMeta,
   MailAuthType,
   MailConnectionDraft,
@@ -191,6 +197,8 @@ interface MailCardConfig {
   fetchLimit: number;
   allAccountsLayout: MailAccountsLayout;
   autoSyncMinutes: number;
+  /** 邮箱附件默认下载目录（默认为空字符串，初次下载时弹框让用户选择） */
+  attachmentDownloadDir: string;
 }
 
 /** 账户表单单据（secret 与 OAuth Client Secret 只做单向提交，绝不回显） */
@@ -470,10 +478,14 @@ function splitSender(raw: string): { name: string; email: string } {
   return { name: trimmed || "(未知发件人)", email: `${trimmed || "unknown"}@local` };
 }
 
-/** 读取卡片配置（缺省值：每账号 25 封、按账号分组、5 分钟自动同步） */
+/** 读取卡片配置（缺省值：每账号 25 封、按账号分组、5 分钟自动同步、附件下载位置为空） */
 function readMailCardConfig(card: CardInstance): MailCardConfig {
   const config = (card.pluginConfig ?? {}) as Record<string, unknown>;
   const rawAutoSync = config.autoSyncMinutes;
+  const rawDownloadDir =
+    typeof config.attachmentDownloadDir === "string"
+      ? config.attachmentDownloadDir.trim()
+      : "";
   return {
     fetchLimit: normalizeMailFetchLimit(
       typeof config.fetchLimit === "number" ? config.fetchLimit : null,
@@ -483,6 +495,7 @@ function readMailCardConfig(card: CardInstance): MailCardConfig {
       typeof rawAutoSync === "number" && AUTO_SYNC_OPTIONS.includes(rawAutoSync)
         ? rawAutoSync
         : DEFAULT_AUTO_SYNC_MINUTES,
+    attachmentDownloadDir: rawDownloadDir,
   };
 }
 
@@ -662,7 +675,35 @@ export function MailCard({
   const [composeAttachments, setComposeAttachments] = useState<ComposeAttachment[]>([]);
   const [composeWarning, setComposeWarning] = useState<string | null>(null);
   const [forwardBusyKey, setForwardBusyKey] = useState<string | null>(null);
-  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const [downloadingAttachmentIds, setDownloadingAttachmentIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const currentDetailKey = detailState
+    ? `${detailState.accountId}:${detailState.folder}:${detailState.uid}`
+    : null;
+  const currentDetailKeyRef = useRef<string | null>(null);
+  currentDetailKeyRef.current = currentDetailKey;
+  // 初次下载或未配置默认下载位置时的目录选择弹窗状态
+  const [attachmentPrompt, setAttachmentPrompt] = useState<{
+    meta: MailAttachmentMeta;
+    selectedDir: string;
+    saveAsDefault: boolean;
+    picking: boolean;
+    error: string | null;
+  } | null>(null);
+  // 当前邮件详情内最近一次附件下载成功结果与错误提示
+  const [attachmentDownloadFeedback, setAttachmentDownloadFeedback] =
+    useState<MailAttachmentDownloadResult | null>(null);
+  const [attachmentDownloadError, setAttachmentDownloadError] = useState<{
+    meta: MailAttachmentMeta;
+    message: string;
+    canRepick: boolean;
+  } | null>(null);
+  // 设置页「附件下载位置」输入草稿与系统目录选择态
+  const [downloadDirDraft, setDownloadDirDraft] = useState<string>(() =>
+    readMailCardConfig(card).attachmentDownloadDir,
+  );
+  const [pickingSettingsDownloadDir, setPickingSettingsDownloadDir] = useState(false);
   // 通讯录索引（前端做拼音检索）
   const [contacts, setContacts] = useState<IndexedContact[]>([]);
   // 发件成功后的轻提示
@@ -677,8 +718,33 @@ export function MailCard({
 
   // 卡片配置被父级回写或跨窗口同步时重新对齐本地镜像
   useEffect(() => {
-    setLocalConfig(readMailCardConfig(card));
+    const next = readMailCardConfig(card);
+    setLocalConfig(next);
+    setDownloadDirDraft(next.attachmentDownloadDir);
   }, [card.pluginConfig]);
+
+  // 切换或关闭邮件详情时清理上一封邮件的附件下载状态与弹窗
+  useEffect(() => {
+    setAttachmentPrompt(null);
+    setAttachmentDownloadFeedback(null);
+    setAttachmentDownloadError(null);
+  }, [detailState?.accountId, detailState?.uid, detailState?.folder]);
+
+  // 附件下载位置选择弹窗按 Esc 关闭（正在打开原生系统文件夹选择框时不误关）
+  useEffect(() => {
+    if (!attachmentPrompt || privacy.locked) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !attachmentPrompt.picking) {
+        event.preventDefault();
+        event.stopPropagation();
+        setAttachmentPrompt(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [attachmentPrompt, privacy.locked]);
 
   // 主题 D 邮箱浮层按 Esc 关闭；详情/设置/写信弹窗打开时交给内层处理
   useEffect(() => {
@@ -694,7 +760,8 @@ export function MailCard({
         settingsOpen ||
         accountFormMode !== null ||
         composeOpen ||
-        compactUnlockOpen
+        compactUnlockOpen ||
+        attachmentPrompt !== null
       ) {
         return;
       }
@@ -710,9 +777,10 @@ export function MailCard({
     accountFormMode,
     composeOpen,
     compactUnlockOpen,
+    attachmentPrompt,
   ]);
 
-  // 同步模态窗状态给边缘抽屉，确保在录入/编辑/写信期间抽屉不因失焦收起
+  // 同步模态窗状态给边缘抽屉，确保在录入/编辑/写信/选择目录期间抽屉不因失焦收起
   useEffect(() => {
     onModalOpenChange?.(
       Boolean(
@@ -720,11 +788,13 @@ export function MailCard({
           accountFormMode !== null ||
           composeOpen ||
           detailState !== null ||
-          compactUnlockOpen,
+          compactUnlockOpen ||
+          attachmentPrompt !== null,
       ),
     );
   }, [
     accountFormMode,
+    attachmentPrompt,
     compactUnlockOpen,
     composeOpen,
     detailState,
@@ -1393,29 +1463,68 @@ export function MailCard({
     prepareForwardedAttachments,
   ]);
 
-  // 详情弹窗内点击附件下载到本地默认下载目录
-  const handleDownloadDetailAttachment = useCallback(
-    async (meta: MailAttachmentMeta) => {
+  // 执行单个附件后端直接落盘下载（原子防重名，返回实际保存路径）
+  const executeAttachmentDownload = useCallback(
+    async (meta: MailAttachmentMeta, targetDir: string) => {
       if (!detailState) {
         return;
       }
-      setDownloadingAttachmentId(meta.id);
+      const cleanDir = targetDir.trim();
+      if (!cleanDir) {
+        return;
+      }
+      const requestDetailKey = `${detailState.accountId}:${detailState.folder}:${detailState.uid}`;
+      const downloadKey = `${requestDetailKey}::${meta.id}`;
+      setDownloadingAttachmentIds((prev) => {
+        const next = new Set(prev);
+        next.add(downloadKey);
+        return next;
+      });
       setErrorTip(null);
+      setAttachmentDownloadError(null);
+      setAttachmentDownloadFeedback(null);
       try {
+        const saved = await downloadMailAttachment({
+          accountId: detailState.accountId,
+          uid: detailState.uid,
+          folder: detailState.folder,
+          attachmentId: meta.id,
+          attachmentName: meta.name,
+          attachmentSize: meta.size,
+          targetDir: cleanDir,
+        });
+        if (saved) {
+          if (currentDetailKeyRef.current === requestDetailKey) {
+            setAttachmentDownloadFeedback(saved);
+          }
+          return;
+        }
+        // 非 Tauri 纯浏览器预览环境的兼容回退
         const fetched = await fetchMailAttachments(
           detailState.accountId,
           detailState.uid,
           detailState.folder,
         );
+        if (currentDetailKeyRef.current !== requestDetailKey) {
+          return;
+        }
         const target =
           fetched.find((item) => item.name === meta.name && item.size === meta.size) ??
           fetched.find((item) => item.name === meta.name);
         if (!target) {
-          setErrorTip(`未找到附件「${meta.name}」`);
+          setAttachmentDownloadError({
+            meta,
+            message: `未找到附件「${meta.name}」`,
+            canRepick: false,
+          });
           return;
         }
         if (target.tooLarge || !target.dataBase64) {
-          setErrorTip(`附件「${meta.name}」超出 10 MB 限制，建议在网页端下载`);
+          setAttachmentDownloadError({
+            meta,
+            message: `附件「${meta.name}」超出 10 MB 限制，建议在网页端下载`,
+            canRepick: false,
+          });
           return;
         }
         const binary = window.atob(target.dataBase64);
@@ -1435,13 +1544,82 @@ export function MailCard({
         anchor.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       } catch (err) {
-        setErrorTip(errorText(err, `下载附件「${meta.name}」失败`));
+        if (currentDetailKeyRef.current === requestDetailKey) {
+          const message = errorText(err, `下载附件「${meta.name}」失败`);
+          const canRepick =
+            message.includes("目录不存在") ||
+            message.includes("不可访问") ||
+            message.includes("下载位置");
+          setAttachmentDownloadError({ meta, message, canRepick });
+        }
       } finally {
-        setDownloadingAttachmentId(null);
+        setDownloadingAttachmentIds((prev) => {
+          if (!prev.has(downloadKey)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(downloadKey);
+          return next;
+        });
       }
     },
     [detailState],
   );
+
+  // 详情弹窗内点击附件：若尚未配置默认下载位置，则弹框让用户选择并可勾选设为默认
+  const handleDownloadDetailAttachment = useCallback(
+    async (meta: MailAttachmentMeta) => {
+      if (!detailState) {
+        return;
+      }
+      const configuredDir = localConfig.attachmentDownloadDir.trim();
+      if (!configuredDir) {
+        setAttachmentDownloadError(null);
+        setAttachmentPrompt({
+          meta,
+          selectedDir: "",
+          saveAsDefault: false,
+          picking: false,
+          error: null,
+        });
+        return;
+      }
+      await executeAttachmentDownload(meta, configuredDir);
+    },
+    [detailState, executeAttachmentDownload, localConfig.attachmentDownloadDir],
+  );
+
+  // 初次下载弹窗内点击「选择文件夹」调起系统原生目录选择器
+  const handlePickPromptDownloadDir = useCallback(async () => {
+    setAttachmentPrompt((prev) =>
+      prev ? { ...prev, picking: true, error: null } : prev,
+    );
+    try {
+      const picked = await pickDirectory({
+        title: "选择邮箱附件下载位置",
+        initialDir: attachmentPrompt?.selectedDir.trim() || undefined,
+      });
+      setAttachmentPrompt((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          picking: false,
+          selectedDir: picked ? picked.trim() : prev.selectedDir,
+          error: null,
+        };
+      });
+    } catch (err) {
+      setAttachmentPrompt((prev) =>
+        prev
+          ? {
+              ...prev,
+              picking: false,
+              error: errorText(err, "打开文件夹选择框失败"),
+            }
+          : prev,
+      );
+    }
+  }, [attachmentPrompt?.selectedDir]);
 
   // 列表悬停快捷「回复」：尽量拉取原文引用，失败时退回摘要并直接打开写信窗口
   const handleReplyFromRow = useCallback(
@@ -1550,8 +1728,18 @@ export function MailCard({
   /* ---------- 卡片配置持久化 ---------- */
   const handleApplyConfig = useCallback(
     (patch: Partial<MailCardConfig>) => {
-      const nextConfig: MailCardConfig = { ...localConfig, ...patch };
+      const normalizedPatch: Partial<MailCardConfig> =
+        patch.attachmentDownloadDir !== undefined
+          ? {
+              ...patch,
+              attachmentDownloadDir: patch.attachmentDownloadDir.trim(),
+            }
+          : patch;
+      const nextConfig: MailCardConfig = { ...localConfig, ...normalizedPatch };
       setLocalConfig(nextConfig);
+      if (normalizedPatch.attachmentDownloadDir !== undefined) {
+        setDownloadDirDraft(nextConfig.attachmentDownloadDir);
+      }
       onUpdateCard({
         ...card,
         pluginConfig: {
@@ -1559,6 +1747,7 @@ export function MailCard({
           fetchLimit: nextConfig.fetchLimit,
           allAccountsLayout: nextConfig.allAccountsLayout,
           autoSyncMinutes: nextConfig.autoSyncMinutes,
+          attachmentDownloadDir: nextConfig.attachmentDownloadDir,
         },
       });
       // 拉取条数变化后由 refresh 副作用按新值重新查询；
@@ -1569,6 +1758,44 @@ export function MailCard({
     },
     [card, localConfig, onUpdateCard, reloadOverview],
   );
+
+  // 确认初次下载弹窗：按用户勾选决定是否保存为默认下载位置，随后执行落盘下载
+  const handleConfirmPromptDownload = useCallback(async () => {
+    if (!attachmentPrompt) {
+      return;
+    }
+    const chosenDir = attachmentPrompt.selectedDir.trim();
+    if (!chosenDir) {
+      setAttachmentPrompt((prev) =>
+        prev ? { ...prev, error: "请先选择或输入附件下载位置" } : prev,
+      );
+      return;
+    }
+    const { meta, saveAsDefault } = attachmentPrompt;
+    if (saveAsDefault) {
+      handleApplyConfig({ attachmentDownloadDir: chosenDir });
+    }
+    setAttachmentPrompt(null);
+    await executeAttachmentDownload(meta, chosenDir);
+  }, [attachmentPrompt, executeAttachmentDownload, handleApplyConfig]);
+
+  // 邮箱卡片设置页内点击「选择文件夹」变更默认附件下载位置
+  const handlePickSettingsDownloadDir = useCallback(async () => {
+    setPickingSettingsDownloadDir(true);
+    try {
+      const picked = await pickDirectory({
+        title: "选择邮箱附件默认下载位置",
+        initialDir: localConfig.attachmentDownloadDir.trim() || undefined,
+      });
+      if (picked && picked.trim()) {
+        handleApplyConfig({ attachmentDownloadDir: picked.trim() });
+      }
+    } catch (err) {
+      setErrorTip(errorText(err, "打开文件夹选择框失败"));
+    } finally {
+      setPickingSettingsDownloadDir(false);
+    }
+  }, [handleApplyConfig, localConfig.attachmentDownloadDir]);
 
   /* ---------- 账户表单提交 ---------- */
   const handleProviderChange = (provider: MailProviderId) => {
@@ -2938,8 +3165,81 @@ export function MailCard({
                   </select>
                 </label>
 
+                <div className="space-y-1">
+                  <label
+                    htmlFor="mail-attachment-download-dir-input"
+                    className="block text-[0.6875rem] text-[var(--td-text-muted)]"
+                  >
+                    邮箱附件下载位置
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="mail-attachment-download-dir-input"
+                      data-testid="mail-attachment-download-dir"
+                      type="text"
+                      value={downloadDirDraft}
+                      placeholder="未设置（初次下载时弹框选择）"
+                      onChange={(event) => setDownloadDirDraft(event.target.value)}
+                      onBlur={() => {
+                        const trimmed = downloadDirDraft.trim();
+                        if (trimmed !== mailConfig.attachmentDownloadDir) {
+                          handleApplyConfig({ attachmentDownloadDir: trimmed });
+                        }
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          const trimmed = downloadDirDraft.trim();
+                          if (trimmed !== mailConfig.attachmentDownloadDir) {
+                            handleApplyConfig({ attachmentDownloadDir: trimmed });
+                          }
+                        }
+                      }}
+                      className={`${INPUT_CLASS} flex-1 min-w-0`}
+                    />
+                    <button
+                      type="button"
+                      data-testid="mail-pick-download-dir"
+                      disabled={pickingSettingsDownloadDir}
+                      onClick={() => void handlePickSettingsDownloadDir()}
+                      className={`${SMALL_BUTTON_CLASS} shrink-0 inline-flex items-center gap-1`}
+                    >
+                      {pickingSettingsDownloadDir ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : (
+                        <FolderOpen size={11} />
+                      )}
+                      选择文件夹
+                    </button>
+                    {mailConfig.attachmentDownloadDir && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="mail-open-download-dir"
+                          onClick={() =>
+                            void openFolderOrTerminal(mailConfig.attachmentDownloadDir, false).catch(
+                              (err) => setErrorTip(errorText(err, "打开附件下载目录失败")),
+                            )
+                          }
+                          className={`${SMALL_BUTTON_CLASS} shrink-0`}
+                        >
+                          打开
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="mail-clear-download-dir"
+                          onClick={() => handleApplyConfig({ attachmentDownloadDir: "" })}
+                          className={`${SMALL_BUTTON_CLASS} shrink-0`}
+                        >
+                          清除
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
                 <p className="text-[0.625rem] leading-relaxed text-[var(--td-text-muted)]">
-                  配置修改后立即持久化到卡片实例；自动同步仅在卡片挂载期间生效，卸载后定时器会被清理。
+                  留空时下载附件会弹窗询问保存位置；配置修改后自动保存。
                 </p>
               </div>
             ) : (
@@ -3725,16 +4025,21 @@ export function MailCard({
                   <Paperclip size={11} />
                   附件（{detailData!.attachments!.length}）
                 </span>
-                {detailData!.attachments!.map((att) => (
+                {detailData!.attachments!.map((att) => {
+                  const isDownloading = Boolean(
+                    currentDetailKey && downloadingAttachmentIds.has(`${currentDetailKey}::${att.id}`),
+                  );
+                  return (
                   <button
                     key={att.id}
                     type="button"
+                    data-testid={`mail-attachment-item-${att.id}`}
                     title={`点击下载 ${att.name}`}
-                    disabled={downloadingAttachmentId === att.id}
+                    disabled={isDownloading}
                     onClick={() => void handleDownloadDetailAttachment(att)}
                     className="inline-flex items-center gap-1 rounded-lg border td-border-soft px-2 py-0.5 text-[0.625rem] hover:td-surface-hover disabled:opacity-60"
                   >
-                    {downloadingAttachmentId === att.id ? (
+                    {isDownloading ? (
                       <Loader2 size={10} className="animate-spin" />
                     ) : (
                       <Download size={10} />
@@ -3744,7 +4049,98 @@ export function MailCard({
                       {formatAttachmentSize(att.size)}
                     </span>
                   </button>
-                ))}
+                  );
+                })}
+              </div>
+            )}
+
+            {attachmentDownloadFeedback && (
+              <div
+                data-testid="mail-attachment-download-feedback"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 td-success-surface text-[0.625rem]"
+              >
+                <span className="min-w-0 truncate" title={attachmentDownloadFeedback.savedPath}>
+                  已保存「{attachmentDownloadFeedback.fileName}」至 {attachmentDownloadFeedback.savedPath}
+                </span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="mail-attachment-open-file"
+                    onClick={() =>
+                      void executeContextMenuAction(
+                        attachmentDownloadFeedback.savedPath,
+                        "open",
+                      ).catch((err) =>
+                        setAttachmentDownloadError({
+                          meta: {
+                            id: "open-file-error",
+                            name: attachmentDownloadFeedback.fileName,
+                            mime: "",
+                            size: attachmentDownloadFeedback.size,
+                          },
+                          message: errorText(err, "打开附件文件失败"),
+                          canRepick: false,
+                        }),
+                      )
+                    }
+                    className="underline hover:opacity-80"
+                  >
+                    打开文件
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mail-attachment-reveal-dir"
+                    onClick={() =>
+                      void executeContextMenuAction(
+                        attachmentDownloadFeedback.savedPath,
+                        "revealInExplorer",
+                      ).catch((err) =>
+                        setAttachmentDownloadError({
+                          meta: {
+                            id: "reveal-dir-error",
+                            name: attachmentDownloadFeedback.fileName,
+                            mime: "",
+                            size: attachmentDownloadFeedback.size,
+                          },
+                          message: errorText(err, "打开附件所在目录失败"),
+                          canRepick: false,
+                        }),
+                      )
+                    }
+                    className="underline hover:opacity-80"
+                  >
+                    打开所在目录
+                  </button>
+                </span>
+              </div>
+            )}
+
+            {attachmentDownloadError && (
+              <div
+                data-testid="mail-attachment-download-error"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 td-error-surface text-[0.625rem]"
+              >
+                <span className="min-w-0 break-words">{attachmentDownloadError.message}</span>
+                {attachmentDownloadError.canRepick && (
+                  <button
+                    type="button"
+                    data-testid="mail-attachment-repick-dir"
+                    onClick={() => {
+                      const retryMeta = attachmentDownloadError.meta;
+                      setAttachmentDownloadError(null);
+                      setAttachmentPrompt({
+                        meta: retryMeta,
+                        selectedDir: "",
+                        saveAsDefault: true,
+                        picking: false,
+                        error: null,
+                      });
+                    }}
+                    className="underline shrink-0 hover:opacity-80"
+                  >
+                    重新选择位置
+                  </button>
+                )}
               </div>
             )}
 
@@ -3788,6 +4184,122 @@ export function MailCard({
             )}
           </div>
         </div>
+        </ModalPortal>
+      )}
+
+      {attachmentPrompt && !privacy.locked && (
+        <ModalPortal>
+          <div
+            data-hit-region="modal"
+            data-testid="mail-attachment-dir-modal"
+            className="fixed inset-0 z-[60] flex items-center justify-center td-backdrop p-4"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <div className="w-full max-w-md rounded-2xl border td-border-soft td-modal-surface shadow-2xl p-4 space-y-3 text-xs text-[var(--td-text-primary)]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-sm">选择附件下载位置</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachmentPrompt(null)}
+                  className={SMALL_BUTTON_CLASS}
+                >
+                  取消
+                </button>
+              </div>
+
+              <div className="rounded-xl border td-border-soft td-surface-item px-2.5 py-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
+                <span className="min-w-0 truncate font-medium" title={attachmentPrompt.meta.name}>
+                  {attachmentPrompt.meta.name}
+                </span>
+                <span className="shrink-0 text-[var(--td-text-muted)]">
+                  {formatAttachmentSize(attachmentPrompt.meta.size)}
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="mail-attachment-prompt-dir-input"
+                  className="block text-[0.6875rem] text-[var(--td-text-muted)]"
+                >
+                  保存目录
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="mail-attachment-prompt-dir-input"
+                    data-testid="mail-attachment-prompt-dir"
+                    type="text"
+                    value={attachmentPrompt.selectedDir}
+                    placeholder="请选择或输入保存目录路径"
+                    onChange={(event) =>
+                      setAttachmentPrompt((prev) =>
+                        prev
+                          ? { ...prev, selectedDir: event.target.value, error: null }
+                          : prev,
+                      )
+                    }
+                    className={`${INPUT_CLASS} flex-1 min-w-0`}
+                  />
+                  <button
+                    type="button"
+                    data-testid="mail-attachment-prompt-pick"
+                    disabled={attachmentPrompt.picking}
+                    onClick={() => void handlePickPromptDownloadDir()}
+                    className={`${SMALL_BUTTON_CLASS} shrink-0 inline-flex items-center gap-1`}
+                  >
+                    {attachmentPrompt.picking ? (
+                      <Loader2 size={11} className="animate-spin" />
+                    ) : (
+                      <FolderOpen size={11} />
+                    )}
+                    选择文件夹
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 text-[0.6875rem] cursor-pointer select-none">
+                <input
+                  data-testid="mail-attachment-prompt-remember"
+                  type="checkbox"
+                  checked={attachmentPrompt.saveAsDefault}
+                  onChange={(event) =>
+                    setAttachmentPrompt((prev) =>
+                      prev ? { ...prev, saveAsDefault: event.target.checked } : prev,
+                    )
+                  }
+                  className="mt-0.5 accent-[var(--td-accent)]"
+                />
+                <span className="leading-relaxed text-[var(--td-text-secondary)]">
+                  设为默认下载位置（后续下载将直接保存至此，可在「邮箱卡片设置 → 卡片配置」中随时修改）
+                </span>
+              </label>
+
+              {attachmentPrompt.error && (
+                <div className="px-2 py-1 rounded-lg td-error-surface text-[0.625rem] break-words">
+                  {attachmentPrompt.error}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAttachmentPrompt(null)}
+                  className={SMALL_BUTTON_CLASS}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="mail-attachment-prompt-confirm"
+                  disabled={!attachmentPrompt.selectedDir.trim() || attachmentPrompt.picking}
+                  onClick={() => void handleConfirmPromptDownload()}
+                  className={`${PRIMARY_BUTTON_CLASS} inline-flex items-center gap-1`}
+                >
+                  <Download size={11} />
+                  开始下载
+                </button>
+              </div>
+            </div>
+          </div>
         </ModalPortal>
       )}
 

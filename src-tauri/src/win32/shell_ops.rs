@@ -1533,6 +1533,139 @@ pub fn resolve_desktop_dirs() -> (Option<PathBuf>, Option<PathBuf>) {
     (user_desktop, public_desktop)
 }
 
+/// 解析 Windows 系统默认「下载」目录（支持用户已将 Downloads 迁移至其他盘符）
+pub fn resolve_downloads_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let known = {
+        use windows::Win32::UI::Shell::FOLDERID_Downloads;
+        resolve_known_folder_path(&FOLDERID_Downloads)
+    };
+    #[cfg(not(windows))]
+    let known: Option<PathBuf> = None;
+
+    known.or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads")))
+}
+
+/// 调起 Windows 原生文件夹选择对话框（独立 COM STA 线程，避免阻塞异步运行时）
+///
+/// - 用户取消时返回 `Ok(None)`；
+/// - `initial_dir` 无效或为空时自动定位到系统默认「下载」目录。
+#[cfg(windows)]
+pub fn pick_directory(
+    title: Option<&str>,
+    initial_dir: Option<&str>,
+    owner_hwnd: Option<isize>,
+) -> Result<Option<String>, String> {
+    use windows::core::{HRESULT, PCWSTR};
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    let title_owned = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let initial_path = initial_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.exists() && p.is_dir())
+        .or_else(|| resolve_downloads_dir().filter(|p| p.exists() && p.is_dir()));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("deck-pane-pick-dir".to_string())
+        .spawn(move || {
+            let res: Result<Option<String>, String> = unsafe {
+                let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let should_uninit = hr.is_ok();
+                struct ComGuard(bool);
+                impl Drop for ComGuard {
+                    fn drop(&mut self) {
+                        if self.0 {
+                            unsafe { CoUninitialize() };
+                        }
+                    }
+                }
+                let _com_guard = ComGuard(should_uninit);
+
+                let dialog: IFileOpenDialog =
+                    match CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) {
+                        Ok(d) => d,
+                        Err(err) => {
+                            let _ = tx.send(Err(format!("初始化系统文件夹选择框失败: {err}")));
+                            return;
+                        }
+                    };
+
+                if let Ok(mut opts) = dialog.GetOptions() {
+                    opts |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+                    let _ = dialog.SetOptions(opts);
+                }
+
+                if let Some(ref t) = title_owned {
+                    let wide_title = to_wide_null(t);
+                    let _ = dialog.SetTitle(PCWSTR(wide_title.as_ptr()));
+                }
+
+                if let Some(ref init_dir) = initial_path {
+                    let init_str = init_dir.to_string_lossy();
+                    let wide_init = to_wide_null(&init_str);
+                    if let Ok(folder_item) =
+                        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide_init.as_ptr()), None)
+                    {
+                        let _ = dialog.SetFolder(&folder_item);
+                    }
+                }
+
+                let owner = owner_hwnd
+                    .filter(|&h| h != 0)
+                    .map(|h| HWND(h as *mut std::ffi::c_void))
+                    .unwrap_or_default();
+                match dialog.Show(owner) {
+                    Ok(()) => match dialog.GetResult() {
+                        Ok(item) => match item.GetDisplayName(SIGDN_FILESYSPATH) {
+                            Ok(raw_path) => {
+                                let out = raw_path.to_string().ok().map(|s| s.trim().to_string());
+                                CoTaskMemFree(Some(raw_path.0 as *const std::ffi::c_void));
+                                Ok(out.filter(|s| !s.is_empty()))
+                            }
+                            Err(err) => Err(format!("读取所选文件夹路径失败: {err}")),
+                        },
+                        Err(err) => Err(format!("获取所选文件夹失败: {err}")),
+                    },
+                    Err(err) => {
+                        if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                            Ok(None)
+                        } else {
+                            Err(format!("打开系统文件夹选择框失败: {err}"))
+                        }
+                    }
+                }
+            };
+            let _ = tx.send(res);
+        })
+        .map_err(|e| format!("启动文件夹选择线程失败: {e}"))?;
+
+    rx.recv()
+        .map_err(|_| "系统文件夹选择对话框意外中断".to_string())?
+}
+
+#[cfg(not(windows))]
+pub fn pick_directory(
+    _title: Option<&str>,
+    _initial_dir: Option<&str>,
+    _owner_hwnd: Option<isize>,
+) -> Result<Option<String>, String> {
+    Err("当前平台暂不支持原生文件夹选择对话框".to_string())
+}
+
 /// 扫描实现：`icon_cache_dir` 为 `None` 时内联 Data URL，为 `Some` 时只写文件缓存
 fn scan_desktop_shortcuts_with_icon_source(
     user_desktop: Option<&Path>,
