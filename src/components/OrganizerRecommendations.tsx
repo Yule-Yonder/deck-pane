@@ -27,7 +27,7 @@ export function OrganizerRecommendations({
   return (
     <section
       role="dialog"
-      aria-label="自动布局"
+      aria-label="智能分组"
       data-hit-region="modal"
       className="organizer-wall-editor absolute inset-0 rounded-xl p-2 flex flex-col gap-2 text-xs"
       onKeyDown={(e) => {
@@ -39,7 +39,7 @@ export function OrganizerRecommendations({
     >
       <h3 className="flex items-center gap-1.5 font-semibold">
         <Sparkles size={15} />
-        自动布局
+        智能分组
         <span className="ml-auto text-[0.6875rem] font-normal text-[var(--td-text-muted)]">
           已选 {selected.length} 组
         </span>

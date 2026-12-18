@@ -87,21 +87,18 @@ const baseOrganizerCard: CardInstance = {
 };
 
 function openOrganizerSettings() {
-  const trigger = screen.queryByTitle("卡片设置");
-  if (trigger) {
-    fireEvent.click(trigger);
+  if (!screen.queryByTestId("card-settings-modal")) {
+    const trigger = screen.queryByTitle("卡片设置");
+    if (trigger) {
+      fireEvent.click(trigger);
+    }
   }
 }
 
-function personalize(...choices: string[]) {
-  if (!screen.queryByRole("button", { name: "个性化" })) {
-    openOrganizerSettings();
-  }
-  fireEvent.click(screen.getByRole("button", { name: "个性化" }));
-  const dialog = within(screen.getByRole("dialog", { name: "个性化" }));
-  for (const name of [...choices, "应用"]) {
-    fireEvent.click(dialog.getByRole("button", { name }));
-  }
+function selectOrganizerMode(modeLabel: "分类列表" | "自由分区" | "3D 轮播") {
+  openOrganizerSettings();
+  const dialog = within(screen.getByTestId("card-settings-modal"));
+  fireEvent.click(dialog.getByRole("button", { name: modeLabel }));
 }
 
 describe("metroTileStyle 纯函数映射", () => {
@@ -192,6 +189,17 @@ describe("metroTileStyle 纯函数映射", () => {
     expect(fileVisual.tone).toBe("file-default");
     expect(fileVisual.shape).toBe("file");
     expect(fileVisual.badge).toBe("FILE");
+
+    const recycleVisual = resolveShortcutTileVisual({
+      name: "回收站",
+      path: "shell:::{645FF040-5081-101B-9F08-00AA002F954E}",
+      kind: "app",
+      scope: "system",
+    });
+    expect(recycleVisual.tone).toBe("system");
+    expect(recycleVisual.badge).toBe("SYS");
+    expect(recycleVisual.metaText).toBe("系统应用");
+    expect(recycleVisual.iconKind).toBe("recycle-bin");
   });
 
   it("解析容器卡片内条目视觉特征（tool/folder/file/url/note/vault）", () => {
@@ -355,15 +363,15 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     cleanup();
   });
 
-  it("个性化按展示方式逐级显示选项，取消和 Esc 不写入，应用时保留原有布局和背景", async () => {
+  it("展示模式在设置面板内直接 3 选 1 即时切换，零二级弹窗且保留原有布局", async () => {
     const update = vi.fn();
     const config = {
       hideSystemIcons: false, tileView: "grid", organizerMode: "auto", orbitStyle: "gallery",
       organizerLayout: { areas: [], loose: ["docs"] }, orbitBackground: { id: "stars", opacity: 64 },
     };
-    render(
+    const renderCard = (card: CardInstance) => (
       <CardContent
-        card={{ ...baseOrganizerCard, pluginConfig: config }}
+        card={card}
         plugins={[organizerPlugin]}
         enabledPluginIds={["builtin.desktop-organizer"]}
         dockEdge="right"
@@ -372,40 +380,55 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
         onUpdateCard={update}
         onUpdateLayout={vi.fn()}
         onDeleteCard={vi.fn()}
-      />,
+      />
     );
+    const { rerender } = render(renderCard({ ...baseOrganizerCard, pluginConfig: config }));
     await screen.findByText("VSCode");
-    // 原常驻整理工具栏已收敛进卡片设置弹窗，卡片正文顶部不再渲染
+    // 原常驻整理工具栏已收敛进卡片设置浮层，不再渲染「个性化」套娃按钮
     expect(document.querySelector(".organizer-tools")).toBeNull();
     expect(screen.queryByRole("button", { name: "个性化" })).toBeNull();
-    expect(screen.queryByText("自动分类")).toBeNull();
-    expect(screen.queryByText("3D 环")).toBeNull();
+
     openOrganizerSettings();
-    const open = screen.getByRole("button", { name: "个性化" });
-    fireEvent.click(open);
-    expect(screen.getByText("分类展示")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("显示效果")).toBeNull();
-    fireEvent.click(screen.getByText("自定义卡片展示"));
-    expect(screen.getByText("卡片平铺")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("3D 样式")).toBeNull();
-    fireEvent.click(screen.getByText("3D"));
-    expect(screen.getByText("3D 卡廊")).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(screen.getByText("3D 扇面"));
-    fireEvent.click(screen.getByText("取消"));
-    expect(screen.queryByRole("dialog", { name: "个性化" })).toBeNull();
-    openOrganizerSettings();
-    fireEvent.click(screen.getByRole("button", { name: "个性化" }));
-    fireEvent.keyDown(screen.getByText("分类展示"), { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(update).not.toHaveBeenCalled();
-    personalize("自定义卡片展示", "3D", "3D 扇面");
-    expect(update).toHaveBeenCalledTimes(1);
-    expect(update.mock.calls[0][0].pluginConfig).toEqual({
+    const modal = within(screen.getByTestId("card-settings-modal"));
+    expect(modal.getByRole("button", { name: "分类列表" })).toHaveAttribute("aria-pressed", "true");
+    expect(modal.queryByRole("button", { name: "个性化" })).toBeNull();
+    expect(modal.queryByRole("button", { name: "编辑分区" })).toBeNull();
+    expect(modal.queryByText("3D 切换形态")).toBeNull();
+    // 去掉假尺寸预览块与连续滑杆，改为当前视图（grid）的 4 档预设按钮
+    expect(screen.queryByTestId("tile-size-preview-flow")).toBeNull();
+    expect(screen.queryByTestId("tile-flow-slider")).toBeNull();
+    expect(screen.queryByTestId("tile-grid-slider")).toBeNull();
+    for (const value of [84, 108, 128, 152]) {
+      expect(modal.getByTestId(`tile-grid-preset-${value}`)).toBeInTheDocument();
+    }
+
+    // 切换到「自由分区」后就地露出「编辑分区」与「智能分组」
+    fireEvent.click(modal.getByRole("button", { name: "自由分区" }));
+    expect(update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pluginConfig: { ...config, organizerMode: "custom" },
+      }),
+    );
+    rerender(renderCard(update.mock.calls.at(-1)![0] as CardInstance));
+    expect(modal.getByRole("button", { name: "编辑分区" })).toBeInTheDocument();
+    expect(modal.getByRole("button", { name: "智能分组" })).toBeInTheDocument();
+
+    // 切换到「3D 轮播」后就地露出「3D 切换形态」，不展示场景背景
+    fireEvent.click(modal.getByRole("button", { name: "3D 轮播" }));
+    rerender(renderCard(update.mock.calls.at(-1)![0] as CardInstance));
+    expect(modal.getByText("3D 切换形态")).toBeInTheDocument();
+    expect(modal.getByRole("button", { name: "3D 卡廊" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(modal.getByRole("button", { name: "3D 扇面" }));
+    expect(update.mock.calls.at(-1)![0].pluginConfig).toEqual({
       ...config, organizerMode: "orbit", orbitStyle: "fan",
     });
+
+    // Esc 关闭设置浮层
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("card-settings-modal")).toBeNull();
   });
 
-  it("自动布局只在采纳后写入，单项尺寸仅在自定义模式生效", async () => {
+  it("智能分组只在采纳后写入，单项尺寸仅在自由分区模式生效", async () => {
     const update = vi.fn();
     const view = (card: CardInstance) => (
       <CardContent
@@ -420,31 +443,41 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
         onDeleteCard={vi.fn()}
       />
     );
-    const { rerender } = render(view(baseOrganizerCard));
+    const { rerender } = render(
+      view({
+        ...baseOrganizerCard,
+        pluginConfig: {
+          ...baseOrganizerCard.pluginConfig,
+          organizerMode: "custom",
+          organizerLayout: { areas: [], loose: [] },
+        },
+      }),
+    );
     await screen.findByText("VSCode");
     openOrganizerSettings();
-    fireEvent.click(screen.getByRole("button", { name: "自动布局" }));
-    expect(screen.getByRole("dialog", { name: "自动布局" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "智能分组" }));
+    expect(screen.getByRole("dialog", { name: "智能分组" })).toBeInTheDocument();
     expect(screen.getByText("开发工具")).toBeInTheDocument();
     fireEvent.click(screen.getByText("取消"));
     expect(update).not.toHaveBeenCalled();
+
     openOrganizerSettings();
-    fireEvent.click(screen.getByRole("button", { name: "自动布局" }));
+    fireEvent.click(screen.getByRole("button", { name: "智能分组" }));
     fireEvent.click(screen.getByText("生成分区"));
     const last = () => update.mock.calls.at(-1)![0] as CardInstance;
     expect(last().pluginConfig?.organizerMode).toBe("custom");
     rerender(view(last()));
     openOrganizerSettings();
     fireEvent.click(screen.getByRole("button", { name: "编辑分区" }));
-    fireEvent.change(screen.getByLabelText("VSCode 磁贴大小"), {target:{value:"large"}});
+    fireEvent.change(screen.getByLabelText("VSCode 磁贴大小"), { target: { value: "large" } });
     rerender(view(last()));
     const width = () => screen.getByText("VSCode").closest("button")?.getAttribute("data-metro-size");
     expect(width()).toBe("240");
-    personalize("分类展示");
+    selectOrganizerMode("分类列表");
     rerender(view(last()));
     expect(width()).toBe("176");
     expect(screen.queryByLabelText("VSCode 磁贴大小")).toBeNull();
-    personalize("自定义卡片展示", "卡片平铺");
+    selectOrganizerMode("自由分区");
     rerender(view(last()));
     expect(width()).toBe("240");
   });
@@ -463,7 +496,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it("3D 样式切换保留当前分区，整卡背景可预览、取消、应用及清除", async () => {
+  it("3D 样式切换保留当前分区，不再渲染场景背景与壁纸配置", async () => {
     const update = vi.fn();
     const initial = { ...baseOrganizerCard, pluginConfig: { ...baseOrganizerCard.pluginConfig, organizerMode: "orbit" } };
     const show = (card: CardInstance) => (
@@ -478,37 +511,20 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     const shell = container.querySelector("[data-card-id]")!;
     const background = () => shell.querySelector(":scope > .orbit-background");
     fireEvent.change(await screen.findByLabelText("跳转到分区"), { target: { value: "1" } });
-    for (const [value, name] of [["gallery", "3D 卡廊"], ["fan", "3D 扇面"], ["ring", "3D 环"]]) {
-      personalize(name);
+
+    openOrganizerSettings();
+    const modal = within(screen.getByTestId("card-settings-modal"));
+    for (const [value, name] of [["gallery", "3D 卡廊"], ["fan", "3D 扇面"], ["ring", "3D 环"]] as const) {
+      fireEvent.click(modal.getByRole("button", { name }));
       expect(last().pluginConfig?.orbitStyle).toBe(value);
       rerender(show(last()));
       expect(screen.getByLabelText("分区 " + name)).toBeInTheDocument();
       expect(screen.getByLabelText("跳转到分区")).toHaveValue("1");
     }
-    openOrganizerSettings();
-    fireEvent.click(screen.getByRole("button", { name: "背景" }));
-    fireEvent.click(screen.getByText("草原"));
-    fireEvent.click(screen.getByText("取消"));
-    expect(background()).toBeNull();
-    expect(update).toHaveBeenCalledTimes(3);
 
-    openOrganizerSettings();
-    fireEvent.click(screen.getByRole("button", { name: "背景" }));
-    fireEvent.click(screen.getByText("星空"));
-    fireEvent.click(screen.getByText("大海"));
-    fireEvent.change(screen.getByLabelText("壁纸不透明度"), { target: { value: "61" } });
-    fireEvent.click(screen.getByRole("button", { name: "应用" }));
-    expect(last().pluginConfig?.orbitBackground).toEqual({ id: "ocean", opacity: 61 });
-    expect(last().pluginConfig?.organizerLayout).toBeUndefined();
-    rerender(show(last()));
-    expect(background()).toHaveStyle({ opacity: "0.61" });
-    rerender(show({ ...last(), pluginConfig: { ...last().pluginConfig, organizerMode: "auto" } }));
-    expect(background()).toBeNull();
-    rerender(show(last()));
-    openOrganizerSettings();
-    fireEvent.click(screen.getByRole("button", { name: "背景" }));
-    fireEvent.click(screen.getByText("清除背景"));
-    rerender(show(last()));
+    // 已精简背景图/壁纸配置，3D 轮播透传全局主题背景
+    expect(modal.queryByText("场景背景")).toBeNull();
+    expect(modal.queryByLabelText("壁纸不透明度")).toBeNull();
     expect(background()).toBeNull();
   });
 
@@ -564,11 +580,12 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
 
     expect(urlTile).toHaveAttribute("data-metro-tone", "url");
 
-    // 打开卡片设置弹窗，切换为方格墙视图
+    // 打开卡片设置浮层，通过双态分段器切换为方格墙视图
     openOrganizerSettings();
-    const viewToggleBtn = screen.getByTestId("organizer-view-toggle");
-    expect(viewToggleBtn).toHaveTextContent("方格墙");
-    fireEvent.click(viewToggleBtn);
+    const gridViewBtn = screen.getByTestId("organizer-view-grid");
+    const flowViewBtn = screen.getByTestId("organizer-view-flow");
+    expect(flowViewBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(gridViewBtn);
 
     expect(onUpdateCard).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -595,9 +612,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       />,
     );
 
-    expect(screen.getByTestId("organizer-view-toggle")).toHaveTextContent(
-      "磁贴流",
-    );
+    expect(screen.getByTestId("organizer-view-grid")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("VSCode").closest("button")).toHaveAttribute(
       "data-metro-view",
       "grid",
@@ -624,7 +639,8 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       pluginConfig: { ...baseOrganizerCard.pluginConfig, organizerLayout: { areas: [], loose: [] } },
     }));
     await screen.findByText("VSCode");
-    personalize("自定义卡片展示", "卡片平铺");
+    selectOrganizerMode("自由分区");
+    fireEvent.keyDown(window, { key: "Escape" });
     const last = () => update.mock.calls.at(-1)![0] as CardInstance;
     expect(last().pluginConfig).toMatchObject({ organizerMode: "custom", hideSystemIcons: true });
     rerender(view(last()));
@@ -698,11 +714,12 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(area).toContainElement(screen.getByText("VSCode"));
     expect(ipcMocks.launchTool).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("完成"));
-    personalize("分类展示");
+    selectOrganizerMode("分类列表");
     expect(last().pluginConfig).toMatchObject({ organizerMode: "auto", hideSystemIcons: true });
     rerender(view(last()));
     expect(screen.getByText("应用与快捷方式")).toBeInTheDocument();
-    personalize("自定义卡片展示", "卡片平铺");
+    selectOrganizerMode("自由分区");
+    fireEvent.keyDown(window, { key: "Escape" });
     rerender(view(last()));
     expect(screen.getByRole("region", { name: "开发" })).toContainElement(screen.getByText("VSCode"));
     openOrganizerSettings();
@@ -786,19 +803,20 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(gridTileCustom.style.height).toBe("123px");
 
     fireEvent.click(screen.getByTitle("卡片设置"));
-    const cardFlowSlider = (await screen.findByTestId(
-      "tile-flow-slider",
-    )) as HTMLInputElement;
-    // 设置弹窗内「隐藏系统桌面图标」只应出现一次（不与卡片主体重复），且切换时真实调用原生接口
+    const modal = within(await screen.findByTestId("card-settings-modal"));
+    // 当前为方格墙视图：采用 4 档预设按钮，不再显示滑杆与假预览
+    expect(screen.queryByTestId("tile-flow-slider")).toBeNull();
+    expect(screen.queryByTestId("tile-grid-slider")).toBeNull();
+    const preset152 = modal.getByTestId("tile-grid-preset-152");
+    // 设置弹窗内「隐藏系统桌面图标」只应出现一次（已统一进第三区，不与 schema 重复），且切换时真实调用原生接口
     const hideSwitches = screen.getAllByLabelText("隐藏系统桌面图标");
     expect(hideSwitches).toHaveLength(1);
     // 设置弹窗必须挂载 td-modal-surface，确保通透主题下依然清晰可读
-    expect(cardFlowSlider.closest(".td-modal-surface")).not.toBeNull();
-    expect(cardFlowSlider.value).toBe("208");
-    fireEvent.change(cardFlowSlider, { target: { value: "224" } });
-    await waitFor(() => expect(onUpdateCard).toHaveBeenCalled());
+    expect(preset152.closest(".td-modal-surface")).not.toBeNull();
+    fireEvent.click(preset152);
+    expect(onUpdateCard).toHaveBeenCalled();
     const patched = onUpdateCard.mock.calls.at(-1)?.[0] as CardInstance;
-    expect(patched.tileSize).toEqual({ flow: 224, grid: 136 });
+    expect(patched.tileSize).toEqual({ flow: 208, grid: 152 });
 
     fireEvent.click(hideSwitches[0]);
     await waitFor(() =>
