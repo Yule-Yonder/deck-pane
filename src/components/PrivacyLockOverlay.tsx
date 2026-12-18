@@ -1,5 +1,5 @@
 // 私密卡片锁定态：正文不挂载，只保留标题与解锁入口（Hello 主，主密码兜底）
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface PrivacyLockOverlayProps {
   /** 卡片名称，用于「XX 已锁定」文案 */
@@ -29,6 +29,21 @@ export function PrivacyLockOverlay({
   onUnlockWithPassword,
 }: PrivacyLockOverlayProps) {
   const [password, setPassword] = useState("");
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 点击解锁回退到主密码输入（或弹窗以密码态打开）时自动聚焦输入框
+  useEffect(() => {
+    if (!needPassword) {
+      return;
+    }
+    passwordInputRef.current?.focus();
+    const rafId = window.requestAnimationFrame(() => {
+      passwordInputRef.current?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [needPassword]);
 
   const submitPassword = async () => {
     if (!onUnlockWithPassword || password.trim().length === 0) {
@@ -37,6 +52,9 @@ export function PrivacyLockOverlay({
     const ok = await onUnlockWithPassword(password);
     if (ok) {
       setPassword("");
+    } else {
+      passwordInputRef.current?.focus();
+      passwordInputRef.current?.select();
     }
   };
 
@@ -58,6 +76,8 @@ export function PrivacyLockOverlay({
       {needPassword ? (
         <div className="w-full max-w-[220px] flex items-center gap-1.5">
           <input
+            ref={passwordInputRef}
+            autoFocus
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}

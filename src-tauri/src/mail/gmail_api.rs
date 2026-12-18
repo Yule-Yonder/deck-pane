@@ -671,6 +671,24 @@ pub fn fetch_attachments(
     Ok(parse_attachments(&raw))
 }
 
+/// 按 Gmail Message ID 精准拉取单个目标附件原始字节（供后端直接落盘）
+pub fn fetch_single_attachment(
+    access_token: &str,
+    message_id: &str,
+    attachment_id: Option<&str>,
+    attachment_name: &str,
+    attachment_size: Option<usize>,
+) -> Result<crate::mail::mime::Attachment, GmailApiError> {
+    let raw = fetch_raw_bytes(access_token, message_id)?;
+    crate::mail::imap_client::extract_single_attachment(
+        &raw,
+        attachment_id,
+        attachment_name,
+        attachment_size,
+    )
+    .map_err(GmailApiError::permanent)
+}
+
 /// 同步单封 Gmail 邮件的已读 / 未读状态（增删 `UNREAD` 标签）
 pub fn store_seen(access_token: &str, message_id: &str, seen: bool) -> Result<(), GmailApiError> {
     let safe_id = encode_message_id_segment(message_id)?;

@@ -724,6 +724,37 @@ pub fn fetch_attachments_in_folder(
     })
 }
 
+/// 按文件夹与 UID 拉取单个目标附件原始字节（供后端直接落盘，不经 Base64 回传前端）
+pub fn fetch_single_attachment_in_folder(
+    target: &ImapTarget,
+    auth: &ImapAuth,
+    folder: &str,
+    uid: u32,
+    attachment_id: Option<&str>,
+    attachment_name: &str,
+    attachment_size: Option<usize>,
+) -> Result<crate::mail::mime::Attachment, String> {
+    let want_sent = folder.trim().eq_ignore_ascii_case("sent");
+    run_with_auth(target, auth, &|session| {
+        let mailbox = if want_sent {
+            resolve_sent_folder(session)?
+        } else {
+            "INBOX".to_string()
+        };
+        session
+            .select(&mailbox)
+            .map_err(|err| format!("打开邮箱文件夹（{mailbox}）失败: {err}"))?;
+        let fetches = session
+            .uid_fetch(uid.to_string().as_str(), "(UID BODY.PEEK[])")
+            .map_err(|err| format!("拉取邮件附件失败: {err}"))?;
+        let raw = fetches
+            .iter()
+            .find_map(|fetch| fetch.body())
+            .ok_or_else(|| "未获取到邮件原始内容".to_string())?;
+        extract_single_attachment(raw, attachment_id, attachment_name, attachment_size)
+    })
+}
+
 /// 同步指定文件夹单封邮件的 `\Seen` 标记到 IMAP 服务器
 pub fn store_seen_in_folder(
     target: &ImapTarget,
@@ -1190,6 +1221,42 @@ pub fn parse_attachments(raw: &[u8]) -> Vec<MailAttachmentData> {
             }
         })
         .collect()
+}
+
+/// 从原始 MIME 邮件精准提取单个目标附件原始字节（优先按 `imap-{idx}` 匹配，次按名称+大小/名称匹配）
+pub fn extract_single_attachment(
+    raw: &[u8],
+    attachment_id: Option<&str>,
+    attachment_name: &str,
+    attachment_size: Option<usize>,
+) -> Result<crate::mail::mime::Attachment, String> {
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| "解析邮件附件内容失败".to_string())?;
+    let raw_html = first_native_html(&message);
+    let mut items = collect_standalone_attachments(&message, raw_html.as_deref());
+
+    let matched_idx = attachment_id
+        .and_then(|id| id.strip_prefix("imap-"))
+        .and_then(|num| num.parse::<usize>().ok())
+        .filter(|&idx| idx < items.len() && items[idx].0 == attachment_name)
+        .or_else(|| {
+            attachment_size.and_then(|size| {
+                items
+                    .iter()
+                    .position(|(name, _, bytes)| name == attachment_name && bytes.len() == size)
+            })
+        })
+        .or_else(|| items.iter().position(|(name, _, _)| name == attachment_name))
+        .ok_or_else(|| format!("未找到附件「{attachment_name}」"))?;
+
+    let (name, mime, data) = items.swap_remove(matched_idx);
+    if data.len() > crate::mail::mime::MAX_DOWNLOAD_ATTACHMENT_BYTES {
+        return Err(format!(
+            "附件「{name}」超出 50 MB 下载限制，建议在网页端下载"
+        ));
+    }
+    Ok(crate::mail::mime::Attachment { name, mime, data })
 }
 
 /// 将 HTML 中的 `cid:` 内嵌图片引用替换为 `data:` URL（受单图与总预算限制）
@@ -1844,5 +1911,33 @@ body\r\n";
         assert!(!has_header_body_separator(
             b"Received: from a\r\nReceived: from b\r\nX-Huge: 12345"
         ));
+    }
+
+    #[test]
+    fn extract_single_attachment_verifies_name_before_trusting_index() {
+        let raw = concat!(
+            "From: a@example.com\r\n",
+            "To: b@example.com\r\n",
+            "Subject: att\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"bnd\"\r\n\r\n",
+            "--bnd\r\n",
+            "Content-Type: text/plain\r\n\r\nhi\r\n",
+            "--bnd\r\n",
+            "Content-Type: application/octet-stream\r\n",
+            "Content-Disposition: attachment; filename=\"first.bin\"\r\n\r\n",
+            "FIRST\r\n",
+            "--bnd\r\n",
+            "Content-Type: application/octet-stream\r\n",
+            "Content-Disposition: attachment; filename=\"second.bin\"\r\n\r\n",
+            "SECOND\r\n",
+            "--bnd--\r\n"
+        )
+        .as_bytes();
+
+        // 传入过期索引 imap-0 但目标名称是 second.bin：应回退按名称命中 second.bin 而非下错 first.bin
+        let att = extract_single_attachment(raw, Some("imap-0"), "second.bin", Some(6)).unwrap();
+        assert_eq!(att.name, "second.bin");
+        assert_eq!(att.data, b"SECOND");
     }
 }

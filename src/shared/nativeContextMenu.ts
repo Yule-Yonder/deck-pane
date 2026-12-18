@@ -28,7 +28,19 @@ export interface CustomContextMenuAction {
   id: string;
   label: string;
   shortcut?: string;
-  icon?: "open" | "copy" | "link" | "remove" | "shield" | "terminal";
+  icon?:
+    | "open"
+    | "copy"
+    | "link"
+    | "remove"
+    | "shield"
+    | "terminal"
+    | "folder-plus"
+    | "file-plus"
+    | "file-text"
+    | "archive"
+    | "refresh"
+    | "folder-open";
   danger?: boolean;
   primary?: boolean;
   onSelect: () => void | Promise<void>;
@@ -57,7 +69,7 @@ export type DeckContextMenuRequest =
       title: string;
       subtitle?: string;
       badge?: string;
-      iconKind?: "url" | "vault" | "note";
+      iconKind?: "url" | "vault" | "note" | "folder";
       x: number;
       y: number;
       actions: CustomContextMenuAction[];

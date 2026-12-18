@@ -619,6 +619,132 @@ fn parse_ews_attachment_payloads(doc: &XmlNode) -> Vec<MailAttachmentData> {
     result
 }
 
+/// 仅当 EWS 返回附件 ID 失效/不存在类响应码时才允许回退 GetItem；超限、鉴权与网络错误直接透传
+fn should_fallback_ews_attachment_lookup(err: &str) -> bool {
+    const RETRYABLE_CODES: &[&str] = &[
+        "ErrorItemNotFound",
+        "ErrorInvalidId",
+        "ErrorInvalidIdMalformed",
+        "ErrorInvalidChangeKey",
+        "ErrorInvalidAttachmentId",
+    ];
+    RETRYABLE_CODES.iter().any(|code| err.contains(code))
+}
+
+/// 按邮件 ItemId 精准拉取单个 Exchange 文件附件原始字节（优先按 AttachmentId 直拉，避免拉取整封邮件其他附件）
+pub fn fetch_single_attachment(
+    target: &EwsTarget,
+    auth: &EwsAuth,
+    item_id: &str,
+    attachment_id: Option<&str>,
+    attachment_name: &str,
+    attachment_size: Option<usize>,
+) -> Result<crate::mail::mime::Attachment, String> {
+    let fetch_by_id = |id: &str| -> Result<Option<crate::mail::mime::Attachment>, String> {
+        let req = format!(
+            r#"<m:GetAttachment>
+  <m:AttachmentIds><t:AttachmentId Id="{}"/></m:AttachmentIds>
+</m:GetAttachment>"#,
+            xml_escape(id)
+        );
+        let att_doc = execute_soap(target, auth, &req)?;
+        if let Some(resp_msg) = att_doc.find_descendant("GetAttachmentResponseMessage") {
+            ensure_ews_success(resp_msg, "拉取 Exchange 附件失败")?;
+        }
+        let Some(att) = att_doc.descendants("FileAttachment").into_iter().next() else {
+            return Ok(None);
+        };
+        let name = att
+            .descendant_text("Name")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(attachment_name)
+            .to_string();
+        let mime = att
+            .descendant_text("ContentType")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let compact_b64: String = att
+            .descendant_text("Content")
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        let raw = BASE64_STANDARD
+            .decode(&compact_b64)
+            .map_err(|err| format!("解码 Exchange 附件内容失败: {err}"))?;
+        if raw.len() > crate::mail::mime::MAX_DOWNLOAD_ATTACHMENT_BYTES {
+            return Err(format!(
+                "附件「{name}」超出 50 MB 下载限制，建议在网页端下载"
+            ));
+        }
+        Ok(Some(crate::mail::mime::Attachment {
+            name,
+            mime,
+            data: raw,
+        }))
+    };
+
+    // 优先使用详情阶段已缓存的真实 EWS AttachmentId 直接拉取，省去额外的 GetItem 往返；
+    // 仅当附件未返回或 ID 失效/不存在时回退 GetItem，避免超限、鉴权与网络错误被吞并触发二次下载
+    if let Some(id) = attachment_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(size) = attachment_size {
+            if size > crate::mail::mime::MAX_DOWNLOAD_ATTACHMENT_BYTES {
+                return Err(format!(
+                    "附件「{attachment_name}」超出 50 MB 下载限制，建议在网页端下载"
+                ));
+            }
+        }
+        match fetch_by_id(id) {
+            Ok(Some(att)) => return Ok(att),
+            Ok(None) => {}
+            Err(err) if should_fallback_ews_attachment_lookup(&err) => {}
+            Err(err) => return Err(err),
+        }
+    }
+
+    // 回退：先拉 GetItem 获取最新附件列表，按名称+大小/名称匹配后拉取单个附件
+    let item_req = format!(
+        r#"<m:GetItem>
+  <m:ItemShape>
+    <t:BaseShape>IdOnly</t:BaseShape>
+    <t:BodyType>HTML</t:BodyType>
+    <t:AdditionalProperties>
+      <t:FieldURI FieldURI="item:Body"/>
+      <t:FieldURI FieldURI="item:Attachments"/>
+    </t:AdditionalProperties>
+  </m:ItemShape>
+  <m:ItemIds><t:ItemId Id="{}"/></m:ItemIds>
+</m:GetItem>"#,
+        xml_escape(item_id)
+    );
+    let doc = execute_soap(target, auth, &item_req)?;
+    let msg = first_response_message(&doc, "GetItemResponseMessage")?;
+    ensure_ews_success(msg, "读取 Exchange 附件清单失败")?;
+
+    let raw_html = msg
+        .find_descendant("Body")
+        .map(|node| node.full_text())
+        .unwrap_or_default();
+    let metas = extract_ews_attachment_metas(
+        msg,
+        (!raw_html.trim().is_empty()).then_some(raw_html.as_str()),
+    );
+    let target_meta = attachment_size
+        .and_then(|size| metas.iter().find(|m| m.name == attachment_name && m.size == size))
+        .or_else(|| metas.iter().find(|m| m.name == attachment_name))
+        .ok_or_else(|| format!("未找到附件「{attachment_name}」"))?;
+    if target_meta.size > crate::mail::mime::MAX_DOWNLOAD_ATTACHMENT_BYTES {
+        return Err(format!(
+            "附件「{}」超出 50 MB 下载限制，建议在网页端下载",
+            target_meta.name
+        ));
+    }
+    fetch_by_id(&target_meta.id)?
+        .ok_or_else(|| format!("未获取到附件「{}」的内容", target_meta.name))
+}
+
 /// 批量拉取内嵌图片附件并转为 `(content_id, data_url)`
 fn fetch_inline_attachments(
     target: &EwsTarget,
@@ -2290,5 +2416,25 @@ mod tests {
             post_inspection.records[0].header.sender,
             "运维组 <ops@example.com>"
         );
+    }
+
+    #[test]
+    fn ews_attachment_fallback_only_retries_missing_or_invalid_ids() {
+        assert!(should_fallback_ews_attachment_lookup(
+            "拉取 Exchange 附件失败：not found (ErrorItemNotFound)"
+        ));
+        assert!(should_fallback_ews_attachment_lookup(
+            "拉取 Exchange 附件失败：invalid id (ErrorInvalidAttachmentId)"
+        ));
+        assert!(should_fallback_ews_attachment_lookup(
+            "拉取 Exchange 附件失败：stale (ErrorInvalidChangeKey)"
+        ));
+        assert!(!should_fallback_ews_attachment_lookup(
+            "附件「大文件.zip」超出 50 MB 下载限制，建议在网页端下载"
+        ));
+        assert!(!should_fallback_ews_attachment_lookup(
+            "Exchange 身份认证失败 (HTTP 401)"
+        ));
+        assert!(!should_fallback_ews_attachment_lookup("连接超时"));
     }
 }
