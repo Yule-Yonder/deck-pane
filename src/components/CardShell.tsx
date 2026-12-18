@@ -1,12 +1,14 @@
 // 桌面悬浮卡片通用外壳：毛玻璃样式、节距栅格拖拽/缩放吸附（32px 节距 / 16px 间距）、悬停显隐操作栏、更多菜单
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { MoreHorizontal } from "lucide-react";
 import { useCardLayer } from "../shared/cardLayer";
 import { useCardPreview } from "../shared/cardPreview";
 import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 import {
   computeGridFrame,
   GAP,
+  isCardShownInDrawer,
   MIN_COMPACT_SIZE,
   MIN_STANDARD_CARD_HEIGHT,
   MIN_STANDARD_CARD_WIDTH,
@@ -53,6 +55,8 @@ interface Props {
   onDeleteCard: (cardId: string) => void;
   onOpenAddEntry?: () => void;
   extraHeaderActions?: ReactNode;
+  /** 注入卡片「⋯」下拉菜单的卡片专属操作项（接收 closeMenu 回调） */
+  extraMenuActions?: (closeMenu: () => void) => ReactNode;
   background?: ReactNode;
   children: ReactNode;
 }
@@ -82,6 +86,7 @@ export function CardShell({
   onDeleteCard,
   onOpenAddEntry,
   extraHeaderActions,
+  extraMenuActions,
   background,
   children,
 }: Props) {
@@ -89,6 +94,7 @@ export function CardShell({
   const { embedded: isEmbedded, interactive: isInteractivePreview = false } = useCardPreview();
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
+  const shownInDrawer = isCardShownInDrawer(card);
   const canSwitchVariant =
     !isDrawer && supportsCompactCardVariant(card, themeAppearance);
   const effectiveShell: CardShellMode = isEmbedded || isDrawer ? "standard" : shell;
@@ -615,14 +621,6 @@ export function CardShell({
             {card.title}
           </h2>
         )}
-        {card.pinnedInDrawer && (
-          <span
-            title="已固定到边缘抽屉"
-            className="text-[0.625rem] text-[var(--td-accent)] shrink-0"
-          >
-            📌
-          </span>
-        )}
       </div>
 
       {(isInteractivePreview || !isEmbedded) && (
@@ -717,9 +715,9 @@ export function CardShell({
               setConfirmDelete(false);
               setMenuOpen((prev) => !prev);
             }}
-            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+            className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)] cursor-pointer"
           >
-            ⋯
+            <MoreHorizontal size={14} strokeWidth={2.1} aria-hidden="true" />
           </button>
 
           {menuOpen && (
@@ -755,17 +753,26 @@ export function CardShell({
 
               <button
                 type="button"
+                title={
+                  shownInDrawer
+                    ? "从边缘抽屉中隐藏此卡片"
+                    : "将此卡片显示在边缘抽屉中"
+                }
                 onClick={() => {
+                  const nextShown = !shownInDrawer;
                   onUpdateCard({
                     ...card,
-                    pinnedInDrawer: !card.pinnedInDrawer,
+                    hiddenInDrawer: !nextShown,
+                    pinnedInDrawer: nextShown,
                   });
                   setMenuOpen(false);
                 }}
                 className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
               >
-                {card.pinnedInDrawer ? "取消固定到抽屉" : "固定到抽屉"}
+                {shownInDrawer ? "取消在抽屉显示" : "在抽屉中显示"}
               </button>
+
+              {extraMenuActions?.(closeCardMenu)}
 
               {onMoveCardToPage && (
                 <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">

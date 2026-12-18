@@ -85,6 +85,7 @@ export interface CardInstance {
   collapsed?: boolean;
   /** 仅控制是否在边缘滑出抽屉中隐藏（如桌面整理菜单卡默认仅在桌面态显示） */
   hiddenInDrawer?: boolean;
+  /** 历史兼容字段：与 !hiddenInDrawer 保持同步，表示是否在边缘抽屉中显示 */
   pinnedInDrawer: boolean;
   desktopLayout: DesktopRect;
   /** 各逻辑工作区对应的独立桌面布局 */

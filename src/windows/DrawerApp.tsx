@@ -14,6 +14,7 @@ import { openSettingsWindow } from "../shared/ipc";
 import { saveCards } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import { reorderDrawerCards } from "../shared/layoutEngine";
+import { isCardShownInDrawer } from "../shared/layoutTokens";
 import { paginateItems } from "../shared/pagination";
 import type { CardInstance } from "../shared/types";
 import type { DockSettings } from "../shared/types";
@@ -256,7 +257,7 @@ export function DrawerApp({
       .filter(
         (c) =>
           !c.hidden &&
-          !(c.hiddenInDrawer ?? c.pluginTypeId === "desktop-organizer") &&
+          isCardShownInDrawer(c) &&
           !(c.pluginTypeId && desktopOnlyTypeIds.has(c.pluginTypeId)),
       )
       .sort((a, b) => a.drawerOrder - b.drawerOrder)
