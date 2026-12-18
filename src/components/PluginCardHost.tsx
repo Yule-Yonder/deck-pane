@@ -1,5 +1,6 @@
 // 插件卡片沙箱宿主组件：ErrorBoundary 崩溃隔离 + sandbox="allow-scripts" iframe + RPC 通信桥 + SchemaForm 配置编辑
 import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Settings } from "lucide-react";
 import type { ErrorInfo } from "react";
 import type { ReactNode } from "react";
 import { busQueryEvents, getSystemStats, listenBusEvent } from "../shared/ipc";
@@ -28,13 +29,12 @@ import {
   PluginBridgeHost,
   sanitizeRelativeHitShapes,
 } from "../shared/pluginBridge";
-import { SchemaForm } from "../shared/schemaForm";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { DockEdge } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { CardSettingsModal } from "./CardSettingsModal";
 import { DeclarativeCardHost } from "./DeclarativeCardHost";
-import { ModalPortal } from "./ModalPortal";
 
 interface ErrorBoundaryProps {
   onReset?: () => void;
@@ -562,9 +562,6 @@ export function PluginCardHost({
   onDeleteCard,
 }: Props) {
   const [configOpen, setConfigOpen] = useState(false);
-  const [configDraft, setConfigDraft] = useState<Record<string, unknown>>(
-    card.pluginConfig ?? {},
-  );
 
   const cardType = plugin?.manifest.contributes.cardTypes?.find(
     (ct) => ct.typeId === card.pluginTypeId,
@@ -572,10 +569,6 @@ export function PluginCardHost({
   const hasSchema = Boolean(
     cardType?.configSchema && Object.keys(cardType.configSchema).length > 0,
   );
-
-  useEffect(() => {
-    setConfigDraft(card.pluginConfig ?? {});
-  }, [card.pluginConfig]);
 
   useEffect(() => {
     onModalOpenChange?.(configOpen);
@@ -619,7 +612,7 @@ export function PluginCardHost({
               }}
               className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
             >
-              ⚙
+              <Settings size={13} strokeWidth={2} aria-hidden="true" />
             </button>
           ) : null
         }
@@ -651,58 +644,17 @@ export function PluginCardHost({
       </CardShell>
 
       {configOpen && cardType?.configSchema && (
-        <ModalPortal>
-          <div
-            data-hit-region="modal"
-            onClick={() => setConfigOpen(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center td-backdrop p-4"
-          >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-80 rounded-2xl border td-border-soft td-surface shadow-2xl p-4 space-y-3 text-[var(--td-text-primary)]"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">{card.title} · 配置</h3>
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                className="w-6 h-6 rounded-lg hover:td-surface-hover text-xs"
-              >
-                ×
-              </button>
-            </div>
-
-            <SchemaForm
-              schema={cardType.configSchema}
-              value={configDraft}
-              onChange={setConfigDraft}
-            />
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                className="px-3 py-1.5 rounded-lg td-surface-hover text-xs"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateCard({
-                    ...card,
-                    pluginConfig: configDraft,
-                  });
-                  setConfigOpen(false);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-[var(--td-accent)] text-white text-xs font-medium"
-              >
-                保存配置
-              </button>
-            </div>
-          </div>
-        </div>
-        </ModalPortal>
+        <CardSettingsModal
+          card={card}
+          schema={cardType.configSchema}
+          onClose={() => setConfigOpen(false)}
+          onChange={(patch) =>
+            onUpdateCard({
+              ...card,
+              ...patch,
+            })
+          }
+        />
       )}
     </>
   );

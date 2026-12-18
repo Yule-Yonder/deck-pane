@@ -1223,10 +1223,63 @@ input[type="range"] {
   border-radius: 9999px !important;
 }
 
+/* ---------- 卡片设置浮层（贴靠卡片外侧、零全屏暗遮罩、明暗主题自适应） ---------- */
+@keyframes td-settings-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.td-settings-popover {
+  background-color: rgb(var(--td-card-rgb) / var(--td-modal-alpha));
+  border: 1px solid var(--td-card-border);
+  color: var(--td-text-primary);
+  box-shadow:
+    0 20px 48px rgb(15 23 42 / 0.2),
+    0 4px 12px rgb(15 23 42 / 0.08),
+    inset 0 1px 0 rgb(255 255 255 / 0.4);
+  animation: td-settings-popover-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-td-scheme="dark"] .td-settings-popover {
+  box-shadow:
+    0 24px 54px rgb(0 0 0 / 0.52),
+    0 0 0 1px rgb(255 255 255 / 0.06),
+    inset 0 1px 0 rgb(255 255 255 / 0.1);
+}
+
+.td-settings-section {
+  background-color: var(--td-item-bg);
+  border: 1px solid rgb(var(--td-scrim-rgb) / 0.1);
+}
+
+:root[data-td-scheme="dark"] .td-settings-section {
+  border-color: rgb(255 255 255 / 0.08);
+}
+
+.td-settings-preview-stage {
+  background-color: rgb(var(--td-scrim-rgb) / 0.045);
+  background-image: radial-gradient(rgb(var(--td-scrim-rgb) / 0.14) 1px, transparent 1px);
+  background-size: 12px 12px;
+  border: 1px dashed rgb(var(--td-scrim-rgb) / 0.14);
+}
+
+.td-settings-accent-badge {
+  background-color: rgb(var(--td-accent-rgb, 37 99 235) / 0.14);
+  color: var(--td-accent);
+  border: 1px solid rgb(var(--td-accent-rgb, 37 99 235) / 0.24);
+}
+
 /* 全局减动效无障碍与低算力兜底：统一关闭非必要过渡与关键帧动画 */
 @media (prefers-reduced-motion: reduce) {
   .td-context-menu,
-  .td-context-toast {
+  .td-context-toast,
+  .td-settings-popover {
     animation-duration: 0.01ms !important;
   }
   [data-window="desktop"] [data-td-card] {

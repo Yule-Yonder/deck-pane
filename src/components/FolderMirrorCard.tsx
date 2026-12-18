@@ -1,5 +1,6 @@
 // 文件夹镜像卡片：绑定本地目录路径并提供 Metro 主磁贴与高密度条目视图
 import { useEffect, useRef, useState } from "react";
+import { Settings } from "lucide-react";
 import type { CSSProperties } from "react";
 import { launchTool } from "../shared/ipc";
 import { openFolderOrTerminal } from "../shared/ipc";
@@ -132,7 +133,7 @@ export function FolderMirrorCard({
             }}
             className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
           >
-            ⚙
+            <Settings size={13} strokeWidth={2} aria-hidden="true" />
           </button>
         </>
       }

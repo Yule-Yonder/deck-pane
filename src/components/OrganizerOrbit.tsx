@@ -4,7 +4,6 @@ import { ChevronLeft, ChevronRight, Layers3 } from "lucide-react";
 import type { DesktopShortcut } from "../shared/ipc";
 import { ORBIT_STYLES, projectShortcuts } from "../shared/organizerLayout";
 import type { OrbitStyle, OrganizerLayout } from "../shared/organizerLayout";
-import { AreaBackground } from "./OrganizerWallpaper";
 import { createRafThrottle } from "../shared/rafScheduler";
 import "./OrganizerOrbit.css";
 
@@ -299,7 +298,6 @@ export function OrganizerOrbit({
                 if (!front) rotate(ordinal - index);
               }}
             >
-              {card.wallpaper && <AreaBackground wallpaper={card.wallpaper} />}
               <div className="flex gap-2 items-center px-1 pb-2 shrink-0">
                 <Layers3
                   size={16}
@@ -327,12 +325,15 @@ export function OrganizerOrbit({
           );
         })}
       </div>
-      <div className="orbit-footer flex gap-3 items-center justify-center mt-1 shrink-0">
+      <div
+        className="orbit-footer flex gap-2.5 items-center justify-center mt-1 shrink-0"
+        title="支持拖拽、滚轮、点击侧卡或左右方向键切换"
+      >
         <button
           type="button"
           disabled={count === 1}
           aria-label="上一个分区"
-          className="td-surface-tab p-1 rounded-lg"
+          className="td-surface-tab p-1 rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           onClick={() => rotate(-1)}
         >
           <ChevronLeft size={15} />
@@ -370,7 +371,7 @@ export function OrganizerOrbit({
           type="button"
           disabled={count === 1}
           aria-label="下一个分区"
-          className="td-surface-tab p-1 rounded-lg"
+          className="td-surface-tab p-1 rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           onClick={() => rotate(1)}
         >
           <ChevronRight size={15} />

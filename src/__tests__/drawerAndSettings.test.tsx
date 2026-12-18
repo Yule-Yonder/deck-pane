@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoadedPlugin, PluginUpdateInfo } from "../shared/ipc";
@@ -551,6 +552,9 @@ describe("DrawerApp 与 EdgeDrawerBar 行为验证", () => {
   });
 
   it("抽屉内调整排序仅更新 drawerOrder 并保持 desktopLayout 不变，且共享 cards.json 保存", async () => {
+    setupDefaultMocks(
+      sampleCards.map((c) => ({ ...c, pinnedInDrawer: false })),
+    );
     render(<DrawerApp />);
     await screen.findByText("开发工具箱");
 
@@ -721,6 +725,78 @@ describe("DrawerApp 与 EdgeDrawerBar 行为验证", () => {
     render(<DrawerApp />);
     expect(await screen.findByText("常用工具卡")).toBeInTheDocument();
     expect(screen.getByText("桌面快捷整理")).toBeInTheDocument();
+  });
+
+  it("所有抽屉内显示的卡片菜单文案为「取消在抽屉显示」，点击后隐藏并保留桌面坐标，与桌面广播双向联动", async () => {
+    let emitCardsUpdated: ((next: CardInstance[]) => void) | null = null;
+    const initial: CardInstance[] = [
+      {
+        ...sampleCards[0],
+        id: "card-1",
+        title: "随笔卡片",
+        hidden: false,
+        hiddenInDrawer: false,
+        pinnedInDrawer: false,
+        drawerOrder: 0,
+      },
+      {
+        ...sampleCards[1],
+        id: "card-2",
+        title: "项目工作区",
+        hidden: false,
+        hiddenInDrawer: false,
+        pinnedInDrawer: false,
+        drawerOrder: 1,
+      },
+      {
+        ...sampleCards[0],
+        id: "starter-organizer",
+        kind: "plugin",
+        title: "桌面快捷整理",
+        pluginTypeId: "desktop-organizer",
+        hidden: false,
+        pinnedInDrawer: false,
+        drawerOrder: 2,
+      },
+    ];
+    setupDefaultMocks(initial);
+    ipcMocks.listenCardsUpdated.mockImplementation(async (cb: (next: CardInstance[]) => void) => {
+      emitCardsUpdated = cb;
+      return () => {
+        emitCardsUpdated = null;
+      };
+    });
+
+    render(<DrawerApp />);
+    const container = await screen.findByTestId("drawer-cards-container");
+    await waitFor(() => expect(emitCardsUpdated).toBeTypeOf("function"));
+    // 默认不在抽屉显示桌面快捷整理
+    expect(within(container).queryByText("桌面快捷整理")).not.toBeInTheDocument();
+
+    // 在抽屉里点击第 2 张卡的 ⋯，文案应为「取消在抽屉显示」
+    const card2El = container.querySelector<HTMLElement>('[data-card-id="card-2"]')!;
+    fireEvent.click(within(card2El).getByTitle("卡片选项"));
+    fireEvent.click(within(card2El).getByText("取消在抽屉显示"));
+
+    await waitFor(() => expect(ipcMocks.saveCards).toHaveBeenCalled());
+    const [savedList, saveOpts] = ipcMocks.saveCards.mock.calls.at(-1)!;
+    expect(saveOpts).toEqual({ preserveDesktop: true });
+    const savedCard2 = (savedList as CardInstance[]).find((c) => c.id === "card-2")!;
+    expect(savedCard2.hiddenInDrawer).toBe(true);
+    expect(savedCard2.pinnedInDrawer).toBe(false);
+    expect(within(container).queryByText("项目工作区")).not.toBeInTheDocument();
+
+    // 模拟桌面端把桌面快捷整理设为「在抽屉中显示」并广播
+    await act(async () => {
+      emitCardsUpdated?.(
+        (savedList as CardInstance[]).map((c) =>
+          c.id === "starter-organizer"
+            ? { ...c, hiddenInDrawer: false, pinnedInDrawer: true }
+            : c,
+        ),
+      );
+    });
+    expect(within(container).getByText("桌面快捷整理")).toBeInTheDocument();
   });
 });
 

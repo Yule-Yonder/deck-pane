@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CardShell } from "../components/CardShell";
+import { computeCardSettingsPlacement } from "../components/CardSettingsModal";
 import { FloatingStack } from "../components/FloatingStack";
 import {
   DESKTOP_OUTSIDE_CLICK_EVENT,
@@ -161,6 +162,69 @@ describe("FloatingStack 外部点击自动收起", () => {
     // 退出编辑态后再按 Escape 才关闭面板
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("floating-stack-panel")).toBeNull();
+  });
+
+  it("展开菜单使用 SVG 矢量图标且文字说明精简为 4 字短语", () => {
+    render(
+      <FloatingStack
+        {...baseProps}
+        onResetRecommendedSizes={vi.fn()}
+        allCardsHidden={false}
+      />,
+    );
+    const panel = pinOpenPanel();
+    const expectedLabels: Record<string, string> = {
+      "orb-action-new-card": "新建卡片",
+      "orb-action-cycle-theme": "切换主题",
+      "orb-action-align-desktop": "整理布局",
+      "orb-action-reset-recommended-sizes": "推荐尺寸",
+      "orb-action-toggle-hide-all": "隐藏卡片",
+      "orb-action-open-settings": "设置中心",
+    };
+
+    for (const [testId, label] of Object.entries(expectedLabels)) {
+      const btn = screen.getByTestId(testId);
+      expect(btn).toHaveTextContent(label);
+      expect(btn.querySelector("svg")).not.toBeNull();
+    }
+    expect(panel.textContent).not.toContain("•••");
+  });
+});
+
+describe("CardSettingsModal 智能侧边定位算法", () => {
+  it("优先停靠在卡片右侧外沿，右侧不足时自动翻转至左侧，窄屏时居中且不出界", () => {
+    const panel = { width: 348, height: 420 };
+    const desktop = { width: 1440, height: 900 };
+
+    // 1. 左侧卡片 -> 优先右侧停靠
+    const rightSide = computeCardSettingsPlacement(
+      { left: 24, top: 80, right: 444, bottom: 560, width: 420, height: 480 },
+      panel,
+      desktop,
+    );
+    expect(rightSide.side).toBe("right");
+    expect(rightSide.left).toBe(456);
+    expect(rightSide.top).toBe(80);
+
+    // 2. 右侧卡片 -> 右侧空间不足，自动翻转至卡片左侧
+    const leftSide = computeCardSettingsPlacement(
+      { left: 1000, top: 600, right: 1400, bottom: 880, width: 400, height: 280 },
+      panel,
+      desktop,
+    );
+    expect(leftSide.side).toBe("left");
+    expect(leftSide.left).toBe(1000 - 12 - 348);
+    expect(leftSide.top).toBeLessThanOrEqual(900 - 420 - 14);
+
+    // 3. 窄屏抽屉 -> 居中显示并限制在安全边距内
+    const narrow = computeCardSettingsPlacement(
+      { left: 16, top: 40, right: 384, bottom: 440, width: 368, height: 400 },
+      panel,
+      { width: 420, height: 700 },
+    );
+    expect(narrow.side).toBe("center");
+    expect(narrow.left).toBeGreaterThanOrEqual(14);
+    expect(narrow.left + panel.width).toBeLessThanOrEqual(420 - 14);
   });
 });
 

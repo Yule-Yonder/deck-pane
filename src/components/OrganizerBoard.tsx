@@ -4,13 +4,11 @@ import {
   Check,
   ChevronDown,
   GripVertical,
-  Image as ImageIcon,
   Pencil,
   Scan,
   Trash2,
   X,
 } from "lucide-react";
-import { AreaBackground, WallpaperEditor } from "./OrganizerWallpaper";
 import type { DesktopShortcut } from "../shared/ipc";
 import {
   alignOrganizerRect,
@@ -115,14 +113,12 @@ function dropTarget(root: HTMLElement, x: number, y: number): TileTarget | null 
 function AreaTitle({
   area,
   editing,
-  onWallpaper,
   onRename,
   onRemove,
   onMove,
 }: {
   area: OrganizerArea;
   editing: boolean;
-  onWallpaper: () => void;
   onRename: (name: string) => void;
   onRemove: () => void;
   onMove: (event: PointerEvent) => void;
@@ -184,14 +180,6 @@ function AreaTitle({
           <button
             type="button"
             className="td-surface-hover rounded p-1"
-            title="设置分区壁纸"
-            onClick={onWallpaper}
-          >
-            <ImageIcon size={12} />
-          </button>
-          <button
-            type="button"
-            className="td-surface-hover rounded p-1"
             title="重命名分区"
             onClick={() => setMode("rename")}
           >
@@ -241,8 +229,6 @@ export function OrganizerBoard({
   const [preview, setPreview] = useState<Preview | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
-  const [wallpaperId, setWallpaperId] = useState<string>();
-  const wallpaperArea = layout.areas.find((area) => area.id === wallpaperId);
   const initialized = useRef(false);
   useEffect(() => {
     if (value != null || initialized.current || !items.length || !canvas.current) return;
@@ -567,9 +553,7 @@ export function OrganizerBoard({
                 className="organizer-zone td-surface-item absolute rounded-xl flex flex-col p-1.5"
                 style={position(area)}
               >
-                {area.wallpaper && <AreaBackground wallpaper={area.wallpaper} />}
                 <AreaTitle
-                  onWallpaper={() => setWallpaperId(area.id)}
                   key={String(editing)}
                   area={area}
                   editing={editing}
@@ -647,17 +631,6 @@ export function OrganizerBoard({
         aria-hidden="true"
         className="organizer-drag-label truncate max-w-[65%]"
       />
-      {wallpaperArea && (
-        <WallpaperEditor
-          key={wallpaperArea.id}
-          area={wallpaperArea}
-          onClose={() => setWallpaperId(undefined)}
-          onApply={(wallpaper) => {
-            updateArea(wallpaperArea.id, { wallpaper });
-            setWallpaperId(undefined);
-          }}
-        />
-      )}
     </div>
   );
 }

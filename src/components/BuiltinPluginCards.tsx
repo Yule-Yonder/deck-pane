@@ -2,23 +2,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {
+  Box,
   Check,
+  Columns2,
   FilePlus,
   FolderPlus,
-  Image as ImageIcon,
+  Layers,
+  LayoutDashboard,
   LayoutGrid,
+  List,
   Pencil,
   Plus,
   RefreshCw,
   Rows3,
-  SlidersHorizontal,
+  Settings,
   Sparkles,
 } from "lucide-react";
 import {
   METRO_TONE_RGB,
+  ORGANIZER_FLOW_PRESETS,
   ORGANIZER_FLOW_SIZE_RANGE,
+  ORGANIZER_GRID_PRESETS,
   ORGANIZER_GRID_SIZE_RANGE,
   clampOrganizerTileSize,
+  isShellNamespacePath,
   resolveFlowTileMetrics,
   resolveGridTileMetrics,
   resolveShortcutTileVisual,
@@ -26,17 +33,16 @@ import {
 import { MetroTileIcon } from "./MetroTileIcon";
 import { OrganizerBoard } from "./OrganizerBoard";
 import { OrganizerOrbit } from "./OrganizerOrbit";
-import { OrbitBackground, WallpaperEditor } from "./OrganizerWallpaper";
-import { OrganizerPersonalization } from "./OrganizerPersonalization";
-import { readOrbitStyle, readWallpaper } from "../shared/organizerLayout";
-import { OrganizerRecommendations } from "./OrganizerRecommendations";
 import {
-  classifyShortcuts,
   MIN_WIDTH,
+  ORBIT_STYLES,
+  classifyShortcuts,
+  readOrbitStyle,
   readOrganizerLayout,
   renameOrganizerLayoutPath,
 } from "../shared/organizerLayout";
-import type { ShortcutSize } from "../shared/organizerLayout";
+import type { OrbitStyle, ShortcutSize } from "../shared/organizerLayout";
+import { OrganizerRecommendations } from "./OrganizerRecommendations";
 import { CardSettingsModal } from "./CardSettingsModal";
 import { ModalPortal } from "./ModalPortal";
 import {
@@ -56,6 +62,7 @@ import {
 import type { DesktopNewTemplate } from "../shared/ipc";
 import {
   openDeckContextMenu,
+  openNativeShellContextMenu,
   splitEditableFileName,
   validateLocalFileName,
 } from "../shared/nativeContextMenu";
@@ -91,10 +98,7 @@ import type { DesktopShortcut } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { QuickCommandResult } from "../shared/ipc";
 import type { QuickCommandShell } from "../shared/ipc";
-import type { CardInstance } from "../shared/types";
-import type { DesktopRect } from "../shared/types";
-import type { SchemaField } from "../shared/types";
-import type { TodoEntry } from "../shared/types";
+import type { CardInstance, DesktopRect, SchemaField, TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
 import type { Recurrence } from "../shared/reminderTypes";
 import {
@@ -209,12 +213,13 @@ export function DesktopOrganizerNativeCard({
   card,
   singleClickOpen = false,
   onUpdateCard,
-  onSplitOrganizer,
   compactVariant = false,
   settingsOpen = false,
   onCloseSettings,
   settingsSchema,
   createMenuRequest,
+  refreshSeq = 0,
+  onNonEmptyKindsChange,
   onModalOpenChange,
 }: {
   card: CardInstance;
@@ -227,6 +232,10 @@ export function DesktopOrganizerNativeCard({
   settingsSchema?: Record<string, SchemaField>;
   /** 标题栏「+ 新建」按钮触发坐标请求（seq 变化时弹出新建菜单） */
   createMenuRequest?: { seq: number; x: number; y: number } | null;
+  /** 外部「⋯」菜单触发的手工刷新序号 */
+  refreshSeq?: number;
+  /** 向上报告当前非空分类列表，供标题栏「⋯」菜单决定是否显示「按分类拆分为独立卡片」 */
+  onNonEmptyKindsChange?: (kinds: string[]) => void;
   onModalOpenChange?: (open: boolean) => void;
 }) {
   const launching = useRef(false);
@@ -239,17 +248,13 @@ export function DesktopOrganizerNativeCard({
         : true;
   const tileView: OrganizerTileView = cfg.tileView === "grid" ? "grid" : "flow";
   const [recommending, setRecommending] = useState(false);
-  const [personalizing, setPersonalizing] = useState(false);
-  const closePersonalization = () => {
-    setPersonalizing(false);
-  };
+  const lastRefreshSeqRef = useRef(refreshSeq);
   const container = useRef<HTMLDivElement>(null);
   const mode = cfg.organizerMode === "custom" || cfg.organizerMode === "orbit"
     ? cfg.organizerMode : "auto";
   const custom = mode === "custom";
   const orbit = mode === "orbit";
   const orbitStyle = readOrbitStyle(cfg.orbitStyle);
-  const [editingBackground, setEditingBackground] = useState(false);
   const layout = useMemo(() => readOrganizerLayout(cfg.organizerLayout), [cfg.organizerLayout]);
   const [boardEditing, setBoardEditing] = useState(
     () => custom && !layout.areas.length && !layout.loose.length,
@@ -411,8 +416,9 @@ export function DesktopOrganizerNativeCard({
     }
   };
 
-  const handleToggleTileView = () => {
-    updateOrganizer({ tileView: tileView === "flow" ? "grid" : "flow" });
+  const handleSelectTileView = (next: OrganizerTileView) => {
+    if (next === tileView) return;
+    updateOrganizer({ tileView: next });
   };
 
   // 按需加载并缓存本机桌面新建模板（仅首次点击新建/空白右键时查询，启动 0 开销）
@@ -546,6 +552,15 @@ export function DesktopOrganizerNativeCard({
     },
     [ensureDesktopNewTemplates, handleQuickCreateFromTemplate, loadShortcuts],
   );
+
+  // 响应标题栏「⋯」菜单的手动刷新触发
+  useEffect(() => {
+    if (refreshSeq === lastRefreshSeqRef.current) {
+      return;
+    }
+    lastRefreshSeqRef.current = refreshSeq;
+    void loadShortcuts();
+  }, [refreshSeq, loadShortcuts]);
 
   // 响应标题栏「+」按钮的坐标触发
   useEffect(() => {
@@ -809,6 +824,11 @@ export function DesktopOrganizerNativeCard({
       padding: "6px 4px",
     } as CSSProperties;
 
+    const isSystemApp = item.scope === "system" || isShellNamespacePath(item.path);
+    const tileTooltip = isSystemApp
+      ? `系统应用 · ${item.name}（${singleClickOpen ? "单击打开" : "双击打开"}）`
+      : `${item.path}（${singleClickOpen ? "单击打开" : "双击打开"}）`;
+
     return (
       <button
         key={`${kind}-${item.path}`}
@@ -819,12 +839,72 @@ export function DesktopOrganizerNativeCard({
         data-metro-view={isIconOnly ? "icon-only" : tileView}
         data-metro-size={String(metrics.minWidth)}
         style={isIconOnly && !custom && !orbit ? iconOnlyTileStyle : tileStyle}
-        title={`${item.path}（${singleClickOpen ? "单击打开" : "双击打开"}）`}
+        title={tileTooltip}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
           selectTileElement(e.currentTarget);
           setErrorMsg(null);
+          if (isSystemApp) {
+            if (e.shiftKey) {
+              void openNativeShellContextMenu(item.path, { extended: true })
+                .then((res) => {
+                  if (res.invoked) {
+                    window.setTimeout(() => void loadShortcuts(), 300);
+                  }
+                })
+                .catch((err) => {
+                  setErrorMsg(
+                    `打开「${item.name}」系统菜单失败：${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  );
+                });
+              return;
+            }
+            openDeckContextMenu({
+              kind: "custom",
+              title: item.name,
+              subtitle: "Windows 系统应用",
+              badge: "SYS",
+              iconKind: "folder",
+              x: e.clientX,
+              y: e.clientY,
+              actions: [
+                {
+                  id: "system-open",
+                  label: "打开",
+                  shortcut: "Enter",
+                  icon: "open",
+                  primary: true,
+                  onSelect: () => handleOpenShortcut(item, kind),
+                },
+                {
+                  id: "system-native-menu",
+                  label: "系统原生菜单（属性 / 管理）",
+                  shortcut: "Shift+右键",
+                  icon: "shield",
+                  onSelect: async () => {
+                    try {
+                      const res = await openNativeShellContextMenu(item.path, {
+                        extended: false,
+                      });
+                      if (res.invoked) {
+                        window.setTimeout(() => void loadShortcuts(), 300);
+                      }
+                    } catch (err) {
+                      setErrorMsg(
+                        `打开「${item.name}」系统菜单失败：${
+                          err instanceof Error ? err.message : String(err)
+                        }`,
+                      );
+                    }
+                  },
+                },
+              ],
+            });
+            return;
+          }
           openDeckContextMenu({
             kind: "local-path",
             path: item.path,
@@ -1058,99 +1138,97 @@ export function DesktopOrganizerNativeCard({
     [grouped],
   );
 
-  const schemaHasHideIcons = Boolean(
-    settingsSchema &&
-      ("hideSystemIcons" in settingsSchema ||
-        "hideSystemDesktopIcons" in settingsSchema),
-  );
+  useEffect(() => {
+    onNonEmptyKindsChange?.([...nonEmptyGroupKinds]);
+  }, [nonEmptyGroupKinds, onNonEmptyKindsChange]);
 
-  // 原顶部常驻整理工具栏全部收敛进「卡片设置」弹窗，保持卡片正文顶部清爽无冗余控件
+  // 隐藏系统桌面图标已统一收敛进第三区「桌面接管」，从 schema 中过滤避免出现重复盒子
+  const filteredSettingsSchema = useMemo(() => {
+    if (!settingsSchema) return undefined;
+    const entries = Object.entries(settingsSchema).filter(
+      ([key]) => key !== "hideSystemIcons" && key !== "hideSystemDesktopIcons",
+    );
+    return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+  }, [settingsSchema]);
+
+  const isIconOnlyMode = isIconOnly && !custom && !orbit;
+  const activeSizeView: OrganizerTileView =
+    isIconOnlyMode || tileView === "grid" ? "grid" : "flow";
+  const activeSizePresets =
+    activeSizeView === "grid" ? ORGANIZER_GRID_PRESETS : ORGANIZER_FLOW_PRESETS;
+  const activeSizeValue =
+    activeSizeView === "grid" ? resolvedTileSize.grid : resolvedTileSize.flow;
+
+  const modeHintText =
+    mode === "auto"
+      ? "按类型自动归类"
+      : mode === "custom"
+        ? "卡内自由画框分区"
+        : "立体 3D 轮播分区";
+
+  const handleSelectSizePreset = (value: number) => {
+    if (value === activeSizeValue) return;
+    const nextSize = clampOrganizerTileSize(
+      activeSizeView === "grid"
+        ? { ...resolvedTileSize, grid: value }
+        : { ...resolvedTileSize, flow: value },
+    );
+    onUpdateCardRef.current({
+      ...cardRef.current,
+      tileSize: nextSize,
+    });
+  };
+
+  // 精简卡片设置：保留 3D 切换与核心样式，移除背景图、连续滑杆与冗余提示
   const settingsExtraContent = (
-    <div className="rounded-xl border td-border-soft td-surface-item p-2.5 space-y-2.5">
-      {!schemaHasHideIcons && (
-        <label
-          className="flex items-center justify-between gap-2 text-xs cursor-pointer select-none"
-          title="隐藏系统桌面图标"
-        >
-          <span>隐藏系统桌面图标</span>
-          <input
-            type="checkbox"
-            aria-label="隐藏系统桌面图标"
-            checked={hideSystemIcons}
-            onChange={(e) => void handleToggleIcons(e.target.checked)}
-            className="td-switch"
-          />
-        </label>
-      )}
-
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[0.6875rem] font-medium text-[var(--td-text-secondary)]">
-          排列视图
-        </span>
-        <button
-          type="button"
-          data-testid="organizer-view-toggle"
-          title={tileView === "flow" ? "切换为 WP 方格磁贴墙" : "切换为高密度磁贴流"}
-          aria-label={tileView === "flow" ? "方格墙" : "磁贴流"}
-          onClick={handleToggleTileView}
-          className="td-surface-tab inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[0.6875rem] cursor-pointer"
-        >
-          {tileView === "flow" ? <LayoutGrid size={13} /> : <Rows3 size={13} />}
-          <span>{tileView === "flow" ? "方格墙" : "磁贴流"}</span>
-        </button>
-      </div>
-
-      <div className="space-y-1.5">
-        <div className="text-[0.625rem] text-[var(--td-text-muted)]">
-          整理与布局
+    <div className="space-y-2.5 text-xs">
+      {/* 第一区：展示模式（3 选 1 即时切换 + 极简模式联动） */}
+      <div className="td-settings-section rounded-xl p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[0.6875rem] font-semibold text-[var(--td-text-primary)]">
+            展示模式
+          </span>
+          <span className="text-[0.625rem] text-[var(--td-text-muted)]">
+            {modeHintText}
+          </span>
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
-            aria-haspopup="dialog"
-            aria-expanded={personalizing}
-            onClick={() => {
-              onCloseSettings?.();
-              setPersonalizing(true);
-            }}
-          >
-            <SlidersHorizontal size={13} />
-            <span>个性化</span>
-          </button>
-          <button
-            type="button"
-            className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
-            aria-label="自动布局"
-            title="自动布局 · 按用途生成分区"
-            onClick={() => {
-              onCloseSettings?.();
-              setRecommending(true);
-            }}
-          >
-            <Sparkles size={13} />
-            <span>自动布局</span>
-          </button>
-          {orbit && (
+        <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="展示模式">
+          {(
+            [
+              { id: "auto", label: "分类列表", icon: <List size={14} strokeWidth={1.9} /> },
+              { id: "custom", label: "自由分区", icon: <LayoutDashboard size={14} strokeWidth={1.9} /> },
+              { id: "orbit", label: "3D 轮播", icon: <Box size={14} strokeWidth={1.9} /> },
+            ] as const
+          ).map((opt) => {
+            const active = mode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`organizer-mode-${opt.id}`}
+                aria-pressed={active}
+                data-active={active ? "true" : "false"}
+                onClick={() => {
+                  if (mode === opt.id) return;
+                  if (opt.id !== "custom") setBoardEditing(false);
+                  updateOrganizer({ organizerMode: opt.id });
+                }}
+                className="td-surface-tab flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[0.6875rem] font-medium cursor-pointer transition-colors"
+              >
+                {opt.icon}
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 自由分区快捷工具 */}
+        {custom && (
+          <div className="grid grid-cols-2 gap-1.5 pt-2 border-t td-border-subtle">
             <button
               type="button"
-              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
-              aria-label="背景"
-              title="设置 3D 整卡背景"
-              onClick={() => {
-                onCloseSettings?.();
-                setEditingBackground(true);
-              }}
-            >
-              <ImageIcon size={13} />
-              <span>背景</span>
-            </button>
-          )}
-          {custom && (
-            <button
-              type="button"
-              data-active={boardEditing}
-              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+              data-active={boardEditing ? "true" : "false"}
+              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[0.6875rem] font-medium cursor-pointer"
               onClick={() => {
                 setBoardEditing((prev) => !prev);
                 onCloseSettings?.();
@@ -1159,46 +1237,147 @@ export function DesktopOrganizerNativeCard({
               {boardEditing ? <Check size={13} /> : <Pencil size={13} />}
               <span>{boardEditing ? "完成编辑" : "编辑分区"}</span>
             </button>
-          )}
-          {onSplitOrganizer && !lockedKind && nonEmptyGroupKinds.length >= 2 && (
             <button
               type="button"
-              data-testid="organizer-split-partitions"
-              title="按分类拆分为多张独立可折叠分区卡片"
+              aria-label="智能分组"
+              title="按名称与文件类型自动生成自由分区"
+              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[0.6875rem] font-medium cursor-pointer"
               onClick={() => {
                 onCloseSettings?.();
-                onSplitOrganizer(card, [...nonEmptyGroupKinds]);
+                setRecommending(true);
               }}
-              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
             >
-              <span>拆分区</span>
+              <Sparkles size={13} />
+              <span>智能分组</span>
             </button>
-          )}
-          {lockedKind && (
-            <button
-              type="button"
-              title="恢复显示全部分类"
-              onClick={() => {
-                updateOrganizer({ categoryFilter: undefined });
-                onCloseSettings?.();
-              }}
-              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] cursor-pointer"
+          </div>
+        )}
+
+        {/* 3D 轮播：仅保留清爽的 1 行形态切换，通透沿用全局毛玻璃主题 */}
+        {orbit && (
+          <div className="space-y-1.5 pt-2 border-t td-border-subtle">
+            <div className="text-[0.625rem] text-[var(--td-text-muted)]">
+              3D 切换形态
+            </div>
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="3D 切换形态">
+              {(Object.keys(ORBIT_STYLES) as OrbitStyle[]).map((styleKey) => {
+                const active = orbitStyle === styleKey;
+                return (
+                  <button
+                    key={styleKey}
+                    type="button"
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    onClick={() => updateOrganizer({ orbitStyle: styleKey })}
+                    className="td-surface-tab py-1.5 px-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+                  >
+                    {ORBIT_STYLES[styleKey]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 第二区：排列样式与尺寸（双态分段器 + 4 档预设，零滑杆零假预览） */}
+      <div className="td-settings-section rounded-xl p-3 space-y-2.5">
+        {isIconOnlyMode ? (
+          <div className="px-2.5 py-1.5 rounded-xl td-settings-accent-badge text-[0.625rem] leading-relaxed">
+            当前主题使用纯图标网格，可直接选择下方尺寸档位。
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <span className="block text-[0.6875rem] font-semibold text-[var(--td-text-primary)]">
+              排列样式
+            </span>
+            <div
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl td-surface-hover"
+              role="group"
+              aria-label="排列视图"
             >
-              <span>恢复全类</span>
-            </button>
-          )}
-          <button
-            type="button"
-            title="刷新桌面文件"
-            aria-label={loading ? "扫描中" : "刷新"}
-            onClick={() => void loadShortcuts()}
-            disabled={loading}
-            className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] disabled:opacity-60 cursor-pointer"
-          >
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
-            <span>{loading ? "扫描中" : "刷新"}</span>
-          </button>
+              <button
+                type="button"
+                data-testid="organizer-view-flow"
+                aria-pressed={tileView === "flow"}
+                data-active={tileView === "flow" ? "true" : "false"}
+                onClick={() => handleSelectTileView("flow")}
+                className="td-surface-tab flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+              >
+                <Rows3 size={13} />
+                <span>磁贴流</span>
+              </button>
+              <button
+                type="button"
+                data-testid="organizer-view-grid"
+                aria-pressed={tileView === "grid"}
+                data-active={tileView === "grid" ? "true" : "false"}
+                onClick={() => handleSelectTileView("grid")}
+                className="td-surface-tab flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+              >
+                <LayoutGrid size={13} />
+                <span>方格墙</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <span className="block text-[0.6875rem] font-semibold text-[var(--td-text-primary)]">
+            图标尺寸
+          </span>
+          <div className="grid grid-cols-4 gap-1" role="group" aria-label="图标尺寸">
+            {(() => {
+              // 兼容历史滑杆保存的非预设数值：高亮距离最近的档位，避免 4 个按钮全不亮
+              const activePresetValue = activeSizePresets.reduce((best, item) =>
+                Math.abs(item.value - activeSizeValue) <
+                Math.abs(best.value - activeSizeValue)
+                  ? item
+                  : best,
+              ).value;
+              return activeSizePresets.map((preset) => {
+                const active = activePresetValue === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    data-testid={`tile-${activeSizeView}-preset-${preset.value}`}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    onClick={() => handleSelectSizePreset(preset.value)}
+                    className="td-surface-tab py-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                );
+              });
+            })()}
+          </div>
         </div>
+      </div>
+
+      {/* 第三区：桌面接管（单行开关） */}
+      <div className="td-settings-section rounded-xl p-3">
+        <label
+          className="flex items-center justify-between gap-2.5 text-xs cursor-pointer select-none"
+          title="隐藏系统桌面图标"
+        >
+          <div className="min-w-0">
+            <div className="font-medium text-[var(--td-text-primary)]">
+              隐藏系统桌面图标
+            </div>
+            <div className="text-[0.625rem] text-[var(--td-text-muted)]">
+              开启后由本卡片接管桌面图标
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            aria-label="隐藏系统桌面图标"
+            checked={hideSystemIcons}
+            onChange={(e) => void handleToggleIcons(e.target.checked)}
+            className="td-switch"
+          />
+        </label>
       </div>
     </div>
   );
@@ -1328,44 +1507,12 @@ export function DesktopOrganizerNativeCard({
       {settingsOpen && onCloseSettings && (
         <CardSettingsModal
           card={card}
-          schema={settingsSchema}
-          withTileSize
+          schema={filteredSettingsSchema}
+          withTileSize={false}
           extraContent={settingsExtraContent}
           onClose={onCloseSettings}
           onChange={(patch) => {
-            const nextHide = patch.pluginConfig?.hideSystemIcons;
-            if (typeof nextHide === "boolean" && nextHide !== hideSystemIcons) {
-              void setDesktopIconsHidden(nextHide).catch((err) => {
-                setErrorMsg(
-                  err instanceof Error ? err.message : "切换桌面图标显示状态失败",
-                );
-              });
-            }
             onUpdateCard({ ...cardRef.current, ...patch });
-          }}
-        />
-      )}
-      {personalizing && (
-        <OrganizerPersonalization
-          mode={mode}
-          style={orbitStyle}
-          onClose={closePersonalization}
-          onApply={(nextMode, style) => {
-            const changeStyle = nextMode === "orbit" && style !== orbitStyle;
-            if (nextMode !== mode || changeStyle) {
-              updateOrganizer({ organizerMode: nextMode, ...(changeStyle && { orbitStyle: style }) });
-            }
-            closePersonalization();
-          }}
-        />
-      )}
-      {orbit && editingBackground && (
-        <WallpaperEditor
-          background={readWallpaper(cfg.orbitBackground, true)}
-          onClose={() => setEditingBackground(false)}
-          onApply={(orbitBackground) => {
-            updateOrganizer({ orbitBackground });
-            setEditingBackground(false);
           }}
         />
       )}
@@ -3235,6 +3382,15 @@ export function BuiltinPluginCard({
     x: number;
     y: number;
   } | null>(null);
+  const [organizerRefreshSeq, setOrganizerRefreshSeq] = useState(0);
+  const [organizerNonEmptyKinds, setOrganizerNonEmptyKinds] = useState<string[]>([]);
+  const handleOrganizerNonEmptyKindsChange = useCallback((next: string[]) => {
+    setOrganizerNonEmptyKinds((prev) =>
+      prev.length === next.length && prev.every((item, idx) => item === next[idx])
+        ? prev
+        : next,
+    );
+  }, []);
 
   const cardType = plugin.manifest.contributes.cardTypes?.find(
     (ct) => ct.typeId === card.pluginTypeId,
@@ -3245,9 +3401,6 @@ export function BuiltinPluginCard({
   // 磁贴类卡片即使没有 configSchema，也要提供设置入口来调磁贴尺寸
   const supportsTileSize = card.pluginTypeId === "desktop-organizer";
   const hasSettings = hasSchema || supportsTileSize;
-  const background = supportsTileSize && card.pluginConfig?.organizerMode === "orbit"
-    ? readWallpaper(card.pluginConfig.orbitBackground, true)
-    : undefined;
 
   useEffect(() => {
     onModalOpenChange?.(configOpen || organizerCreateModalOpen);
@@ -3271,6 +3424,8 @@ export function BuiltinPluginCard({
             onCloseSettings={() => setConfigOpen(false)}
             settingsSchema={hasSchema ? cardType?.configSchema : undefined}
             createMenuRequest={organizerCreateMenuReq}
+            refreshSeq={organizerRefreshSeq}
+            onNonEmptyKindsChange={handleOrganizerNonEmptyKindsChange}
             onModalOpenChange={setOrganizerCreateModalOpen}
           />
         );
@@ -3320,7 +3475,69 @@ export function BuiltinPluginCard({
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
-        background={background && <OrbitBackground wallpaper={background} />}
+        extraMenuActions={
+          supportsTileSize
+            ? (closeMenu) => {
+                const locked =
+                  typeof card.pluginConfig?.categoryFilter === "string" &&
+                  card.pluginConfig.categoryFilter.length > 0;
+                const canSplit =
+                  variant === "desktop" &&
+                  Boolean(onSplitOrganizer) &&
+                  !locked &&
+                  organizerNonEmptyKinds.length >= 2;
+                return (
+                  <>
+                    <div className="my-1 border-t td-border-subtle" />
+                    {canSplit && onSplitOrganizer && (
+                      <button
+                        type="button"
+                        data-testid="organizer-split-partitions"
+                        onClick={() => {
+                          closeMenu();
+                          onSplitOrganizer(card, [...organizerNonEmptyKinds]);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover flex items-center gap-1.5 text-[var(--td-accent)] font-medium"
+                      >
+                        <Columns2 size={13} />
+                        <span>按分类拆分为独立卡片</span>
+                      </button>
+                    )}
+                    {locked && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMenu();
+                          onUpdateCard({
+                            ...card,
+                            pluginConfig: {
+                              ...(card.pluginConfig ?? {}),
+                              categoryFilter: undefined,
+                            },
+                          });
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover flex items-center gap-1.5"
+                      >
+                        <Layers size={13} />
+                        <span>恢复显示全部分类</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeMenu();
+                        setOrganizerRefreshSeq((prev) => prev + 1);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover flex items-center gap-1.5"
+                    >
+                      <RefreshCw size={13} />
+                      <span>刷新桌面项目</span>
+                    </button>
+                  </>
+                );
+              }
+            : undefined
+        }
         extraHeaderActions={
           supportsTileSize || hasSettings ? (
             <div className="flex items-center gap-1">
@@ -3352,9 +3569,9 @@ export function BuiltinPluginCard({
                     e.stopPropagation();
                     setConfigOpen(true);
                   }}
-                  className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
+                  className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)] cursor-pointer"
                 >
-                  ⚙
+                  <Settings size={13} strokeWidth={2} aria-hidden="true" />
                 </button>
               )}
             </div>

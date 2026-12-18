@@ -177,6 +177,7 @@ export function resolveGridTileMetrics(
 
 export type MetroTileTone =
   | "app"
+  | "system"
   | "script"
   | "folder"
   | "url"
@@ -191,7 +192,7 @@ export type MetroTileTone =
   | "note"
   | "vault";
 
-export type MetroIconKind = MetroTileTone;
+export type MetroIconKind = MetroTileTone | "recycle-bin";
 
 export type MetroTileShape = "tile" | "folder" | "file";
 
@@ -208,6 +209,7 @@ export interface MetroTileVisual {
 /** 现代柔和语义色板（RGB 三元组，用于淡微光底色、图标框与胶囊徽标） */
 export const METRO_TONE_RGB: Record<MetroTileTone, string> = {
   app: "59 130 246",
+  system: "14 165 233",
   script: "99 102 241",
   folder: "217 119 6",
   url: "14 165 233",
@@ -367,8 +369,24 @@ export function classifyFileByExtension(ext: string): {
   };
 }
 
+/** Windows 回收站 CLSID */
+export const RECYCLE_BIN_CLSID = "{645FF040-5081-101B-9F08-00AA002F954E}";
+
+/** 判断路径是否为 Windows Shell 系统虚拟命名空间路径（如 `shell:::{645FF040-...}`） */
+export function isShellNamespacePath(path?: string | null): boolean {
+  const trimmed = (path ?? "").trim();
+  return /^(?:shell:::|::)\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$/.test(
+    trimmed,
+  );
+}
+
+/** 判断快捷方式项是否为系统回收站 */
+export function isRecycleBinShortcut(item: Pick<DesktopShortcut, "path">): boolean {
+  return (item.path ?? "").toUpperCase().includes(RECYCLE_BIN_CLSID);
+}
+
 /**
- * 解析桌面快捷整理磁贴（应用、网页、文件夹、文件）的 Metro 视觉参数
+ * 解析桌面快捷整理磁贴（应用、系统应用、网页、文件夹、文件）的 Metro 视觉参数
  */
 export function resolveShortcutTileVisual(
   item: DesktopShortcut,
@@ -376,6 +394,20 @@ export function resolveShortcutTileVisual(
   const ext = extractExtension(item.path || item.name);
 
   if (item.kind === "app") {
+    if (item.scope === "system" || isShellNamespacePath(item.path)) {
+      const iconKind: MetroIconKind = isRecycleBinShortcut(item)
+        ? "recycle-bin"
+        : "system";
+      return {
+        tone: "system",
+        rgb: METRO_TONE_RGB.system,
+        badge: "SYS",
+        categoryLabel: "系统",
+        metaText: "系统应用",
+        iconKind,
+        shape: "tile",
+      };
+    }
     const isScript = SCRIPT_EXTENSIONS.has(ext);
     const tone: MetroTileTone = isScript ? "script" : "app";
     const categoryLabel = isScript ? "脚本" : "应用";

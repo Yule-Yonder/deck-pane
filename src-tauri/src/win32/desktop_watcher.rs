@@ -236,7 +236,7 @@ impl Drop for DesktopWatcherHandle {
     }
 }
 
-/// 启动当前用户桌面与公共桌面的低占用实时自发现监听器
+/// 启动当前用户桌面与公共桌面的低占用实时自发现监听器（包含回收站等系统桌面应用）
 pub fn start_desktop_watcher<F>(
     icon_cache_dir: PathBuf,
     on_change: F,
@@ -245,23 +245,47 @@ where
     F: Fn(DesktopShortcutsChangedPayload) + Send + 'static,
 {
     let (user_desktop, public_desktop) = resolve_desktop_dirs();
-    start_desktop_watcher_for_dirs(
+    start_desktop_watcher_for_dirs_inner(
         user_desktop,
         public_desktop,
         icon_cache_dir,
         DEFAULT_DEBOUNCE_WINDOW,
         DEFAULT_MAX_DEBOUNCE_WAIT,
+        true,
         on_change,
     )
 }
 
-/// 在指定目录集合上启动实时自发现监听器（支持测试注入临时目录与防抖参数）
+/// 在指定目录集合上启动实时自发现监听器（支持测试注入临时目录与防抖参数，默认不附带系统图标）
 pub fn start_desktop_watcher_for_dirs<F>(
     user_desktop: Option<PathBuf>,
     public_desktop: Option<PathBuf>,
     icon_cache_dir: PathBuf,
     debounce: Duration,
     max_wait: Duration,
+    on_change: F,
+) -> Result<DesktopWatcherHandle, String>
+where
+    F: Fn(DesktopShortcutsChangedPayload) + Send + 'static,
+{
+    start_desktop_watcher_for_dirs_inner(
+        user_desktop,
+        public_desktop,
+        icon_cache_dir,
+        debounce,
+        max_wait,
+        false,
+        on_change,
+    )
+}
+
+fn start_desktop_watcher_for_dirs_inner<F>(
+    user_desktop: Option<PathBuf>,
+    public_desktop: Option<PathBuf>,
+    icon_cache_dir: PathBuf,
+    debounce: Duration,
+    max_wait: Duration,
+    include_system_icons: bool,
     on_change: F,
 ) -> Result<DesktopWatcherHandle, String>
 where
@@ -275,6 +299,7 @@ where
             icon_cache_dir,
             debounce,
             max_wait,
+            include_system_icons,
             on_change,
         )
     }
@@ -286,6 +311,7 @@ where
             icon_cache_dir,
             debounce,
             max_wait,
+            include_system_icons,
             on_change,
         );
         Ok(DesktopWatcherHandle { thread: None })
@@ -299,6 +325,7 @@ fn start_desktop_watcher_win32<F>(
     icon_cache_dir: PathBuf,
     debounce: Duration,
     max_wait: Duration,
+    include_system_icons: bool,
     on_change: F,
 ) -> Result<DesktopWatcherHandle, String>
 where
@@ -520,10 +547,11 @@ where
                     *first = None;
                     *last = None;
 
-                    let shortcuts = shell_ops::scan_desktop_shortcuts_with_icon_cache(
+                    let shortcuts = shell_ops::scan_desktop_shortcuts_with_options(
                         user_desktop.as_deref(),
                         public_desktop.as_deref(),
-                        &icon_cache_dir,
+                        Some(&icon_cache_dir),
+                        include_system_icons,
                     );
                     if should_emit_snapshot(snapshot.as_deref(), &shortcuts, &renames) {
                         *snapshot = Some(shortcuts.clone());

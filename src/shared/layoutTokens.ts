@@ -2,6 +2,13 @@
 // 所有自动布局、拖拽/缩放吸附、空位查找与分辨率迁移必须从此处取值，禁止散落硬编码间距或边距。
 import type { CardInstance, DesktopRect } from "./types";
 
+/** 判断卡片当前是否应在边缘抽屉中显示（桌面快捷整理卡默认不在抽屉中显示） */
+export function isCardShownInDrawer(
+  card: Pick<CardInstance, "hiddenInDrawer" | "pluginTypeId">,
+): boolean {
+  return !(card.hiddenInDrawer ?? card.pluginTypeId === "desktop-organizer");
+}
+
 /** 卡片间唯一安全间距（px） */
 export const GAP = 16;
 

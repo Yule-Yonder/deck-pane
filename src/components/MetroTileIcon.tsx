@@ -9,10 +9,12 @@ import {
   FileText,
   Folder,
   Globe,
+  Monitor,
   Presentation,
   ShieldCheck,
   StickyNote,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import type { MetroIconKind } from "../shared/metroTileStyle";
 
@@ -40,6 +42,10 @@ export function MetroTileIcon({
   switch (kind) {
     case "app":
       return <AppWindow {...sharedProps} />;
+    case "system":
+      return <Monitor {...sharedProps} />;
+    case "recycle-bin":
+      return <Trash2 {...sharedProps} />;
     case "script":
       return <Terminal {...sharedProps} />;
     case "folder":

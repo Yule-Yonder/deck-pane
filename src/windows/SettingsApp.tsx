@@ -12,6 +12,7 @@ import { exportBackupJson, isTauriRuntime, openDataDir } from "../shared/ipc";
 import { getAdjacentEdges } from "../shared/ipc";
 import { listPlugins } from "../shared/ipc";
 import { listenCardsUpdated } from "../shared/ipc";
+import { isCardShownInDrawer } from "../shared/layoutTokens";
 import { listenEvent } from "../shared/ipc";
 import { listenLayoutHistoryUpdated } from "../shared/ipc";
 import { listenPluginsUpdated } from "../shared/ipc";
@@ -1229,10 +1230,7 @@ export function SettingsApp({
                   {cards
                     .filter((c) => !c.hidden)
                     .map((card) => {
-                      const shownInDrawer = !(
-                        card.hiddenInDrawer ??
-                        card.pluginTypeId === "desktop-organizer"
-                      );
+                      const shownInDrawer = isCardShownInDrawer(card);
                       return (
                         <label
                           key={card.id}
@@ -1249,7 +1247,11 @@ export function SettingsApp({
                               const nextShown = e.target.checked;
                               const nextCards = cards.map((item) =>
                                 item.id === card.id
-                                  ? { ...item, hiddenInDrawer: !nextShown }
+                                  ? {
+                                      ...item,
+                                      hiddenInDrawer: !nextShown,
+                                      pinnedInDrawer: nextShown,
+                                    }
                                   : item,
                               );
                               setCards(nextCards);
