@@ -40,11 +40,16 @@ pub enum ContextMenuAction {
     Properties,
 }
 
-/// 校验并规范化用于弹出原生右键菜单的本地文件或目录路径
+/// 校验并规范化用于弹出原生右键菜单的本地文件、目录或 Windows Shell 系统应用路径
 pub fn normalize_context_menu_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("目标路径不能为空".to_string());
+    }
+
+    // 放行严格校验通过的 Windows Shell 系统虚拟项（如回收站 shell:::{645FF040-...}），归一化为 SHParseDisplayName 原生格式 ::{CLSID}
+    if let Some(clsid) = crate::win32::shell_ops::extract_shell_clsid(trimmed) {
+        return Ok(PathBuf::from(format!("::{clsid}")));
     }
 
     let lower = trimmed.to_ascii_lowercase();
@@ -499,6 +504,9 @@ pub fn rename_local_path_sync(
     raw_new_name: &str,
 ) -> Result<RenameLocalPathResult, String> {
     let old_path = normalize_context_menu_path(raw_path)?;
+    if crate::win32::shell_ops::is_shell_namespace_path(&old_path.to_string_lossy()) {
+        return Err("系统应用不支持重命名".to_string());
+    }
     let new_name = validate_windows_file_name(raw_new_name)?;
     let parent = old_path
         .parent()
@@ -1192,8 +1200,8 @@ mod win_impl {
             let _ = GetCursorPos(&mut pt);
         }
 
-        if extended || shift_down {
-            return show_classic_shell_menu_at(hwnd, host_data, path, true, pt)
+        if extended || shift_down || shell_ops::is_shell_namespace_path(&path.to_string_lossy()) {
+            return show_classic_shell_menu_at(hwnd, host_data, path, extended || shift_down, pt)
                 .map(MenuOutcome::Done);
         }
 

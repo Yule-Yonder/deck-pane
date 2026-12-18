@@ -308,7 +308,75 @@ pub fn split_command_args(input: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-/// 判断目标路径是否应交由 Windows ShellExecuteW("open") 启动（如 .lnk、.url 及文档文件）
+/// 校验带大括号的 Windows CLSID 文本（格式：`{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`，仅允许十六进制与连字符）
+fn is_valid_clsid_braced(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 38 || bytes[0] != b'{' || bytes[37] != b'}' {
+        return false;
+    }
+    for (idx, &b) in bytes[1..37].iter().enumerate() {
+        let is_dash_pos = matches!(idx, 8 | 13 | 18 | 23);
+        if is_dash_pos {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+/// 从 `shell:::{CLSID}` 或 `::{CLSID}` 中提取受信任的规范化大写 `{CLSID}`；
+/// 仅放行 `WINDOWS_DESKTOP_SYSTEM_ICONS` 白名单内的标准桌面系统应用，其余返回 None
+pub fn extract_shell_clsid(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let clsid_slice = if lower.starts_with("shell:::") {
+        &trimmed["shell:::".len()..]
+    } else if trimmed.starts_with("::") {
+        &trimmed["::".len()..]
+    } else {
+        return None;
+    };
+    if !is_valid_clsid_braced(clsid_slice) {
+        return None;
+    }
+    let normalized = clsid_slice.to_ascii_uppercase();
+    if !WINDOWS_DESKTOP_SYSTEM_ICONS
+        .iter()
+        .any(|(allowed, _, _)| *allowed == normalized)
+    {
+        return None;
+    }
+    Some(normalized)
+}
+
+/// 判断目标路径是否为合法且受信任的 Windows Shell 虚拟命名空间路径（如回收站 `shell:::{645FF040-...}`）
+pub fn is_shell_namespace_path(path: &str) -> bool {
+    extract_shell_clsid(path).is_some()
+}
+
+/// 构造标准 `shell:::{CLSID}` 路径字符串（供 Explorer / ShellExecuteW 直接打开）
+pub fn canonical_shell_namespace_path(clsid: &str) -> String {
+    format!("shell:::{clsid}")
+}
+
+/// 统一打开已通过校验的 Windows Shell 虚拟系统应用（优先 ShellExecuteW，失败时回退 explorer.exe）
+#[cfg(windows)]
+fn open_shell_namespace_clsid(clsid: &str, working_dir: Option<&str>) -> Result<(), String> {
+    let shell_uri = canonical_shell_namespace_path(clsid);
+    if shell_open_target(&shell_uri, working_dir).is_ok() {
+        return Ok(());
+    }
+    Command::new("explorer.exe")
+        .arg(&shell_uri)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开系统应用失败: {e}"))
+}
+
+/// 判断目标路径是否应交由 Windows ShellExecuteW("open") 启动（如 .lnk、.url、文档文件及 Shell 虚拟系统应用）
 pub fn should_use_shell_open(path: &str, args: Option<&str>, silent: bool) -> bool {
     let has_args = args.map(|value| !value.trim().is_empty()).unwrap_or(false);
     if silent || has_args {
@@ -318,6 +386,10 @@ pub fn should_use_shell_open(path: &str, args: Option<&str>, silent: bool) -> bo
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return false;
+    }
+
+    if is_shell_namespace_path(trimmed) {
+        return true;
     }
 
     let ext = Path::new(trimmed)
@@ -409,6 +481,11 @@ pub fn launch_program(
     }
 
     #[cfg(windows)]
+    if let Some(clsid) = extract_shell_clsid(trimmed_path) {
+        return open_shell_namespace_clsid(&clsid, working_dir);
+    }
+
+    #[cfg(windows)]
     if should_use_shell_open(trimmed_path, args, silent) {
         return shell_open_target(trimmed_path, working_dir);
     }
@@ -466,6 +543,21 @@ pub fn open_folder_or_terminal(path: &str, open_terminal: bool) -> Result<(), St
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("目标路径不能为空".to_string());
+    }
+
+    if let Some(clsid) = extract_shell_clsid(trimmed) {
+        if open_terminal {
+            return Err("系统虚拟应用不支持在终端中打开".to_string());
+        }
+        #[cfg(windows)]
+        {
+            return open_shell_namespace_clsid(&clsid, None);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = clsid;
+            return Err("当前操作仅支持 Windows 平台".to_string());
+        }
     }
 
     let target = Path::new(trimmed);
@@ -1251,35 +1343,20 @@ fn icon_file_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Stri
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// 从 Windows 文件/快捷方式/文件夹提取与桌面一致的真实原生图标（PNG 字节）
+/// 将 Win32 HICON 转为 PNG 字节流并负责销毁该图标句柄
 #[cfg(windows)]
-fn extract_path_icon_png(path: &Path) -> Option<Vec<u8>> {
+fn hicon_to_png_bytes(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<Vec<u8>> {
     use std::ffi::c_void;
-    use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{
         DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
     };
-    use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
-    let wide = to_wide_null(&path.to_string_lossy());
-    let mut shfi = SHFILEINFOW::default();
-    let ok = unsafe {
-        SHGetFileInfoW(
-            PCWSTR(wide.as_ptr()),
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            Some(&mut shfi),
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
-        )
-    };
-    if ok == 0 || shfi.hIcon.is_invalid() {
+    if hicon.is_invalid() {
         return None;
     }
 
-    let hicon = shfi.hIcon;
     unsafe {
         let mut icon_info = ICONINFO::default();
         if GetIconInfo(hicon, &mut icon_info).is_err() {
@@ -1390,6 +1467,31 @@ fn extract_path_icon_png(path: &Path) -> Option<Vec<u8>> {
         let _ = DestroyIcon(hicon);
         extracted
     }
+}
+
+/// 从 Windows 文件/快捷方式/文件夹提取与桌面一致的真实原生图标（PNG 字节）
+#[cfg(windows)]
+fn extract_path_icon_png(path: &Path) -> Option<Vec<u8>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+
+    let wide = to_wide_null(&path.to_string_lossy());
+    let mut shfi = SHFILEINFOW::default();
+    let ok = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut shfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if ok == 0 || shfi.hIcon.is_invalid() {
+        return None;
+    }
+
+    hicon_to_png_bytes(shfi.hIcon)
 }
 
 /// 提取图标并落盘为 `<cache_dir>/<hash>.png`，返回缓存文件名
@@ -1666,14 +1768,273 @@ pub fn pick_directory(
     Err("当前平台暂不支持原生文件夹选择对话框".to_string())
 }
 
-/// 扫描实现：`icon_cache_dir` 为 `None` 时内联 Data URL，为 `Some` 时只写文件缓存
-fn scan_desktop_shortcuts_with_icon_source(
+/// 回收站标准 CLSID（用于空/满图标状态识别与系统应用默认显示）
+pub const RECYCLE_BIN_CLSID: &str = "{645FF040-5081-101B-9F08-00AA002F954E}";
+
+/// Windows 桌面常见系统应用定义（CLSID、中文兜底名、注册表未配置时是否默认显示）
+/// 同时作为 `extract_shell_clsid` 的受信任白名单，避免任意 CLSID 透传到 ShellExecuteW
+const WINDOWS_DESKTOP_SYSTEM_ICONS: &[(&str, &str, bool)] = &[
+    ("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "此电脑", false),
+    ("{59031A47-3F72-44A7-89C5-5595FE6B30EE}", "用户的文件", false),
+    (RECYCLE_BIN_CLSID, "回收站", true),
+    ("{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", "控制面板", false),
+    ("{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "网络", false),
+];
+
+/// 按任意指纹字符串推导 `<sha256 前 32 位 hex>.png` 缓存文件名
+#[cfg(windows)]
+fn icon_cache_file_name_for_fingerprint(fingerprint: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(fingerprint.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(ICON_CACHE_HASH_HEX_LEN);
+    for byte in digest.iter() {
+        if hex.len() >= ICON_CACHE_HASH_HEX_LEN {
+            break;
+        }
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex.truncate(ICON_CACHE_HASH_HEX_LEN);
+    format!("{hex}.png")
+}
+
+/// 读取注册表指定键下某个 DWORD 键值（用于检查 Windows「桌面图标设置」）
+#[cfg(windows)]
+fn reg_query_dword_in_subkey(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey_path: &str,
+    value_name: &str,
+) -> Option<u32> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_DWORD, REG_VALUE_TYPE,
+    };
+
+    let subkey = to_wide_null(subkey_path);
+    let value = to_wide_null(value_name);
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(root, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let mut reg_type = REG_VALUE_TYPE(0);
+        let mut data: u32 = 0;
+        let mut byte_len: u32 = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(value.as_ptr()),
+            None,
+            Some(&mut reg_type),
+            Some((&raw mut data).cast::<u8>()),
+            Some(&mut byte_len),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok && reg_type == REG_DWORD && byte_len == 4 {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
+/// 按 Windows Explorer 规则判断某桌面系统图标当前是否应在桌面上展示
+#[cfg(windows)]
+fn is_desktop_system_icon_visible(clsid: &str, default_visible: bool) -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
+    if let Some(hidden_flag) = reg_query_dword_in_subkey(HKEY_CURRENT_USER, SUBKEY, clsid) {
+        return hidden_flag == 0;
+    }
+    if let Some(hidden_flag) = reg_query_dword_in_subkey(HKEY_LOCAL_MACHINE, SUBKEY, clsid) {
+        return hidden_flag == 0;
+    }
+    default_visible
+}
+
+/// 查询回收站当前是否非空（用于为回收站空/满图标生成不同缓存键，保证实时同步外观）
+#[cfg(windows)]
+fn is_recycle_bin_non_empty() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if SHQueryRecycleBinW(PCWSTR::null(), &mut info).is_ok() {
+            return info.i64NumItems > 0;
+        }
+    }
+    false
+}
+
+/// 通过 Win32 Shell PIDL 解析系统应用（如回收站、此电脑等）的本地化名称与原生图标
+#[cfg(windows)]
+fn resolve_shell_namespace_entry(
+    clsid: &str,
+    fallback_name: &str,
+    icon_cache_dir: Option<&Path>,
+) -> DesktopShortcut {
+    use std::ffi::c_void;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{
+        SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON,
+        SHGFI_LARGEICON, SHGFI_PIDL,
+    };
+
+    // 先计算缓存指纹并判断磁盘缓存是否命中；命中时仅解析本地化名称，跳过 GDI 图标提取与 PNG 编码
+    let state_tag = if clsid.eq_ignore_ascii_case(RECYCLE_BIN_CLSID) {
+        if is_recycle_bin_non_empty() {
+            "full"
+        } else {
+            "empty"
+        }
+    } else {
+        "static"
+    };
+    let fingerprint = format!("shell-system|{}|{state_tag}", clsid.to_ascii_lowercase());
+    let cache_file_name = icon_cache_dir.map(|_| icon_cache_file_name_for_fingerprint(&fingerprint));
+    let cache_hit = match (icon_cache_dir, cache_file_name.as_deref()) {
+        (Some(cache_dir), Some(file_name)) => cache_dir.join(file_name).is_file(),
+        _ => false,
+    };
+
+    let parse_name = format!("::{clsid}");
+    let wide_parse = to_wide_null(&parse_name);
+
+    let (display_name, png_bytes) = unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr.is_ok();
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let _com_guard = ComGuard(should_uninit);
+
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let mut resolved_name = fallback_name.to_string();
+        let mut resolved_png: Option<Vec<u8>> = None;
+
+        if SHParseDisplayName(PCWSTR(wide_parse.as_ptr()), None, &mut pidl, 0, None).is_ok()
+            && !pidl.is_null()
+        {
+            let mut shfi = SHFILEINFOW::default();
+            let flags = if cache_hit {
+                SHGFI_PIDL | SHGFI_DISPLAYNAME
+            } else {
+                SHGFI_PIDL | SHGFI_DISPLAYNAME | SHGFI_ICON | SHGFI_LARGEICON
+            };
+            let ok = SHGetFileInfoW(
+                PCWSTR(pidl as *const u16),
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut shfi),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                flags,
+            );
+            CoTaskMemFree(Some(pidl as *const c_void));
+
+            if ok != 0 {
+                let nul_pos = shfi
+                    .szDisplayName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(shfi.szDisplayName.len());
+                let name = String::from_utf16_lossy(&shfi.szDisplayName[..nul_pos])
+                    .trim()
+                    .to_string();
+                if !name.is_empty() {
+                    resolved_name = name;
+                }
+                if !cache_hit && !shfi.hIcon.is_invalid() {
+                    resolved_png = hicon_to_png_bytes(shfi.hIcon);
+                }
+            }
+        }
+
+        (resolved_name, resolved_png)
+    };
+
+    let (icon_data_url, icon_cache_key) = match (icon_cache_dir, cache_file_name) {
+        (Some(cache_dir), Some(file_name)) => {
+            let cached = if cache_hit {
+                Some(file_name)
+            } else {
+                png_bytes.and_then(|png| {
+                    write_icon_cache_file(cache_dir, &file_name, &png).then_some(file_name)
+                })
+            };
+            (None, cached)
+        }
+        _ => {
+            let data_url = png_bytes
+                .map(|png| format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png)));
+            (data_url, None)
+        }
+    };
+
+    DesktopShortcut {
+        name: display_name,
+        path: canonical_shell_namespace_path(clsid),
+        kind: "app".to_string(),
+        scope: "system".to_string(),
+        icon_data_url,
+        icon_cache_key,
+    }
+}
+
+/// 扫描当前 Windows 桌面开启的系统应用（回收站、此电脑、用户的文件、控制面板、网络等）
+#[cfg(windows)]
+pub fn scan_desktop_system_shortcuts(icon_cache_dir: Option<&Path>) -> Vec<DesktopShortcut> {
+    let mut items = Vec::new();
+    for &(clsid, fallback_name, default_visible) in WINDOWS_DESKTOP_SYSTEM_ICONS {
+        if is_desktop_system_icon_visible(clsid, default_visible) {
+            items.push(resolve_shell_namespace_entry(
+                clsid,
+                fallback_name,
+                icon_cache_dir,
+            ));
+        }
+    }
+    items
+}
+
+#[cfg(not(windows))]
+pub fn scan_desktop_system_shortcuts(_icon_cache_dir: Option<&Path>) -> Vec<DesktopShortcut> {
+    Vec::new()
+}
+
+/// 扫描桌面快捷方式（可选是否附加 Windows 桌面系统虚拟应用）
+pub fn scan_desktop_shortcuts_with_options(
     user_desktop: Option<&Path>,
     public_desktop: Option<&Path>,
     icon_cache_dir: Option<&Path>,
+    include_system_icons: bool,
 ) -> Vec<DesktopShortcut> {
     let mut results = Vec::new();
     let mut seen_paths = HashSet::new();
+
+    if include_system_icons {
+        for sys_item in scan_desktop_system_shortcuts(icon_cache_dir) {
+            let dedup_key = sys_item.path.to_ascii_lowercase();
+            if seen_paths.insert(dedup_key) {
+                results.push(sys_item);
+            }
+        }
+    }
 
     let sources = [(user_desktop, "user"), (public_desktop, "public")];
     for (dir_opt, scope) in sources {
@@ -1742,27 +2103,48 @@ fn scan_desktop_shortcuts_with_icon_source(
         }
     }
 
-    results.sort_by(|a, b| {
-        a.kind
-            .cmp(&b.kind)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    sort_desktop_shortcuts(&mut results);
     results
 }
 
-/// 扫描当前 Windows 用户桌面与公共桌面
-pub fn list_desktop_shortcuts() -> Vec<DesktopShortcut> {
-    let (user_desktop, public_desktop) = resolve_desktop_dirs();
-    scan_desktop_shortcuts_in_dirs(user_desktop.as_deref(), public_desktop.as_deref())
+/// 统一桌面快捷方式排序：先按分类，再将系统应用置顶于应用分类前部，其余按名称升序
+pub fn sort_desktop_shortcuts(items: &mut [DesktopShortcut]) {
+    items.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| (a.scope != "system").cmp(&(b.scope != "system")))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
 }
 
-/// 扫描当前 Windows 桌面并把图标写入本地缓存目录（生产入口）
-pub fn list_desktop_shortcuts_with_icon_cache(icon_cache_dir: &Path) -> Vec<DesktopShortcut> {
+/// 扫描实现：`icon_cache_dir` 为 `None` 时内联 Data URL，为 `Some` 时只写文件缓存（不含系统虚拟图标，保持目录扫描纯函数语义）
+fn scan_desktop_shortcuts_with_icon_source(
+    user_desktop: Option<&Path>,
+    public_desktop: Option<&Path>,
+    icon_cache_dir: Option<&Path>,
+) -> Vec<DesktopShortcut> {
+    scan_desktop_shortcuts_with_options(user_desktop, public_desktop, icon_cache_dir, false)
+}
+
+/// 扫描当前 Windows 用户桌面、公共桌面及已启用的系统桌面应用（如回收站）
+pub fn list_desktop_shortcuts() -> Vec<DesktopShortcut> {
     let (user_desktop, public_desktop) = resolve_desktop_dirs();
-    scan_desktop_shortcuts_with_icon_cache(
+    scan_desktop_shortcuts_with_options(
         user_desktop.as_deref(),
         public_desktop.as_deref(),
-        icon_cache_dir,
+        None,
+        true,
+    )
+}
+
+/// 扫描当前 Windows 桌面（含回收站等系统应用）并把图标写入本地缓存目录（生产入口）
+pub fn list_desktop_shortcuts_with_icon_cache(icon_cache_dir: &Path) -> Vec<DesktopShortcut> {
+    let (user_desktop, public_desktop) = resolve_desktop_dirs();
+    scan_desktop_shortcuts_with_options(
+        user_desktop.as_deref(),
+        public_desktop.as_deref(),
+        Some(icon_cache_dir),
+        true,
     )
 }
 
@@ -3109,6 +3491,25 @@ mod tests {
             false
         ));
         assert!(should_use_shell_open(r"C:\Docs\notes.txt", None, false));
+
+        assert!(should_use_shell_open(
+            r"shell:::{645FF040-5081-101B-9F08-00AA002F954E}",
+            None,
+            false
+        ));
+        assert!(should_use_shell_open(
+            r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            None,
+            false
+        ));
+        assert_eq!(
+            extract_shell_clsid(r"shell:::{645ff040-5081-101b-9f08-00aa002f954e}").as_deref(),
+            Some(RECYCLE_BIN_CLSID)
+        );
+        assert!(extract_shell_clsid(r"shell:::not-a-guid").is_none());
+        assert!(extract_shell_clsid(r"shell:::{645FF040-5081-101B-9F08-00AA002F954E} & calc").is_none());
+        // 格式合法但不在桌面系统应用白名单内的 CLSID 应被拒绝（如上帝模式）
+        assert!(extract_shell_clsid(r"shell:::{ED7BA470-8E54-465E-825C-99712043E01C}").is_none());
 
         assert!(!should_use_shell_open(r"C:\Tools\tool.exe", None, false));
         assert!(!should_use_shell_open(
