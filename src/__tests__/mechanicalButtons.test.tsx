@@ -442,7 +442,39 @@ describe("机械卡栈机械按钮", () => {
     expect(slot2.style.clipPath).toBe("");
   });
 
-  it("hover 放大预览期间机械按钮移除命中区且不可点击，关闭后恢复", () => {
+  it("悬停左侧机械按钮不抬起托架、不触发卡片预览，点击一次即可打开加卡浮层", () => {
+    const { container } = renderStage();
+    const pedal = container.querySelector<HTMLElement>(".mr-pedal")!;
+    const trayCard = container.querySelector<HTMLElement>(".mr-tray-text-card")!;
+    const leftAdd = container.querySelector<HTMLButtonElement>(
+      '[aria-label="向左侧托架加卡"]',
+    )!;
+    expect(leftAdd.closest(".mr-tray-text-layer")).toBeTruthy();
+    expect(leftAdd.querySelector(".mr-mech-btn-face")).toBeTruthy();
+
+    // 悬停“+”：托架不抬起、不出预览
+    fireEvent.pointerEnter(leftAdd);
+    expect(pedal.className).not.toContain("is-raised");
+    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    // 单击“+”直接打开加卡浮层
+    fireEvent.click(leftAdd);
+    expect(container.querySelector(".mr-card-panel")?.textContent).toContain("向左侧托架加卡");
+    fireEvent.click(leftAdd);
+    fireEvent.pointerLeave(leftAdd);
+
+    // 悬停托架卡片仍抬起 + 出预览；从卡片移到按钮时保持抬起（按钮不随回落下移）
+    fireEvent.pointerEnter(trayCard);
+    expect(pedal.className).toContain("is-raised");
+    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    fireEvent.pointerEnter(leftAdd);
+    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(pedal.className).toContain("is-raised");
+    // 离开托架区域才回落
+    fireEvent.pointerLeave(pedal);
+    expect(pedal.className).not.toContain("is-raised");
+  });
+
+  it("hover 放大预览期间机械按钮保留命中区与可点击性，鼠标进入按钮即收起预览", () => {
     vi.useFakeTimers();
     const { container } = renderStage();
     const focusCard = container.querySelector<HTMLElement>(".mr-slot-card.focus")!;
@@ -459,12 +491,24 @@ describe("机械卡栈机械按钮", () => {
 
     fireEvent.pointerEnter(focusCard);
     expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
-    expect(leftAdd.getAttribute("data-hit-region")).toBeNull();
-    expect(rightAdd.getAttribute("data-hit-region")).toBeNull();
-    expect(beamSearch.getAttribute("data-hit-region")).toBeNull();
-    expect(leftAdd.tabIndex).toBe(-1);
-    expect(rightAdd.tabIndex).toBe(-1);
+    // 预览态下按钮仍保留命中区、不设 tabIndex=-1（可随时点击）
+    expect(leftAdd.getAttribute("data-hit-region")).toBe("orb");
+    expect(rightAdd.getAttribute("data-hit-region")).toBe("orb");
+    expect(beamSearch.getAttribute("data-hit-region")).toBe("orb");
+    expect(leftAdd.getAttribute("tabindex")).toBeNull();
+    expect(rightAdd.getAttribute("tabindex")).toBeNull();
 
+    // 鼠标进入机械按钮：立即收起预览，按钮可直接点击
+    fireEvent.pointerEnter(leftAdd);
+    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    fireEvent.click(leftAdd);
+    expect(container.querySelector(".mr-card-panel")?.textContent).toContain("向左侧托架加卡");
+    fireEvent.click(leftAdd);
+    fireEvent.pointerLeave(leftAdd);
+
+    // 重新悬停卡片仍可打开预览，离开后延迟关闭
+    fireEvent.pointerEnter(focusCard);
+    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
     fireEvent.pointerLeave(focusCard);
     act(() => {
       vi.advanceTimersByTime(500);
@@ -488,6 +532,11 @@ describe("机械卡栈机械按钮", () => {
         vi.advanceTimersByTime(400);
       });
       expect(onResync).toHaveBeenCalled();
+      const before = onResync.mock.calls.length;
+      fireEvent.transitionEnd(container.querySelector(".mr-tray-text-layer")!, {
+        propertyName: "transform",
+      });
+      expect(onResync.mock.calls.length).toBeGreaterThan(before);
     } finally {
       window.removeEventListener("td:resync-hit-regions", onResync);
     }

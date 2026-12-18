@@ -60,9 +60,7 @@
 
 /* 悬停/聚焦/拖拽/编辑时踏板立起（视觉回正），移出后 0.32s 回落 */
 .mechanical-reel .mr-pedal.is-raised .mr-tray-asset,
-.mechanical-reel .mr-pedal.is-raised .mr-tray-text-layer,
-.mechanical-reel .mr-pedal:hover .mr-tray-asset,
-.mechanical-reel .mr-pedal:hover .mr-tray-text-layer {
+.mechanical-reel .mr-pedal.is-raised .mr-tray-text-layer {
   transform: rotateZ(7deg) translateX(14px) scale(1.02);
 }
 
@@ -757,8 +755,6 @@
   transform-origin: 475px 383px;
 }
 
-.mechanical-reel[data-mechanical-reel="cardstack"] .mr-pedal:hover .mr-tray-asset,
-.mechanical-reel[data-mechanical-reel="cardstack"] .mr-pedal:hover .mr-tray-text-layer,
 .mechanical-reel[data-mechanical-reel="cardstack"] .mr-pedal.is-raised .mr-tray-asset,
 .mechanical-reel[data-mechanical-reel="cardstack"] .mr-pedal.is-raised .mr-tray-text-layer {
   transform: rotateZ(-4deg) translateX(-3px) scale(1.01);
@@ -1140,10 +1136,66 @@
   width: 16px;
   height: 16px;
 }
-.mechanical-reel .mr-mech-btn--side {
-  transform: translate(-50%, -50%) rotate(-9deg) scaleX(0.56);
+.mechanical-reel .mr-mech-btn--rail {
+  border-width: 2px;
 }
-.mechanical-reel .mr-mech-btn--side::before {
+.mechanical-reel .mr-mech-btn--remove {
+  background: radial-gradient(circle at 34% 26%, #ffffff 0%, #eef4fa 30%, #d2dfec 62%, #aebfd0 100%) padding-box,
+    linear-gradient(145deg, #e9f1f8 0%, #b7c8d9 32%, #8aa2b9 66%, #5e768d 100%) border-box;
+  color: #8f4a44;
+}
+.mechanical-reel .mr-mech-btn--remove:hover:not(:disabled) {
+  box-shadow: 0 9px 16px -5px rgb(4 18 32 / 0.68), 0 0 0 1px rgb(46 85 124 / 0.35),
+    0 0 16px rgb(196 92 84 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.98);
+}
+/* 侧挂按钮：外层 button 保留 44px 完整命中矩形，压扁/倾斜视觉只作用于内层脸面 */
+.mechanical-reel .mr-mech-btn--side {
+  width: 44px;
+  height: 44px;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  transform: translate(-50%, -50%) rotate(-9deg);
+}
+.mechanical-reel .mr-mech-btn--side::after {
+  display: none;
+}
+.mechanical-reel .mr-mech-btn--side:hover:not(:disabled),
+.mechanical-reel .mr-mech-btn--side:active:not(:disabled) {
+  filter: none;
+  box-shadow: none;
+}
+.mechanical-reel .mr-mech-btn-face {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: radial-gradient(circle at 34% 26%, #ffffff 0%, #f4f9fd 30%, #d7e3ee 62%, #b6c8d8 100%) padding-box,
+    linear-gradient(145deg, #f8edd5 0%, #e3ca9d 30%, #c4a474 62%, #907147 100%) border-box;
+  box-shadow: 0 7px 12px -5px rgb(4 18 32 / 0.62), 0 0 0 1px rgb(46 85 124 / 0.3),
+    inset 0 1px 0 rgb(255 255 255 / 0.95), inset 0 -2px 3px rgb(70 96 120 / 0.22);
+  color: #45617c;
+  transform: translate(-50%, -50%) scaleX(0.56);
+  pointer-events: none;
+  transition: filter 0.16s ease, box-shadow 0.16s ease;
+}
+.mechanical-reel .mr-mech-btn-face::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 0.7);
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgb(70 96 120 / 0.14);
+}
+.mechanical-reel .mr-mech-btn--side .mr-mech-btn-face::before {
   content: "";
   position: absolute;
   left: 0;
@@ -1161,18 +1213,24 @@
 .mechanical-reel .mr-mech-btn--side svg {
   transform: scaleX(1.4);
 }
-.mechanical-reel .mr-mech-btn--rail {
-  border-width: 2px;
-}
-.mechanical-reel .mr-mech-btn--remove {
+.mechanical-reel .mr-mech-btn--side.mr-mech-btn--remove .mr-mech-btn-face {
   background: radial-gradient(circle at 34% 26%, #ffffff 0%, #eef4fa 30%, #d2dfec 62%, #aebfd0 100%) padding-box,
     linear-gradient(145deg, #e9f1f8 0%, #b7c8d9 32%, #8aa2b9 66%, #5e768d 100%) border-box;
   color: #8f4a44;
 }
-.mechanical-reel .mr-mech-btn--side.mr-mech-btn--remove::before {
+.mechanical-reel .mr-mech-btn--side.mr-mech-btn--remove .mr-mech-btn-face::before {
   background: linear-gradient(90deg, #41576b 0%, #6f879d 38%, #a7bbcd 72%, #d2deea 100%);
 }
-.mechanical-reel .mr-mech-btn--remove:hover:not(:disabled) {
+.mechanical-reel .mr-mech-btn--side:hover:not(:disabled) .mr-mech-btn-face {
+  filter: brightness(1.05);
+  box-shadow: 0 9px 16px -5px rgb(4 18 32 / 0.68), 0 0 0 1px rgb(46 85 124 / 0.35),
+    0 0 16px rgb(214 169 92 / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.98);
+}
+.mechanical-reel .mr-mech-btn--side:active:not(:disabled) .mr-mech-btn-face {
+  filter: brightness(0.96);
+  box-shadow: inset 0 2px 5px rgb(40 60 80 / 0.35), 0 2px 4px rgb(4 18 32 / 0.25);
+}
+.mechanical-reel .mr-mech-btn--side.mr-mech-btn--remove:hover:not(:disabled) .mr-mech-btn-face {
   box-shadow: 0 9px 16px -5px rgb(4 18 32 / 0.68), 0 0 0 1px rgb(46 85 124 / 0.35),
     0 0 16px rgb(196 92 84 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.98);
 }
@@ -1456,10 +1514,7 @@
   color: #647c91;
 }
 
-/* hover 放大预览：机械按钮不可点击；左侧按钮随 .mr-pedal 继承模糊，右侧挂轨/横杆按钮同步模糊压暗 */
-.mechanical-reel .mr-stage[data-hover-preview="true"] .mr-mech-btn {
-  pointer-events: none;
-}
+/* hover 放大预览：机械按钮保留可点击（指针进入按钮即收起预览并抑制重开）；横杆/挂轨按钮仅视觉模糊压暗 */
 .mechanical-reel .mr-stage[data-hover-preview="true"] .mr-beam-controls .mr-mech-btn,
 .mechanical-reel .mr-stage[data-hover-preview="true"] .mr-mech-btn--rail {
   filter: blur(2px) brightness(0.9) saturate(0.92);

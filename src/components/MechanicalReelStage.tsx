@@ -664,6 +664,8 @@ export function MechanicalReelStage({
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   // 滚轮/方向键切焦点后抑制“卡片滑到静止指针下方”触发的自动 hover，等真实鼠标移动再允许放大
   const suppressHoverUntilPointerMoveRef = useRef(false);
+  // 指针位于机械按钮上时抑制卡片 hover 预览（按钮不触发托架抬起，也不被预览禁用）
+  const mechButtonHoverRef = useRef(false);
 
   const cancelClosePreview = useCallback(() => {
     if (closePreviewTimerRef.current !== null) {
@@ -677,6 +679,16 @@ export function MechanicalReelStage({
     previewModalOpenRef.current = false;
     setHoverPreview(null);
   }, [cancelClosePreview]);
+
+  // 机械按钮：进入时立即收起 hover 放大预览并抑制重开，确保按钮从预览态可直接点击
+  const handleMechButtonPointerEnter = useCallback(() => {
+    mechButtonHoverRef.current = true;
+    clearHoverPreview();
+  }, [clearHoverPreview]);
+
+  const handleMechButtonPointerLeave = useCallback(() => {
+    mechButtonHoverRef.current = false;
+  }, []);
 
   const closeCardPanel = useCallback(() => {
     setCardPanel(null);
@@ -830,8 +842,13 @@ export function MechanicalReelStage({
         cancelClosePreview();
         return;
       }
-      suppressHoverUntilPointerMoveRef.current = false;
       const target = event.target as HTMLElement | null;
+      // 指针在机械按钮上：不保留/不恢复 hover 放大预览，保证按钮可直接点击
+      if (target?.closest?.(".mr-mech-btn")) {
+        clearHoverPreview();
+        return;
+      }
+      suppressHoverUntilPointerMoveRef.current = false;
       if (target?.closest?.(".mr-hover-preview")) {
         cancelClosePreview();
         return;
@@ -1010,6 +1027,7 @@ export function MechanicalReelStage({
       if (dragStateRef.current) return;
       if (cardPanelRef.current || searchOpenRef.current) return;
       if (suppressHoverUntilPointerMoveRef.current) return;
+      if (mechButtonHoverRef.current) return;
       cancelClosePreview();
       setHoverPreview((current) =>
         current && current.cardId === cardId && current.source === source
@@ -1769,6 +1787,9 @@ export function MechanicalReelStage({
           aria-label="左侧踏板卡片区"
           onPointerEnter={(event) => {
             if (performance.now() < suppressHoverUntilRef.current) return;
+            // 机械按钮不属于托架抬起触发源：悬停“+”/“−”时托架保持静止，避免按钮随抬起动画移出指针
+            const enterTarget = event.target as Element | null;
+            if (enterTarget?.closest?.(".mr-mech-btn")) return;
             // HTML5 拖拽结束可能补发源元素上的 pointerenter，按真实指针坐标校验避免踏板误保持立起
             const rect = event.currentTarget.getBoundingClientRect();
             const hasLayout = rect.width > 0 && rect.height > 0;
@@ -1782,7 +1803,20 @@ export function MechanicalReelStage({
               setPedalHover(true);
             }
           }}
-          onPointerLeave={() => setPedalHover(false)}
+          onPointerLeave={() => {
+            mechButtonHoverRef.current = false;
+            setPedalHover(false);
+          }}
+          onTransitionEnd={(event) => {
+            // 托架抬起/回落 transform 动画结束：补报一次窗口命中区，缩短按钮/卡片命中区滞后
+            const target = event.target as Element | null;
+            if (
+              target?.classList?.contains("mr-tray-asset") ||
+              target?.classList?.contains("mr-tray-text-layer")
+            ) {
+              window.dispatchEvent(new Event("td:resync-hit-regions"));
+            }
+          }}
           onFocus={(event) => {
             const target = event.target as HTMLElement;
             if (
@@ -1871,7 +1905,6 @@ export function MechanicalReelStage({
                       if (variant === "cardstack") showHoverPreview(card.id, "tray");
                     }}
                     onPointerLeave={() => {
-                      setPedalHover(false);
                       if (variant === "cardstack") scheduleCloseForCard(card.id, "tray");
                     }}
                     onDragStart={(event) => handleTrayDragStart(card.id, event)}
@@ -1905,33 +1938,39 @@ export function MechanicalReelStage({
               );
             })}
 
-            {/* 左侧机械按钮放入托架运动层：随托架抬起动画同步倾斜；hover 放大预览时由父层统一模糊并禁用交互 */}
+            {/* 左侧机械按钮放入托架运动层：随托架抬起动画同步倾斜；悬停按钮本身不触发抬起，预览态下仍可直接点击 */}
             <button
               type="button"
               className="mr-mech-btn mr-mech-btn--corner mr-mech-btn--side mr-mech-btn--add"
               style={{ left: "84px", top: "220px" }}
-              data-hit-region={hoverPreview ? undefined : "orb"}
+              data-hit-region="orb"
               data-panel-trigger="add-left"
-              tabIndex={hoverPreview ? -1 : undefined}
               aria-label="向左侧托架加卡"
               title="向左侧托架加卡"
+              onPointerEnter={handleMechButtonPointerEnter}
+              onPointerLeave={handleMechButtonPointerLeave}
               onClick={() => openCardPanel("add-left")}
             >
-              <PlusGlyph />
+              <span className="mr-mech-btn-face">
+                <PlusGlyph />
+              </span>
             </button>
             <button
               type="button"
               className="mr-mech-btn mr-mech-btn--corner mr-mech-btn--side mr-mech-btn--remove"
               style={{ left: "153px", top: "615px" }}
-              data-hit-region={hoverPreview ? undefined : "orb"}
+              data-hit-region="orb"
               data-panel-trigger="remove-left"
-              tabIndex={hoverPreview ? -1 : undefined}
               aria-label="从左侧托架减卡"
               title="从左侧托架减卡"
               disabled={layout.trayCards.length === 0}
+              onPointerEnter={handleMechButtonPointerEnter}
+              onPointerLeave={handleMechButtonPointerLeave}
               onClick={() => openCardPanel("remove-left")}
             >
-              <MinusGlyph />
+              <span className="mr-mech-btn-face">
+                <MinusGlyph />
+              </span>
             </button>
           </div>
         </section>
@@ -1942,10 +1981,11 @@ export function MechanicalReelStage({
               type="button"
               className="mr-mech-btn mr-mech-btn--beam"
               data-search-trigger="true"
-              data-hit-region={hoverPreview ? undefined : "orb"}
-              tabIndex={hoverPreview ? -1 : undefined}
+              data-hit-region="orb"
               aria-label="搜索卡片或内容"
               title="搜索卡片或内容"
+              onPointerEnter={handleMechButtonPointerEnter}
+              onPointerLeave={handleMechButtonPointerLeave}
               onClick={openSearch}
             >
               <SearchGlyph />
@@ -1953,11 +1993,12 @@ export function MechanicalReelStage({
             <button
               type="button"
               className="mr-mech-btn mr-mech-btn--beam"
-              data-hit-region={hoverPreview ? undefined : "orb"}
-              tabIndex={hoverPreview ? -1 : undefined}
+              data-hit-region="orb"
               aria-label="切换主题外观"
               title="切换主题外观"
               disabled={!onCycleTheme}
+              onPointerEnter={handleMechButtonPointerEnter}
+              onPointerLeave={handleMechButtonPointerLeave}
               onClick={() => onCycleTheme?.()}
             >
               <ThemeGlyph />
@@ -1965,11 +2006,12 @@ export function MechanicalReelStage({
             <button
               type="button"
               className="mr-mech-btn mr-mech-btn--beam"
-              data-hit-region={hoverPreview ? undefined : "orb"}
-              tabIndex={hoverPreview ? -1 : undefined}
+              data-hit-region="orb"
               aria-label="设置与插件中心"
               title="设置与插件中心"
               disabled={!onOpenSettings}
+              onPointerEnter={handleMechButtonPointerEnter}
+              onPointerLeave={handleMechButtonPointerLeave}
               onClick={() => onOpenSettings?.()}
             >
               <GearGlyph />
@@ -1981,11 +2023,12 @@ export function MechanicalReelStage({
           type="button"
           className="mr-mech-btn mr-mech-btn--corner mr-mech-btn--rail mr-mech-btn--add"
           style={{ left: "1150px", top: "95px" }}
-          data-hit-region={hoverPreview ? undefined : "orb"}
+          data-hit-region="orb"
           data-panel-trigger="add-right"
-          tabIndex={hoverPreview ? -1 : undefined}
           aria-label="向右侧卡栈加卡"
           title="向右侧卡栈加卡"
+          onPointerEnter={handleMechButtonPointerEnter}
+          onPointerLeave={handleMechButtonPointerLeave}
           onClick={() => openCardPanel("add-right")}
         >
           <PlusGlyph />
@@ -1994,12 +2037,13 @@ export function MechanicalReelStage({
           type="button"
           className="mr-mech-btn mr-mech-btn--corner mr-mech-btn--rail mr-mech-btn--remove"
           style={{ left: "1150px", top: "667px" }}
-          data-hit-region={hoverPreview ? undefined : "orb"}
+          data-hit-region="orb"
           data-panel-trigger="remove-right"
-          tabIndex={hoverPreview ? -1 : undefined}
           aria-label="从右侧卡栈减卡"
           title="从右侧卡栈减卡"
           disabled={layout.queue.length === 0}
+          onPointerEnter={handleMechButtonPointerEnter}
+          onPointerLeave={handleMechButtonPointerLeave}
           onClick={() => openCardPanel("remove-right")}
         >
           <MinusGlyph />
