@@ -43,11 +43,14 @@ function populateWidgetValues(root: HTMLElement, title: string): void {
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
   const dateText = `${now.getMonth() + 1}月${now.getDate()}日 ${WEEKDAYS_ZH[now.getDay()] ?? ""}`;
 
   root.querySelectorAll<HTMLElement>("[data-widget-value]").forEach((node) => {
     const key = node.getAttribute("data-widget-value");
     if (key === "time") node.textContent = `${hh}:${mm}`;
+    else if (key === "seconds") node.textContent = `:${ss}`;
+    else if (key === "time-full") node.textContent = `${hh}:${mm}:${ss}`;
     else if (key === "date") node.textContent = dateText;
     else if (key === "card-title") node.textContent = title;
   });
@@ -125,14 +128,23 @@ export function DeclarativeCardHost({
     });
 
     populateWidgetValues(root, card.title);
-    const timer = window.setInterval(() => {
-      if (rootRef.current) {
+    const needsSeconds = Boolean(
+      root.querySelector('[data-widget-value="seconds"], [data-widget-value="time-full"]'),
+    );
+    const refreshIfVisible = () => {
+      if (!document.hidden && rootRef.current) {
         populateWidgetValues(rootRef.current, card.title);
       }
-    }, 15_000);
+    };
+    const timer = window.setInterval(
+      refreshIfVisible,
+      needsSeconds ? 1_000 : 15_000,
+    );
+    document.addEventListener("visibilitychange", refreshIfVisible);
 
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
       if (rootRef.current) {
         rootRef.current.innerHTML = "";
       }

@@ -15,6 +15,12 @@ use std::path::Path;
 const MAX_TITLE: usize = 200;
 /// payload 序列化后的字节上限
 const MAX_PAYLOAD: usize = 4096;
+/// 单条通用总线事件主题最大长度
+const MAX_BUS_TOPIC_CHARS: usize = 80;
+/// 通用总线事件载荷 JSON 字节上限
+const MAX_BUS_PAYLOAD_BYTES: usize = 12 * 1024;
+/// 通用事件收件箱保留上限（超出按最旧序号淘汰，控制 data.db 体积）
+pub const MAX_INGRESS_EVENTS: usize = 500;
 /// 单条规则一次展开的最大触发点数，防止极端 cron 拖垮查询
 const MAX_EXPAND_PER_REMINDER: usize = 400;
 
@@ -25,6 +31,12 @@ pub struct ReminderPut {
     pub producer_card_id: String,
     pub producer_plugin_id: Option<String>,
     pub source_entry_id: String,
+    #[serde(default)]
+    pub source_kind: Option<String>,
+    #[serde(default)]
+    pub source_name: Option<String>,
+    #[serde(default)]
+    pub open_target: Option<String>,
     pub title: String,
     pub body: Option<String>,
     pub kind: String,
@@ -44,6 +56,8 @@ pub struct ReminderPatch {
     pub recurrence: Option<serde_json::Value>,
     pub payload: Option<serde_json::Value>,
     pub delivery: Option<String>,
+    #[serde(default)]
+    pub open_target: Option<String>,
 }
 
 /// 查询条件：区间用于日历，来源用于卡片面板
@@ -80,6 +94,9 @@ pub struct ReminderView {
     pub id: String,
     pub producer_card_id: String,
     pub producer_entry_id: String,
+    pub source_kind: String,
+    pub source_name: Option<String>,
+    pub open_target: Option<String>,
     pub title: String,
     pub body: Option<String>,
     pub kind: String,
@@ -106,6 +123,9 @@ pub struct ReminderRecord {
     pub id: String,
     pub producer_card_id: String,
     pub source_entry_id: String,
+    pub source_kind: String,
+    pub source_name: Option<String>,
+    pub open_target: Option<String>,
     pub title: String,
     pub kind: String,
     pub fire_at: Option<String>,
@@ -114,6 +134,43 @@ pub struct ReminderRecord {
     pub snoozed_until: Option<String>,
     /// 行级投递通道（未设置时为 None，回落到卡级 / 全局默认）
     pub delivery: Option<String>,
+}
+
+/// 写入通用事件收件箱的标准化载荷
+#[derive(Debug, Clone)]
+pub struct BusEventInput {
+    pub topic: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub source_name: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub payload: serde_json::Value,
+    pub open_target: Option<String>,
+}
+
+/// 持久化在 ingress_events 表中的总线事件记录（供任意卡片/插件实时订阅与离线回放）
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BusEventRecord {
+    pub seq: i64,
+    pub id: String,
+    pub topic: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub source_name: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub payload: serde_json::Value,
+    pub open_target: Option<String>,
+    pub created_at: String,
+}
+
+/// 查询通用总线历史事件的条件
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusEventQuery {
+    pub topic_prefix: Option<String>,
+    pub after_seq: Option<i64>,
+    pub limit: Option<usize>,
 }
 
 impl ReminderRecord {
@@ -158,6 +215,9 @@ CREATE TABLE IF NOT EXISTS reminders (
   producer_card_id   TEXT NOT NULL,
   producer_plugin_id TEXT,
   source_entry_id    TEXT NOT NULL,
+  source_kind        TEXT NOT NULL DEFAULT 'card',
+  source_name        TEXT,
+  open_target        TEXT,
   title              TEXT NOT NULL,
   body               TEXT,
   kind               TEXT NOT NULL CHECK (kind IN ('once','recurring')),
@@ -183,7 +243,55 @@ CREATE TABLE IF NOT EXISTS reminder_events (
   UNIQUE (reminder_id, occurrence_at, action)
 );
 CREATE INDEX IF NOT EXISTS idx_reminder_events_occ ON reminder_events(reminder_id, occurrence_at);
+CREATE TABLE IF NOT EXISTS ingress_events (
+  seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+  id              TEXT NOT NULL UNIQUE,
+  topic           TEXT NOT NULL,
+  source_kind     TEXT NOT NULL DEFAULT 'external',
+  source_id       TEXT NOT NULL,
+  source_name     TEXT,
+  idempotency_key TEXT,
+  payload_json    TEXT NOT NULL,
+  open_target     TEXT,
+  created_at      TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ingress_events_idem
+  ON ingress_events(source_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ingress_events_topic_seq ON ingress_events(topic, seq);
 ";
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    col_def: &str,
+) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| e.to_string())?;
+    let existing: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    if !existing.iter().any(|name| name == column) {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {col_def}"),
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn normalize_source_kind(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim) {
+        Some("external") => "external",
+        Some("plugin") => "plugin",
+        _ => "card",
+    }
+}
 
 impl ReminderStore {
     pub fn open(db_path: &Path) -> Result<Self, String> {
@@ -205,6 +313,14 @@ impl ReminderStore {
         )
         .map_err(|e| e.to_string())?;
         conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+        ensure_column(
+            &conn,
+            "reminders",
+            "source_kind",
+            "TEXT NOT NULL DEFAULT 'card'",
+        )?;
+        ensure_column(&conn, "reminders", "source_name", "TEXT")?;
+        ensure_column(&conn, "reminders", "open_target", "TEXT")?;
         Ok(Self { conn })
     }
 
@@ -224,6 +340,13 @@ impl ReminderStore {
             return Err("payload 超过 4KB 上限".to_string());
         }
         let recurrence_text = put.recurrence.as_ref().map(|value| value.to_string());
+        let source_kind = normalize_source_kind(put.source_kind.as_deref());
+        let source_name = put
+            .source_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>());
         let now = Local::now().to_rfc3339();
 
         let existing: Option<String> = self
@@ -244,10 +367,14 @@ impl ReminderStore {
         self.conn
             .execute(
                 "INSERT INTO reminders (
-                   id, producer_card_id, producer_plugin_id, source_entry_id, title, body,
-                   kind, fire_at, recurrence, state, payload, delivery, created_at, updated_at
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'active',?10,?11,?12,?12)
+                   id, producer_card_id, producer_plugin_id, source_entry_id,
+                   source_kind, source_name, open_target,
+                   title, body, kind, fire_at, recurrence, state, payload, delivery, created_at, updated_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'active',?13,?14,?15,?15)
                  ON CONFLICT(producer_card_id, source_entry_id) DO UPDATE SET
+                   source_kind = excluded.source_kind,
+                   source_name = excluded.source_name,
+                   open_target = excluded.open_target,
                    title = excluded.title,
                    body = excluded.body,
                    kind = excluded.kind,
@@ -255,12 +382,17 @@ impl ReminderStore {
                    recurrence = excluded.recurrence,
                    payload = excluded.payload,
                    delivery = excluded.delivery,
+                   state = 'active',
+                   archived_at = NULL,
                    updated_at = excluded.updated_at",
                 params![
                     id,
                     put.producer_card_id,
                     put.producer_plugin_id,
                     put.source_entry_id,
+                    source_kind,
+                    source_name,
+                    put.open_target,
                     put.title,
                     put.body,
                     put.kind,
@@ -299,7 +431,8 @@ impl ReminderStore {
                    recurrence = COALESCE(?5, recurrence),
                    payload = COALESCE(?6, payload),
                    delivery = COALESCE(?7, delivery),
-                   updated_at = ?8
+                   open_target = COALESCE(?8, open_target),
+                   updated_at = ?9
                  WHERE id = ?1",
                 params![
                     id,
@@ -309,6 +442,7 @@ impl ReminderStore {
                     recurrence_text,
                     payload_text,
                     patch.delivery,
+                    patch.open_target,
                     now
                 ],
             )
@@ -321,7 +455,8 @@ impl ReminderStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, producer_card_id, source_entry_id, title, kind, fire_at, recurrence, state, delivery
+                "SELECT id, producer_card_id, source_entry_id, source_kind, source_name, open_target,
+                        title, kind, fire_at, recurrence, state, delivery
                  FROM reminders WHERE state = 'active'",
             )
             .map_err(|e| e.to_string())?;
@@ -331,13 +466,18 @@ impl ReminderStore {
                     id: row.get(0)?,
                     producer_card_id: row.get(1)?,
                     source_entry_id: row.get(2)?,
-                    title: row.get(3)?,
-                    kind: row.get(4)?,
-                    fire_at: row.get(5)?,
-                    recurrence: row.get(6)?,
-                    state: row.get(7)?,
+                    source_kind: row
+                        .get::<_, Option<String>>(3)?
+                        .unwrap_or_else(|| "card".into()),
+                    source_name: row.get(4)?,
+                    open_target: row.get(5)?,
+                    title: row.get(6)?,
+                    kind: row.get(7)?,
+                    fire_at: row.get(8)?,
+                    recurrence: row.get(9)?,
+                    state: row.get(10)?,
                     snoozed_until: None,
-                    delivery: row.get(8)?,
+                    delivery: row.get(11)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -775,23 +915,28 @@ impl ReminderStore {
         let mut view = self
             .conn
             .query_row(
-                "SELECT id, producer_card_id, source_entry_id, title, body, kind, fire_at,
-                        recurrence, state, delivery
+                "SELECT id, producer_card_id, source_entry_id, source_kind, source_name, open_target,
+                        title, body, kind, fire_at, recurrence, state, delivery
                  FROM reminders WHERE id = ?1",
                 params![id],
                 |row| {
-                    let recurrence_text: Option<String> = row.get(7)?;
+                    let recurrence_text: Option<String> = row.get(10)?;
                     Ok(ReminderView {
                         id: row.get(0)?,
                         producer_card_id: row.get(1)?,
                         producer_entry_id: row.get(2)?,
-                        title: row.get(3)?,
-                        body: row.get(4)?,
-                        kind: row.get(5)?,
-                        fire_at: row.get(6)?,
+                        source_kind: row
+                            .get::<_, Option<String>>(3)?
+                            .unwrap_or_else(|| "card".into()),
+                        source_name: row.get(4)?,
+                        open_target: row.get(5)?,
+                        title: row.get(6)?,
+                        body: row.get(7)?,
+                        kind: row.get(8)?,
+                        fire_at: row.get(9)?,
                         recurrence: recurrence_text.and_then(|raw| serde_json::from_str(&raw).ok()),
-                        state: row.get(8)?,
-                        delivery: row.get(9)?,
+                        state: row.get(11)?,
+                        delivery: row.get(12)?,
                         next_fire_at: None,
                         occurrences: Vec::new(),
                         error: None,
@@ -833,6 +978,212 @@ impl ReminderStore {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
     }
+
+    /// 裁剪已完结（done/archived）的外部一次性提醒，防止外部高频接入长期膨胀 data.db
+    pub fn prune_external_completed(&mut self, keep_limit: usize) -> Result<usize, String> {
+        let stale_ids: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT r.id FROM reminders r
+                     WHERE r.source_kind = 'external'
+                       AND r.kind = 'once'
+                       AND (
+                         r.state = 'archived'
+                         OR EXISTS (
+                           SELECT 1 FROM reminder_events e
+                           WHERE e.reminder_id = r.id AND e.action IN ('done', 'skip')
+                         )
+                       )
+                     ORDER BY r.updated_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let ids: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            ids.into_iter().skip(keep_limit).collect()
+        };
+        let count = stale_ids.len();
+        for id in stale_ids {
+            self.delete(&id)?;
+        }
+        Ok(count)
+    }
+
+    /// 写入通用事件收件箱并自动淘汰超出上限的最旧记录（供任意卡片/插件实时消费与休眠回放）
+    pub fn upsert_bus_event(&mut self, input: BusEventInput) -> Result<BusEventRecord, String> {
+        self.upsert_bus_event_with_cap(input, MAX_INGRESS_EVENTS)
+    }
+
+    /// 带显式保留上限的写入实现（便于单测验证环形淘汰行为）
+    pub fn upsert_bus_event_with_cap(
+        &mut self,
+        input: BusEventInput,
+        cap: usize,
+    ) -> Result<BusEventRecord, String> {
+        let topic = input.topic.trim().to_string();
+        if topic.is_empty()
+            || topic.chars().count() > MAX_BUS_TOPIC_CHARS
+            || !topic
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err("topic 格式非法（仅允许字母、数字、.、_、-，长度 1~80）".to_string());
+        }
+        let source_id = input.source_id.trim().to_string();
+        if source_id.is_empty() || source_id.chars().count() > 64 {
+            return Err("source.id 长度必须在 1~64 字符之间".to_string());
+        }
+        let payload_json = serde_json::to_string(&input.payload).map_err(|e| e.to_string())?;
+        if payload_json.len() > MAX_BUS_PAYLOAD_BYTES {
+            return Err("事件 payload 超过 12KB 上限".to_string());
+        }
+        let source_kind = normalize_source_kind(Some(input.source_kind.as_str())).to_string();
+        let source_name = input
+            .source_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>());
+        let idem = input
+            .idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect::<String>());
+        let now = Local::now().to_rfc3339();
+        let event_id = format!("evt-{}", unique_suffix());
+
+        // 若命中同 (source_id, idempotency_key)，删除旧行后重插以推进单调 seq 保证订阅增量游标可见更新
+        if let Some(key) = idem.as_deref() {
+            self.conn
+                .execute(
+                    "DELETE FROM ingress_events WHERE source_id = ?1 AND idempotency_key = ?2",
+                    params![source_id, key],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+
+        self.conn
+            .execute(
+                "INSERT INTO ingress_events (
+                   id, topic, source_kind, source_id, source_name, idempotency_key,
+                   payload_json, open_target, created_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    event_id,
+                    topic,
+                    source_kind,
+                    source_id,
+                    source_name,
+                    idem,
+                    payload_json,
+                    input.open_target,
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        let seq = self.conn.last_insert_rowid();
+
+        let effective_cap = cap.max(1);
+        self.conn
+            .execute(
+                "DELETE FROM ingress_events
+                 WHERE seq NOT IN (
+                   SELECT seq FROM ingress_events ORDER BY seq DESC LIMIT ?1
+                 )",
+                params![effective_cap as i64],
+            )
+            .map_err(|e| e.to_string())?;
+
+        Ok(BusEventRecord {
+            seq,
+            id: event_id,
+            topic,
+            source_kind,
+            source_id,
+            source_name,
+            idempotency_key: idem,
+            payload: input.payload,
+            open_target: input.open_target,
+            created_at: now,
+        })
+    }
+
+    /// 按主题前缀与增量游标查询事件收件箱（支持任意卡片/插件补拉休眠期间消息）
+    pub fn query_bus_events(&self, query: BusEventQuery) -> Result<Vec<BusEventRecord>, String> {
+        let limit = query.limit.unwrap_or(50).clamp(1, 100);
+        let after_seq = query.after_seq.unwrap_or(0).max(0);
+        let prefix = query
+            .topic_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*");
+
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seq, id, topic, source_kind, source_id, source_name, idempotency_key,
+                        payload_json, open_target, created_at
+                 FROM ingress_events
+                 WHERE seq > ?1
+                 ORDER BY seq ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![after_seq], |row| {
+                let raw_payload: String = row.get(7)?;
+                let payload = serde_json::from_str(&raw_payload).unwrap_or(serde_json::Value::Null);
+                Ok(BusEventRecord {
+                    seq: row.get(0)?,
+                    id: row.get(1)?,
+                    topic: row.get(2)?,
+                    source_kind: row.get(3)?,
+                    source_id: row.get(4)?,
+                    source_name: row.get(5)?,
+                    idempotency_key: row.get(6)?,
+                    payload,
+                    open_target: row.get(8)?,
+                    created_at: row.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut matched: Vec<BusEventRecord> = Vec::new();
+        for item in rows {
+            let record = item.map_err(|e| e.to_string())?;
+            if let Some(p) = prefix {
+                if !topic_matches_pattern(&record.topic, p) {
+                    continue;
+                }
+            }
+            matched.push(record);
+        }
+        if matched.len() > limit {
+            let start = matched.len() - limit;
+            matched.drain(0..start);
+        }
+        Ok(matched)
+    }
+}
+
+/// 匹配主题表达式：支持精确（`build.status`）与通配（`agent.*` / `agent.`）
+pub fn topic_matches_pattern(topic: &str, pattern: &str) -> bool {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return true;
+    }
+    if let Some(prefix) = trimmed.strip_suffix(".*") {
+        topic == prefix || topic.starts_with(&format!("{prefix}."))
+    } else if let Some(prefix) = trimmed.strip_suffix('*') {
+        topic.starts_with(prefix)
+    } else if trimmed.ends_with('.') {
+        topic.starts_with(trimmed)
+    } else {
+        topic == trimmed
+    }
 }
 
 /// 简易唯一后缀：时间戳纳秒 + 进程内计数，避免引入 uuid 依赖
@@ -861,6 +1212,9 @@ mod tests {
             producer_card_id: "card-todo".into(),
             producer_plugin_id: None,
             source_entry_id: entry.into(),
+            source_kind: None,
+            source_name: None,
+            open_target: None,
             title: title.into(),
             body: None,
             kind: "once".into(),
@@ -1087,5 +1441,203 @@ mod tests {
             .due_snoozes("2026-12-14T09:35:00+08:00", "2026-12-14T09:45:00+08:00")
             .unwrap();
         assert_eq!(due, vec![(id, snooze_until.to_string())]);
+    }
+
+    #[test]
+    fn migrates_legacy_reminders_table_and_handles_external_metadata() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE reminders (
+               id TEXT PRIMARY KEY,
+               producer_card_id TEXT NOT NULL,
+               producer_plugin_id TEXT,
+               source_entry_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               body TEXT,
+               kind TEXT NOT NULL,
+               fire_at TEXT,
+               recurrence TEXT,
+               state TEXT NOT NULL DEFAULT 'active',
+               paused_at TEXT,
+               archived_at TEXT,
+               payload TEXT,
+               delivery TEXT,
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL,
+               UNIQUE (producer_card_id, source_entry_id)
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reminders (id, producer_card_id, source_entry_id, title, kind, state, created_at, updated_at)
+             VALUES ('old-1', 'c1', 'e1', '旧提醒', 'once', 'active', '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let mut store = ReminderStore::init(conn).unwrap();
+        let legacy = store.query(ReminderQuery::default()).unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].source_kind, "card");
+        assert_eq!(legacy[0].source_name, None);
+
+        store
+            .upsert(ReminderPut {
+                producer_card_id: "ext:agent-1".into(),
+                producer_plugin_id: None,
+                source_entry_id: "job-99".into(),
+                source_kind: Some("external".into()),
+                source_name: Some("AI Coding Agent".into()),
+                open_target: Some("https://example.com/report".into()),
+                title: "任务完成".into(),
+                body: Some("全量回归通过".into()),
+                kind: "once".into(),
+                fire_at: Some("2026-12-16T10:00:00+08:00".into()),
+                recurrence: None,
+                payload: None,
+                delivery: Some("capsule".into()),
+            })
+            .unwrap();
+
+        let rows = store.query(ReminderQuery::default()).unwrap();
+        let ext = rows
+            .iter()
+            .find(|r| r.producer_entry_id == "job-99")
+            .unwrap();
+        assert_eq!(ext.source_kind, "external");
+        assert_eq!(ext.source_name.as_deref(), Some("AI Coding Agent"));
+        assert_eq!(
+            ext.open_target.as_deref(),
+            Some("https://example.com/report")
+        );
+    }
+
+    #[test]
+    fn bus_events_enforce_ring_cap_idempotency_and_topic_filters() {
+        let mut store = store();
+        let e1 = store
+            .upsert_bus_event_with_cap(
+                BusEventInput {
+                    topic: "agent.progress".into(),
+                    source_kind: "external".into(),
+                    source_id: "agent".into(),
+                    source_name: Some("Agent".into()),
+                    idempotency_key: Some("k1".into()),
+                    payload: serde_json::json!({ "pct": 20 }),
+                    open_target: None,
+                },
+                3,
+            )
+            .unwrap();
+        let e1_updated = store
+            .upsert_bus_event_with_cap(
+                BusEventInput {
+                    topic: "agent.progress".into(),
+                    source_kind: "external".into(),
+                    source_id: "agent".into(),
+                    source_name: Some("Agent".into()),
+                    idempotency_key: Some("k1".into()),
+                    payload: serde_json::json!({ "pct": 100 }),
+                    open_target: None,
+                },
+                3,
+            )
+            .unwrap();
+        assert!(e1_updated.seq > e1.seq);
+
+        for idx in 0..4 {
+            store
+                .upsert_bus_event_with_cap(
+                    BusEventInput {
+                        topic: if idx % 2 == 0 {
+                            "build.status".into()
+                        } else {
+                            "agent.done".into()
+                        },
+                        source_kind: "external".into(),
+                        source_id: "ci".into(),
+                        source_name: None,
+                        idempotency_key: Some(format!("job-{idx}")),
+                        payload: serde_json::json!({ "idx": idx }),
+                        open_target: None,
+                    },
+                    3,
+                )
+                .unwrap();
+        }
+
+        let all = store.query_bus_events(BusEventQuery::default()).unwrap();
+        assert_eq!(all.len(), 3, "环形收件箱超过上限 3 应自动淘汰最旧记录");
+
+        let agent_only = store
+            .query_bus_events(BusEventQuery {
+                topic_prefix: Some("agent.*".into()),
+                after_seq: None,
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(agent_only.len(), 2);
+        assert!(agent_only.iter().all(|e| e.topic.starts_with("agent.")));
+
+        assert!(topic_matches_pattern("agent.done", "agent.*"));
+        assert!(topic_matches_pattern("agent", "agent.*"));
+        assert!(!topic_matches_pattern("agentic.done", "agent.*"));
+    }
+
+    #[test]
+    fn prune_external_completed_keeps_active_and_caps_finished_rows() {
+        let mut store = store();
+        for idx in 0..4 {
+            let outcome = store
+                .upsert(ReminderPut {
+                    producer_card_id: "ext:ci".into(),
+                    producer_plugin_id: None,
+                    source_entry_id: format!("done-{idx}"),
+                    source_kind: Some("external".into()),
+                    source_name: Some("CI".into()),
+                    open_target: None,
+                    title: format!("完成 {idx}"),
+                    body: None,
+                    kind: "once".into(),
+                    fire_at: Some("2026-12-16T09:00:00+08:00".into()),
+                    recurrence: None,
+                    payload: None,
+                    delivery: None,
+                })
+                .unwrap();
+            let occ = "2026-12-16T09:00:00+08:00".to_string();
+            store.mark_fired(&outcome.id, &occ).unwrap();
+            store
+                .act(ReminderAct {
+                    id: outcome.id,
+                    occurrence_at: occ,
+                    action: "done".into(),
+                    note: None,
+                })
+                .unwrap();
+        }
+        store
+            .upsert(ReminderPut {
+                producer_card_id: "ext:ci".into(),
+                producer_plugin_id: None,
+                source_entry_id: "active-1".into(),
+                source_kind: Some("external".into()),
+                source_name: Some("CI".into()),
+                open_target: None,
+                title: "仍在执行".into(),
+                body: None,
+                kind: "once".into(),
+                fire_at: Some("2026-12-16T12:00:00+08:00".into()),
+                recurrence: None,
+                payload: None,
+                delivery: None,
+            })
+            .unwrap();
+
+        let removed = store.prune_external_completed(1).unwrap();
+        assert_eq!(removed, 3);
+        let remaining = store.query(ReminderQuery::default()).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|r| r.producer_entry_id == "active-1"));
     }
 }

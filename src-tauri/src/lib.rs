@@ -1,5 +1,6 @@
 // 存储、插件、邮箱、提醒调度与 Win32 桌面双态引擎模块声明
 pub mod commands;
+pub mod ingress;
 pub mod mail;
 mod organizer_wallpaper;
 pub mod plugins;
@@ -567,6 +568,7 @@ fn start_wal_checkpoint_loop(app: AppHandle) {
 
 /// 应用退出前统一恢复桌面图标状态并释放全部 Win32 句柄
 pub(crate) fn cleanup_on_exit(app: &AppHandle) {
+    crate::ingress::shutdown_runtime(app);
     // 退出前做一次非阻塞 WAL 收尾整理，避免下轮启动背着上一轮的日志文件跑
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mail_db) = state.mail_db.try_lock() {
@@ -677,7 +679,9 @@ pub fn run() {
                     Err(err) => eprintln!("[reminder] 旧提醒迁移失败: {err}"),
                 }
             }
-            crate::reminders::scheduler::start(app.handle().clone());
+            let ingress_runtime = ingress::IngressRuntime::new(&paths, settings.ingress_enabled);
+            let ingress_enabled = settings.ingress_enabled;
+            let ingress_port = settings.ingress_port;
 
             let state = AppState::new(
                 paths,
@@ -690,7 +694,14 @@ pub fn run() {
                 hit_tracker.clone(),
                 loaded_plugins,
             );
+            let reminder_wakeup = Arc::clone(&state.reminder_wakeup);
             app.manage(state);
+            crate::reminders::scheduler::start(app.handle().clone(), reminder_wakeup);
+            if let Err(err) = ingress_runtime.reconcile(app.handle(), ingress_enabled, ingress_port)
+            {
+                eprintln!("[ingress] 启动接入网关失败: {err}");
+            }
+            app.manage(ingress_runtime);
 
             // 启动整理 + 10 分钟周期整理：都投递到后台，setup 主线程只负责发车
             {
@@ -841,6 +852,7 @@ pub fn run() {
             hotkey_failures,
             commands::load_cards,
             commands::save_cards,
+            commands::patch_card,
             commands::reminder_preview,
             commands::reminder_put,
             commands::reminder_patch,
@@ -849,6 +861,11 @@ pub fn run() {
             commands::reminder_act,
             commands::reminder_delete,
             commands::reminder_delete_by_source,
+            commands::bus_query_events,
+            commands::get_ingress_status,
+            commands::rotate_ingress_token,
+            commands::copy_ingress_token,
+            commands::open_reminder_target,
             commands::capsule_show,
             commands::capsule_hide,
             commands::reveal_card,

@@ -318,12 +318,14 @@ describe("Minimal Frameless v3（方向 3）卡片多态与分区布局", () => 
           defaultSize: { width: 148, height: 148 },
         }}
         themeTokens={BUILTIN_FALLBACK_THEMES[1].tokens}
-        fallbackHtml='<div class="dial"><span data-widget-value="time"></span><span data-widget-value="date"></span></div>'
+        fallbackHtml='<div class="dial"><span data-widget-value="time"></span><span data-widget-value="seconds"></span><span data-widget-value="date"></span></div>'
       />,
     );
 
     const timeNode = document.querySelector('[data-widget-value="time"]');
+    const secondsNode = document.querySelector('[data-widget-value="seconds"]');
     expect(timeNode?.textContent).toMatch(/^\d{2}:\d{2}$/);
+    expect(secondsNode?.textContent).toMatch(/^:\d{2}$/);
   });
 
   it("OrbPluginSkin 支持点击球体锁定展开与再次点击/Esc 收起，arrangeMinimalSymmetricLayout 环绕零重叠", () => {

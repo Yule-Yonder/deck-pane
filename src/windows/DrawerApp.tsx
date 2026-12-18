@@ -92,6 +92,7 @@ export function DrawerApp({
     initialCards,
     initialSettings,
     initialPlugins,
+    enableReminderWriteBack: false,
     getViewportSize: getDrawerViewport,
   });
 
@@ -239,18 +240,6 @@ export function DrawerApp({
       hideTimerRef.current = null;
       void requestHideDrawer();
     }, delayMs);
-  };
-
-  /** 跨卡写回：提醒卡编辑其他卡片的待办时，按来源卡片 id 更新 */
-  const handlePatchCard = (cardId: string, todos: unknown[]) => {
-    const target = cards.find((c) => c.id === cardId);
-    if (!target) {
-      return;
-    }
-    handleUpdateCard({
-      ...target,
-      pluginConfig: { ...(target.pluginConfig ?? {}), todos },
-    } as CardInstance);
   };
 
   const orderedCards = useMemo(() => {
@@ -497,7 +486,6 @@ export function DrawerApp({
                     )
                   }
                   onUpdateCard={handleUpdateCard}
-                  onPatchCard={handlePatchCard}
                   onUpdateLayout={handleUpdateLayout}
                   onDeleteCard={handleDeleteCard}
                 />

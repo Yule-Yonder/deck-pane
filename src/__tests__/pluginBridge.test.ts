@@ -302,4 +302,24 @@ describe("PluginBridgeHost 扩展能力与默认内置插件", () => {
       "builtin.desktop-organizer",
     ]);
   });
+
+  it("声明 bus.subscribe 权限的沙箱插件可通过 bus.query 订阅历史，未授权插件被拒绝", async () => {
+    const busQuery = vi.fn().mockResolvedValue([{ seq: 1, topic: "agent.done" }]);
+    const allowed = new PluginBridgeHost("ext.monitor", ["bus.subscribe"], {
+      busQuery,
+    });
+    const ok = await allowed.handleRpc({
+      reqId: "b1",
+      method: "bus.query",
+      params: { topicPrefix: "agent.*", afterSeq: 0 },
+    });
+    expect(ok.error).toBeUndefined();
+    expect(ok.result).toEqual([{ seq: 1, topic: "agent.done" }]);
+
+    const denied = new PluginBridgeHost("ext.untrusted", ["storage.get"], {
+      busQuery,
+    });
+    const err = await denied.handleRpc({ reqId: "b2", method: "bus.query" });
+    expect(err.error).toContain("未授权能力");
+  });
 });

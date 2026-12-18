@@ -14,6 +14,7 @@ const ipcMocks = vi.hoisted(() => ({
   capsuleShow: vi.fn(async () => {}),
   capsuleHide: vi.fn(async () => {}),
   revealCard: vi.fn(async () => {}),
+  openReminderTarget: vi.fn(async () => {}),
   openSettingsWindow: vi.fn(async () => {}),
   listenReminderDue: vi.fn(async () => () => {}),
   listenRemindersUpdated: vi.fn(async () => () => {}),
@@ -35,6 +36,7 @@ vi.mock("../shared/ipc", () => ({
   capsuleShow: ipcMocks.capsuleShow,
   capsuleHide: ipcMocks.capsuleHide,
   revealCard: ipcMocks.revealCard,
+  openReminderTarget: ipcMocks.openReminderTarget,
   openSettingsWindow: ipcMocks.openSettingsWindow,
   listenReminderDue: ipcMocks.listenReminderDue,
   listenRemindersUpdated: ipcMocks.listenRemindersUpdated,
@@ -314,5 +316,29 @@ describe("CapsuleApp 动作接线", () => {
     expect(windowMocks.setSize).toHaveBeenCalledWith(
       expect.objectContaining({ width: 380, height: 96 }),
     );
+  });
+
+  it("外部来源附带 openTarget 时点「打开来源」走 openReminderTarget 而不调用 revealCard", async () => {
+    const extReminder = {
+      ...reminder,
+      id: "rem-ext-1",
+      producerCardId: "ext:coding-agent",
+      producerEntryId: "job-1",
+      sourceKind: "external" as const,
+      sourceName: "AI Agent",
+      openTarget: "https://example.com/report",
+      title: "Agent 任务完成",
+    };
+    ipcMocks.reminderQuery.mockResolvedValue([extReminder]);
+
+    render(<CapsuleApp />);
+    await screen.findByTestId("capsule-expanded");
+    clickAction("打开来源");
+    await waitFor(() =>
+      expect(ipcMocks.openReminderTarget).toHaveBeenCalledWith(
+        "https://example.com/report",
+      ),
+    );
+    expect(ipcMocks.revealCard).not.toHaveBeenCalled();
   });
 });

@@ -36,14 +36,27 @@
       border: 1px dashed rgba(2, 132, 199, 0.28);
       pointer-events: none;
     }
-    .td-clock-time {
+    .td-clock-time-row {
       position: relative;
-      font-size: 2.125rem;
-      font-weight: 300;
-      letter-spacing: -0.04em;
+      display: inline-flex;
+      align-items: baseline;
+      justify-content: center;
       line-height: 1;
       font-variant-numeric: tabular-nums;
+    }
+    .td-clock-time {
+      font-size: 1.95rem;
+      font-weight: 300;
+      letter-spacing: -0.04em;
       color: var(--td-text-primary, #0f172a);
+    }
+    .td-clock-seconds {
+      margin-left: 1px;
+      font-size: 1.0625rem;
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      color: var(--td-accent, #0284c7);
+      opacity: 0.85;
     }
     .td-clock-date {
       position: relative;
@@ -66,7 +79,9 @@
   </style>
   <div class="td-clock-dial">
     <div class="td-clock-ring"></div>
-    <div data-widget-value="time" class="td-clock-time">10:02</div>
+    <div class="td-clock-time-row">
+      <span data-widget-value="time" class="td-clock-time">10:02</span><span data-widget-value="seconds" class="td-clock-seconds">:00</span>
+    </div>
     <div data-widget-value="date" class="td-clock-date">12月15日 星期二</div>
     <span class="td-clock-pill">● 雪镜</span>
   </div>

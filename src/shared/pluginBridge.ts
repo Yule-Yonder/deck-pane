@@ -33,6 +33,7 @@ export interface BridgeHandlers {
   storageSet?: (params: Record<string, unknown>) => Promise<unknown>;
   hitRegionSetShapes?: (params: Record<string, unknown>) => Promise<unknown>;
   cardRequestDrag?: (params: Record<string, unknown>) => Promise<unknown>;
+  busQuery?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 
 /** 卡片实例本地配置与安全命中/拖拽能力（无需在 manifest 中额外声明系统权限） */
@@ -135,7 +136,8 @@ export class PluginBridgeHost {
 
     if (
       !CARD_SCOPED_METHODS.has(req.method) &&
-      !this.permissions.includes(req.method)
+      !this.permissions.includes(req.method) &&
+      !(req.method === "bus.query" && this.permissions.includes("bus.subscribe"))
     ) {
       return {
         reqId: req.reqId,
@@ -277,6 +279,9 @@ export class PluginBridgeHost {
     }
     if (method === "card.requestDrag" && this.handlers.cardRequestDrag) {
       return this.handlers.cardRequestDrag(params);
+    }
+    if (method === "bus.query" && this.handlers.busQuery) {
+      return this.handlers.busQuery(params);
     }
     return UNIMPLEMENTED_METHOD;
   }

@@ -159,6 +159,35 @@ export interface DockSettings {
   autoCheckUpdates?: boolean;
   /** 用户点“跳过此版本”的应用版本号（隐藏设置小红点） */
   ignoredAppVersion?: string | null;
+  /** 本地外部应用/Agent 事件接入网关开关（默认 false） */
+  ingressEnabled?: boolean;
+  /** 可选固定监听端口（>=1024；留空自动分配） */
+  ingressPort?: number | null;
+}
+
+/** 通用事件收件箱标准事件记录 */
+export interface BusEventRecord {
+  seq: number;
+  id: string;
+  topic: string;
+  sourceKind: "card" | "plugin" | "external";
+  sourceId: string;
+  sourceName?: string | null;
+  idempotencyKey?: string | null;
+  payload: unknown;
+  openTarget?: string | null;
+  createdAt: string;
+}
+
+/** 本地接入网关脱敏状态快照（不含 Token 明文） */
+export interface IngressStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number | null;
+  endpoint: string | null;
+  discoveryPath: string;
+  tokenPath: string;
+  tokenConfigured: boolean;
 }
 
 /** 应用安装形态 */

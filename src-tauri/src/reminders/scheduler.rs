@@ -17,6 +17,9 @@ pub struct DueItem {
     pub id: String,
     pub card_id: String,
     pub entry_id: String,
+    pub source_kind: String,
+    pub source_name: Option<String>,
+    pub open_target: Option<String>,
     pub title: String,
     pub occurrence_at: String,
     /// 行级投递通道（reminders.delivery），None 表示回落到卡级 / 全局
@@ -80,6 +83,9 @@ fn due_from_plan(
                 delivery: record.delivery.clone(),
                 card_id: record.producer_card_id.clone(),
                 entry_id: record.source_entry_id.clone(),
+                source_kind: record.source_kind.clone(),
+                source_name: record.source_name.clone(),
+                open_target: record.open_target.clone(),
                 title: record.title.clone(),
                 occurrence_at,
             }))
@@ -100,6 +106,9 @@ fn due_from_snooze(store: &ReminderStore, now: DateTime<Local>) -> Result<Vec<Du
                 id: record.id,
                 card_id: record.producer_card_id,
                 entry_id: record.source_entry_id,
+                source_kind: record.source_kind,
+                source_name: record.source_name,
+                open_target: record.open_target,
                 title: record.title,
                 occurrence_at: note,
                 delivery: record.delivery.clone(),
@@ -109,12 +118,15 @@ fn due_from_snooze(store: &ReminderStore, now: DateTime<Local>) -> Result<Vec<Du
     Ok(out)
 }
 
-/// 启动 30 秒扫描循环
-pub fn start(app: AppHandle) {
+/// 启动 30 秒扫描循环 + 外部/即时事件立即唤醒通道
+pub fn start(app: AppHandle, wakeup: std::sync::Arc<tokio::sync::Notify>) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = wakeup.notified() => {}
+            }
             let Some(state) = app.try_state::<crate::commands::AppState>() else {
                 continue;
             };
@@ -179,6 +191,9 @@ pub fn start(app: AppHandle) {
                         "id": item.id,
                         "cardId": item.card_id,
                         "entryId": item.entry_id,
+                        "sourceKind": item.source_kind,
+                        "sourceName": item.source_name,
+                        "openTarget": item.open_target,
                         "title": item.title,
                         "occurrenceAt": item.occurrence_at,
                         "delivery": delivery,
@@ -225,6 +240,9 @@ mod tests {
             producer_card_id: "card-todo".into(),
             producer_plugin_id: None,
             source_entry_id: entry.into(),
+            source_kind: None,
+            source_name: None,
+            open_target: None,
             title: "站会".into(),
             body: None,
             kind: "once".into(),

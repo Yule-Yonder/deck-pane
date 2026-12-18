@@ -238,6 +238,8 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   fontScale: 1,
   autoCheckUpdates: true,
   ignoredAppVersion: null,
+  ingressEnabled: false,
+  ingressPort: null,
   enabledPlugins: [
     "builtin.themes",
     "builtin.clipboard",

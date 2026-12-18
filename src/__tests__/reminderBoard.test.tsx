@@ -8,6 +8,7 @@ const ipc = vi.hoisted(() => ({
   reminderQuery: vi.fn(),
   reminderAct: vi.fn(),
   reminderDelete: vi.fn(),
+  openReminderTarget: vi.fn(async () => {}),
 }));
 
 vi.mock("../shared/ipc", async () => {
@@ -17,6 +18,7 @@ vi.mock("../shared/ipc", async () => {
     reminderQuery: ipc.reminderQuery,
     reminderAct: ipc.reminderAct,
     reminderDelete: ipc.reminderDelete,
+    openReminderTarget: ipc.openReminderTarget,
     openSettingsWindow: vi.fn(async () => {}),
     listenRemindersUpdated: async () => () => {},
   };
@@ -169,5 +171,27 @@ describe("提醒管理面板", () => {
     ipc.reminderQuery.mockResolvedValue([]);
     renderBoard();
     expect(await screen.findByText("这里还没有提醒")).toBeInTheDocument();
+  });
+
+  it("外部来源条目直接显示外部来源名并支持点击打开目标", async () => {
+    ipc.reminderQuery.mockResolvedValue([
+      view({
+        id: "rem-ext",
+        producerCardId: "ext:agent",
+        producerEntryId: "job-7",
+        sourceKind: "external",
+        sourceName: "Coding Agent",
+        openTarget: "https://example.com/log",
+        title: "打包完成",
+      }),
+    ]);
+    renderBoard();
+
+    expect(await screen.findByText("外部·Coding Agent")).toBeInTheDocument();
+    expect(screen.getByText("打包完成")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("reminder-open-target"));
+    await waitFor(() =>
+      expect(ipc.openReminderTarget).toHaveBeenCalledWith("https://example.com/log"),
+    );
   });
 });

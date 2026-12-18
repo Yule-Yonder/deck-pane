@@ -49,6 +49,8 @@ vi.mock("../shared/ipc", () => ({
   listenCardReveal: async () => () => {},
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
+  patchCard: async () => 0,
+  listenCardPatched: async () => () => {},
   loadLayoutHistory: ipcMocks.loadLayoutHistory,
   saveLayoutHistory: ipcMocks.saveLayoutHistory,
   loadSettings: ipcMocks.loadSettings,

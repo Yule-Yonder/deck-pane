@@ -2,7 +2,7 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ErrorInfo } from "react";
 import type { ReactNode } from "react";
-import { getSystemStats } from "../shared/ipc";
+import { busQueryEvents, getSystemStats, listenBusEvent } from "../shared/ipc";
 import { insertClipboardEntry } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
@@ -405,9 +405,41 @@ function PluginSandboxFrame({
           );
           return { moved: true };
         },
+        busQuery: async (params) => {
+          return busQueryEvents({
+            topicPrefix:
+              typeof params.topicPrefix === "string" ? params.topicPrefix : undefined,
+            afterSeq:
+              typeof params.afterSeq === "number" && Number.isFinite(params.afterSeq)
+                ? params.afterSeq
+                : undefined,
+            limit:
+              typeof params.limit === "number" && Number.isFinite(params.limit)
+                ? Math.min(Math.max(1, Math.floor(params.limit)), 50)
+                : 50,
+          });
+        },
       },
       "null",
     );
+  }, [plugin]);
+
+  useEffect(() => {
+    if (!plugin?.manifest.permissions.includes("bus.subscribe")) {
+      return;
+    }
+    let active = true;
+    const unlistenPromise = listenBusEvent((event) => {
+      if (!active) return;
+      const win = iframeRef.current?.contentWindow;
+      if (win) {
+        win.postMessage({ type: "td-bus-event", event }, "*");
+      }
+    });
+    return () => {
+      active = false;
+      void unlistenPromise.then((fn) => fn());
+    };
   }, [plugin]);
 
   useEffect(() => {

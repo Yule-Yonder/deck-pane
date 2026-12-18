@@ -9,6 +9,7 @@ import {
   listenRemindersUpdated,
   listenSettingsUpdated,
   loadSettings,
+  openReminderTarget,
   openSettingsWindow,
   reminderAct,
   reminderQuery,
@@ -293,7 +294,13 @@ export function CapsuleApp() {
 
   const openSource = useCallback(
     async (item: ReminderView) => {
-      await revealCard(item.producerCardId);
+      if (item.openTarget) {
+        await openReminderTarget(item.openTarget).catch(() => {});
+      } else if (item.sourceKind !== "external") {
+        await revealCard(item.producerCardId);
+      } else {
+        await openSettingsWindow("reminders");
+      }
       clearCollapseTimer();
       dispatch({ type: "collapse" });
       await syncEmptyWindow(pinnedRef.current);

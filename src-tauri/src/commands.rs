@@ -280,6 +280,12 @@ pub struct DockSettingsData {
     /// 用户点击“跳过此版本”的应用版本号（隐藏设置小红点，不屏蔽手动检查）
     #[serde(default)]
     pub ignored_app_version: Option<String>,
+    /// 本地外部应用/Agent 事件接入网关开关（默认关闭，关闭时不占端口、零后台任务）
+    #[serde(default)]
+    pub ingress_enabled: bool,
+    /// 可选固定监听端口（>=1024；留空由系统分配空闲端口并写入 discovery 文件）
+    #[serde(default)]
+    pub ingress_port: Option<u16>,
 }
 
 impl Default for DockSettingsData {
@@ -317,6 +323,8 @@ impl Default for DockSettingsData {
             ambient_clock: default_auto_mode(),
             auto_check_updates: true,
             ignored_app_version: None,
+            ingress_enabled: false,
+            ingress_port: None,
         }
     }
 }
@@ -413,10 +421,14 @@ pub struct AppState {
     pub clipboard: Mutex<ClipboardDb>,
     pub mail_db: Mutex<MailDb>,
     pub reminders: Mutex<crate::reminders::ReminderStore>,
+    /// 外部/即时提醒唤醒信号：投递即时事件后立即唤醒调度循环
+    pub reminder_wakeup: Arc<tokio::sync::Notify>,
     pub sys_monitor: Mutex<shell_ops::SystemMonitor>,
     pub vault: Mutex<VaultSession>,
     pub hit_tracker: HitRegionTracker,
     pub cards_write_lock: Mutex<()>,
+    /// 卡片状态单调版本号（用于增量事件 state:card-patched 乱序保护）
+    pub cards_rev: std::sync::atomic::AtomicU64,
     pub plugins: Mutex<Vec<LoadedPlugin>>,
     pub master_password: Mutex<Option<String>>,
     pub privacy: Mutex<crate::storage::privacy::PrivacyState>,
@@ -450,10 +462,12 @@ impl AppState {
             clipboard: Mutex::new(clipboard),
             mail_db: Mutex::new(mail_db),
             reminders: Mutex::new(reminders),
+            reminder_wakeup: Arc::new(tokio::sync::Notify::new()),
             sys_monitor: Mutex::new(sys_monitor),
             vault: Mutex::new(vault),
             hit_tracker,
             cards_write_lock: Mutex::new(()),
+            cards_rev: std::sync::atomic::AtomicU64::new(1),
             plugins: Mutex::new(plugins),
             master_password: Mutex::new(None),
             privacy: Mutex::new(crate::storage::privacy::PrivacyState::default()),
@@ -4304,8 +4318,78 @@ pub fn save_cards(
         }
         save_cards_to_paths(&state.paths, &cards)?;
     }
+    state
+        .cards_rev
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = app.emit("state:cards-updated", &cards);
     Ok(())
+}
+
+/// 在已持久化卡片列表中按 id 原位替换单张卡片，未找到则拒绝覆写
+pub fn apply_card_patch_in_list(
+    cards: &mut serde_json::Value,
+    mut card: serde_json::Value,
+    preserve_desktop: bool,
+) -> Result<serde_json::Value, String> {
+    let target_id = card
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| "局部更新缺少有效的卡片 id".to_string())?
+        .to_string();
+    let list = cards
+        .as_array_mut()
+        .ok_or_else(|| "cards.json 根节点不是数组".to_string())?;
+    let slot = list
+        .iter_mut()
+        .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(target_id.as_str()))
+        .ok_or_else(|| format!("未找到待更新的卡片: {target_id}"))?;
+    if preserve_desktop {
+        if let (Some(target_obj), Some(existing_obj)) = (card.as_object_mut(), slot.as_object()) {
+            for field in ["desktopLayout", "desktopLayoutsByViewport"] {
+                if let Some(value) = existing_obj.get(field) {
+                    target_obj.insert(field.to_string(), value.clone());
+                } else {
+                    target_obj.remove(field);
+                }
+            }
+        }
+    }
+    *slot = card.clone();
+    Ok(card)
+}
+
+/// 单卡增量保存并仅广播变更的卡片对象（免除全量 cards.json IPC 序列化与全体组件重绘）
+#[tauri::command]
+pub fn patch_card(
+    card: serde_json::Value,
+    preserve_desktop: Option<bool>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<u64, String> {
+    let updated = {
+        let _guard = state
+            .cards_write_lock
+            .lock()
+            .map_err(|_| "卡片存储锁已损坏".to_string())?;
+        let mut cards = load_cards_from_paths(&state.paths)?;
+        let updated =
+            apply_card_patch_in_list(&mut cards, card, preserve_desktop.unwrap_or(false))?;
+        save_cards_to_paths(&state.paths, &cards)?;
+        updated
+    };
+    let rev = state
+        .cards_rev
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1;
+    let _ = app.emit(
+        "state:card-patched",
+        serde_json::json!({
+            "card": updated,
+            "rev": rev,
+        }),
+    );
+    Ok(rev)
 }
 
 /// 预览周期规则的下次触发时间（前端「识别结果确认条」用）
@@ -4387,6 +4471,14 @@ pub fn save_settings(
                 });
             }
             None => {}
+        }
+    }
+
+    if prev_settings.ingress_enabled != settings.ingress_enabled
+        || prev_settings.ingress_port != settings.ingress_port
+    {
+        if let Some(runtime) = app.try_state::<crate::ingress::IngressRuntime>() {
+            runtime.reconcile(&app, settings.ingress_enabled, settings.ingress_port)?;
         }
     }
 
@@ -4994,7 +5086,75 @@ pub async fn reminder_put(
         store.upsert(payload)?
     };
     let _ = app.emit("state:reminders-updated", ());
+    state.reminder_wakeup.notify_one();
     Ok(outcome)
+}
+
+/// 按主题前缀与增量游标查询通用事件收件箱（支持任意原生卡/沙箱插件消费外部或总线消息）
+#[tauri::command]
+pub async fn bus_query_events(
+    state: State<'_, AppState>,
+    query: crate::reminders::BusEventQuery,
+) -> Result<Vec<crate::reminders::BusEventRecord>, String> {
+    let store = state.reminders.lock().map_err(|_| "提醒存储锁失效")?;
+    store.query_bus_events(query)
+}
+
+/// 查询外部接入网关脱敏状态（不含 Token 明文）
+#[tauri::command]
+pub fn get_ingress_status(app: AppHandle) -> crate::ingress::IngressStatus {
+    app.try_state::<crate::ingress::IngressRuntime>()
+        .map(|rt| rt.status())
+        .unwrap_or_else(|| crate::ingress::IngressStatus {
+            enabled: false,
+            running: false,
+            port: None,
+            endpoint: None,
+            discovery_path: String::new(),
+            token_path: String::new(),
+            token_configured: false,
+        })
+}
+
+/// 轮换本地 Bearer Token 并立即重载运行中的网关实例
+#[tauri::command]
+pub fn rotate_ingress_token(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::ingress::IngressStatus, String> {
+    let runtime = app
+        .try_state::<crate::ingress::IngressRuntime>()
+        .ok_or_else(|| "接入网关未初始化".to_string())?;
+    let preferred_port = load_settings_from_paths(&state.paths)
+        .ok()
+        .and_then(|s| s.ingress_port);
+    runtime.rotate_token(&app, preferred_port)
+}
+
+/// 将本地 Bearer Token 直接写入系统剪贴板（不在前端状态或日志回传明文）
+#[tauri::command]
+pub fn copy_ingress_token(app: AppHandle) -> Result<(), String> {
+    let runtime = app
+        .try_state::<crate::ingress::IngressRuntime>()
+        .ok_or_else(|| "接入网关未初始化".to_string())?;
+    let token = runtime.read_token_for_clipboard()?;
+    shell_ops::write_clipboard_text(&token)
+}
+
+/// 安全打开提醒附带的外部目标（仅放行 http/https 链接或通过资源管理器定位本机存在路径）
+#[tauri::command]
+pub async fn open_reminder_target(target: String) -> Result<(), String> {
+    let validated = crate::ingress::validate_open_target(&target)?;
+    let lower = validated.to_ascii_lowercase();
+    tokio::task::spawn_blocking(move || {
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            shell_ops::open_url(&validated)
+        } else {
+            shell_ops::open_folder_or_terminal(&validated, false)
+        }
+    })
+    .await
+    .map_err(|e| format!("打开目标任务异常: {e}"))?
 }
 
 /// 局部修改（日历拖拽改期只改 fireAt）
@@ -5388,6 +5548,32 @@ mod tests {
         assert_eq!(merged[1]["id"], "c");
         assert!(!same_card_ids(&current, &incoming));
         assert!(same_card_ids(&current, &current));
+    }
+
+    #[test]
+    fn apply_card_patch_updates_only_matching_card_and_rejects_missing() {
+        let mut cards = serde_json::json!([
+            { "id": "c1", "title": "旧标题", "collapsed": false, "desktopLayout": { "xPct": 0.4, "yPct": 0.2, "width": 320, "height": 280 } },
+            { "id": "c2", "title": "保留卡", "collapsed": false }
+        ]);
+        let updated = apply_card_patch_in_list(
+            &mut cards,
+            serde_json::json!({ "id": "c1", "title": "新标题", "collapsed": true, "desktopLayout": { "xPct": 0.1, "yPct": 0.1, "width": 200, "height": 200 } }),
+            true,
+        )
+        .expect("patch matching card");
+        assert_eq!(updated["title"], "新标题");
+        assert_eq!(cards[0]["collapsed"], true);
+        assert_eq!(cards[0]["desktopLayout"]["xPct"], 0.4);
+        assert_eq!(cards[1]["title"], "保留卡");
+
+        let missing_err = apply_card_patch_in_list(
+            &mut cards,
+            serde_json::json!({ "id": "missing", "title": "不存在" }),
+            false,
+        )
+        .expect_err("missing card must fail");
+        assert!(missing_err.contains("未找到待更新的卡片"));
     }
 
     fn temp_paths(tag: &str) -> (PathBuf, DataPaths) {
@@ -6366,6 +6552,9 @@ pub async fn reminder_create_test(
             producer_card_id: "settings-test".into(),
             producer_plugin_id: None,
             source_entry_id: entry_id,
+            source_kind: Some("plugin".into()),
+            source_name: Some("设置中心测试".into()),
+            open_target: None,
             title: "测试提醒".into(),
             body: Some("这条提醒来自设置页的测试按钮".into()),
             kind: "once".into(),

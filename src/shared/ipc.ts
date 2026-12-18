@@ -3,7 +3,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
-import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, PrivacyDomain, PrivacySettings, PrivacySnapshot } from "./types";
+import type { AppUpdateProgress, AppUpdateSnapshot, BusEventRecord, CardInstance, IngressStatus, PrivacyDomain, PrivacySettings, PrivacySnapshot } from "./types";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
@@ -401,8 +401,16 @@ export function normalizeMailFetchLimit(limit: number | null | undefined): numbe
 }
 
 /** Tauri 全局广播事件与载荷类型映射 */
+export interface CardPatchedPayload {
+  card: CardInstance;
+  rev: number;
+}
+
 export interface IpcEventMap {
+  /** 卡片全量同步事件 */
   "state:cards-updated": CardInstance[];
+  /** 单卡增量同步事件 */
+  "state:card-patched": CardPatchedPayload;
   "state:layout-history-updated": LayoutHistoryEntry[];
   "state:settings-updated": DockSettings;
   "state:plugins-updated": LoadedPlugin[];
@@ -454,6 +462,8 @@ export interface IpcEventMap {
   "app:update-state": AppUpdateSnapshot;
   /** 应用在线更新下载进度 */
   "app:update-progress": AppUpdateProgress;
+  /** 外部/内部通用事件总线推送 */
+  "bus:event": BusEventRecord;
 }
 
 /** 判断当前是否处于 Tauri WebView 运行时环境中 */
@@ -501,6 +511,28 @@ export function saveCards(cards: CardInstance[], options?: { preserveDesktop?: b
   const pending = cardSaveQueue.catch(() => undefined).then(() => safeInvoke("save_cards", { cards, ...(options?.preserveDesktop ? { preserveDesktop: true } : {}), ...(options?.geometryOnly ? { geometryOnly: true } : {}) }, () => undefined));
   cardSaveQueue = pending;
   return pending;
+}
+
+/** 单卡增量持久化与局部广播（沿用统一串行队列防止覆盖整表写盘） */
+export function patchCard(
+  card: CardInstance,
+  options?: { preserveDesktop?: boolean },
+): Promise<number> {
+  let revResult = 0;
+  const pending = cardSaveQueue
+    .catch(() => undefined)
+    .then(async () => {
+      revResult = await safeInvoke(
+        "patch_card",
+        {
+          card,
+          ...(options?.preserveDesktop ? { preserveDesktop: true } : {}),
+        },
+        () => 0,
+      );
+    });
+  cardSaveQueue = pending;
+  return pending.then(() => revResult);
 }
 
 /**
@@ -1052,6 +1084,9 @@ export interface ReminderDuePayload {
   id?: string;
   cardId: string;
   entryId: string;
+  sourceKind?: "card" | "plugin" | "external";
+  sourceName?: string | null;
+  openTarget?: string | null;
   title: string;
   occurrenceAt?: string;
   delivery?: "capsule" | "system";
@@ -1079,6 +1114,9 @@ export interface ReminderView {
   id: string;
   producerCardId: string;
   producerEntryId: string;
+  sourceKind?: "card" | "plugin" | "external";
+  sourceName?: string | null;
+  openTarget?: string | null;
   title: string;
   body?: string | null;
   kind: "once" | "recurring";
@@ -1283,6 +1321,13 @@ export function listenCardsUpdated(
   handler: (cards: CardInstance[]) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("state:cards-updated", handler);
+}
+
+/** 监听单卡增量同步事件 */
+export function listenCardPatched(
+  handler: (payload: CardPatchedPayload) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("state:card-patched", handler);
 }
 
 /** 监听全局设置更新事件 */
@@ -1949,4 +1994,64 @@ export function listenAppUpdateProgress(
   handler: (payload: IpcEventMap["app:update-progress"]) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("app:update-progress", handler);
+}
+
+/** 查询通用事件收件箱历史消息（供原生卡片/沙箱插件消费或休眠补拉） */
+export function busQueryEvents(query: {
+  topicPrefix?: string;
+  afterSeq?: number;
+  limit?: number;
+} = {}): Promise<BusEventRecord[]> {
+  return safeInvoke("bus_query_events", { query }, () => []);
+}
+
+/** 实时订阅通用总线事件 */
+export function listenBusEvent(
+  handler: (event: BusEventRecord) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("bus:event", handler);
+}
+
+/** 读取外部接入网关脱敏状态（不含 Bearer Token 明文） */
+export function getIngressStatus(): Promise<IngressStatus> {
+  return safeInvoke(
+    "get_ingress_status",
+    undefined,
+    (): IngressStatus => ({
+      enabled: false,
+      running: false,
+      port: null,
+      endpoint: null,
+      discoveryPath: "",
+      tokenPath: "",
+      tokenConfigured: false,
+    }),
+  );
+}
+
+/** 轮换本地接入网关令牌并热重载运行中的监听端口 */
+export function rotateIngressToken(): Promise<IngressStatus> {
+  return safeInvoke(
+    "rotate_ingress_token",
+    undefined,
+    (): IngressStatus => ({
+      enabled: false,
+      running: false,
+      port: null,
+      endpoint: null,
+      discoveryPath: "",
+      tokenPath: "",
+      tokenConfigured: false,
+    }),
+  );
+}
+
+/** 将本地 Bearer 令牌安全写入系统剪贴板 */
+export function copyIngressToken(): Promise<void> {
+  return safeInvoke("copy_ingress_token", undefined, () => undefined);
+}
+
+/** 安全打开外部通知或提醒附带的目标地址/路径 */
+export function openReminderTarget(target: string): Promise<void> {
+  return safeInvoke("open_reminder_target", { target }, () => undefined);
 }

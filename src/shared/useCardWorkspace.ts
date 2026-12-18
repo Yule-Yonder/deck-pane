@@ -14,7 +14,7 @@ import { listenSettingsUpdated } from "./ipc";
 import { loadCards } from "./ipc";
 import { loadLayoutHistory } from "./ipc";
 import { loadSettings } from "./ipc";
-import { saveCards as saveCardsIpc } from "./ipc";
+import { patchCard as patchCardIpc, saveCards as saveCardsIpc } from "./ipc";
 import { saveLayoutHistory } from "./ipc";
 import { saveSettings } from "./ipc";
 import type { LoadedPlugin } from "./ipc";
@@ -296,6 +296,8 @@ export interface UseCardWorkspaceOptions {
   initialPlugins?: LoadedPlugin[];
   autoApplyStarterBento?: boolean;
   enableLayoutHistory?: boolean;
+  /** 是否在本工作区执行 reminder:acted 回写；主常驻桌面态开启，抽屉态关闭以防并发写盘 */
+  enableReminderWriteBack?: boolean;
   getViewportSize: () => { width: number; height: number };
   onAfterInitialLoad?: () => void;
 }
@@ -318,14 +320,28 @@ export function useCardWorkspace({
   initialPlugins,
   autoApplyStarterBento = false,
   enableLayoutHistory = false,
+  enableReminderWriteBack = true,
   getViewportSize,
   onAfterInitialLoad,
 }: UseCardWorkspaceOptions) {
+  const preserveDesktopOnSave = !enableLayoutHistory;
   const saveCards = useCallback(
-    (items: CardInstance[], preserveDesktop = !enableLayoutHistory) =>
+    (items: CardInstance[], preserveDesktop = preserveDesktopOnSave) =>
       preserveDesktop ? saveCardsIpc(items, { preserveDesktop: true }) : saveCardsIpc(items),
-    [enableLayoutHistory],
+    [preserveDesktopOnSave],
   );
+  const persistSingleCard = useCallback(
+    (nextCard: CardInstance, nextAll: CardInstance[]) => {
+      if (isTauriRuntime() && typeof patchCardIpc === "function") {
+        return patchCardIpc(nextCard, { preserveDesktop: preserveDesktopOnSave }).catch(() =>
+          saveCards(nextAll),
+        );
+      }
+      return saveCards(nextAll);
+    },
+    [preserveDesktopOnSave, saveCards],
+  );
+  const lastCardRevRef = useRef(0);
   const [cards, setCards] = useState<CardInstance[]>(initialCards ?? []);
   const [viewportError, setViewportError] = useState<string | null>(null);
   const [settings, setSettings] = useState<DockSettings>(
@@ -503,6 +519,20 @@ export function useCardWorkspace({
           cardsRef.current = nextCards;
           setCards(nextCards);
         }
+      }),
+      listenEvent("state:card-patched", ({ card, rev }) => {
+        if (!active) return;
+        if (rev > 0 && rev < lastCardRevRef.current) return;
+        if (rev > lastCardRevRef.current) {
+          lastCardRevRef.current = rev;
+        }
+        const current = cardsRef.current;
+        if (!current.some((item) => item.id === card.id)) {
+          return;
+        }
+        const next = current.map((item) => (item.id === card.id ? card : item));
+        cardsRef.current = next;
+        setCards(next);
       }),
       ...(enableLayoutHistory && typeof listenLayoutHistoryUpdated === "function"
         ? [
@@ -729,7 +759,7 @@ export function useCardWorkspace({
       const next = prev.map((c) => (c.id === nextCard.id ? nextCard : c));
       cardsRef.current = next;
       setCards(next);
-      void saveCards(next);
+      void persistSingleCard(nextCard, next);
       // 折叠/展开只持久化卡片自身状态，不触发「桌面布局记录」备份与提示
       if (oldCard && Boolean(oldCard.hidden) !== Boolean(nextCard.hidden)) {
         commitHistorySnapshot(prev, next, "card_change");
@@ -752,7 +782,12 @@ export function useCardWorkspace({
       if (persist) {
         const beforeSnapshot = layoutSessionBeforeRef.current ?? prev;
         layoutSessionBeforeRef.current = null;
-        void saveCards(next);
+        const patchedCard = next.find((c) => c.id === cardId);
+        if (patchedCard) {
+          void persistSingleCard(patchedCard, next);
+        } else {
+          void saveCards(next);
+        }
         const beforeCard = beforeSnapshot.find((c) => c.id === cardId);
         const reason: LayoutHistoryReason =
           beforeCard &&
@@ -787,20 +822,30 @@ export function useCardWorkspace({
    * 避免桌面态与抽屉态各挂一个待办卡导致重复回写）。
    */
   useEffect(() => {
+    if (!enableReminderWriteBack) {
+      return;
+    }
     const unlisten = listenReminderActed((payload) => {
       // 纯函数算好新卡片；null 表示非待办来源或状态已一致，不写盘
       const next = applyReminderActed(cardsRef.current, payload);
       if (!next) {
         return;
       }
+      const changedCard = payload.producerCardId
+        ? next.find((c) => c.id === payload.producerCardId)
+        : undefined;
       cardsRef.current = next;
       setCards(next);
-      void saveCards(next);
+      if (changedCard) {
+        void persistSingleCard(changedCard, next);
+      } else {
+        void saveCards(next);
+      }
     });
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [saveCards]);
+  }, [enableReminderWriteBack]);
 
   // 批量更新卡片（如删除中间空白页后整体前移后续页码，只写一次盘）
   const handleBatchUpdateCards = useCallback(

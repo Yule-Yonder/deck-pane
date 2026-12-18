@@ -11,11 +11,14 @@ import {
   launchTool,
   openFolderOrTerminal,
   listDesktopShortcuts,
+  listenCardsUpdated,
+  listenCardPatched,
   listenEvent,
   listenPluginsReloaded,
   listenPluginsUpdated,
   loadCards,
   loadSettings,
+  patchCard,
   queryClipboardHistory,
   readNote,
   readPluginEntry,
@@ -66,6 +69,33 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
     await saveCards([], { geometryOnly: true });
     expect(invoke).toHaveBeenCalledWith("save_cards", { cards: [], geometryOnly: true });
+  });
+
+  it("patchCard 提交单卡增量并排队串行，listenCardPatched 订阅 state:card-patched", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const sampleCard = {
+      id: "c1",
+      kind: "container" as const,
+      title: "单卡增量测试",
+      items: [],
+      hidden: false,
+      pinnedInDrawer: false,
+      drawerOrder: 0,
+      desktopLayout: { xPct: 0.1, yPct: 0.1, width: 300, height: 260 },
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(42);
+    const rev = await patchCard(sampleCard, { preserveDesktop: true });
+    expect(rev).toBe(42);
+    expect(invoke).toHaveBeenCalledWith("patch_card", {
+      card: sampleCard,
+      preserveDesktop: true,
+    });
+
+    vi.mocked(listen).mockResolvedValueOnce(() => {});
+    const handler = vi.fn();
+    await listenCardPatched(handler);
+    expect(listen).toHaveBeenCalledWith("state:card-patched", expect.any(Function));
+    expect(typeof listenCardsUpdated).toBe("function");
   });
 
   it("在未挂载 __TAURI_INTERNALS__ 时安全降级而不崩溃", async () => {

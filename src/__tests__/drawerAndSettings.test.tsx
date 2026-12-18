@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoadedPlugin, PluginUpdateInfo } from "../shared/ipc";
-import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, DockSettings } from "../shared/types";
+import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, DockSettings, IngressStatus } from "../shared/types";
 import { DrawerApp } from "../windows/DrawerApp";
 import { SettingsApp } from "../windows/SettingsApp";
 
@@ -84,6 +84,9 @@ const ipcMocks = vi.hoisted(() => ({
     async (_cb: (prog: AppUpdateProgress) => void) => () => {},
   ),
   openExternalUrl: vi.fn(async () => undefined),
+  getIngressStatus: vi.fn<() => Promise<IngressStatus>>(),
+  rotateIngressToken: vi.fn<() => Promise<IngressStatus>>(),
+  copyIngressToken: vi.fn(async () => undefined),
 }));
 
 vi.mock("../shared/ipc", () => ({
@@ -99,6 +102,8 @@ vi.mock("../shared/ipc", () => ({
   listenCardReveal: async () => () => {},
   loadCards: ipcMocks.loadCards,
   saveCards: ipcMocks.saveCards,
+  patchCard: async () => 0,
+  listenCardPatched: async () => () => {},
   loadLayoutHistory: ipcMocks.loadLayoutHistory,
   saveLayoutHistory: ipcMocks.saveLayoutHistory,
   loadSettings: ipcMocks.loadSettings,
@@ -148,6 +153,9 @@ vi.mock("../shared/ipc", () => ({
   listenAppUpdateState: ipcMocks.listenAppUpdateState,
   listenAppUpdateProgress: ipcMocks.listenAppUpdateProgress,
   openExternalUrl: ipcMocks.openExternalUrl,
+  getIngressStatus: ipcMocks.getIngressStatus,
+  rotateIngressToken: ipcMocks.rotateIngressToken,
+  copyIngressToken: ipcMocks.copyIngressToken,
 }));
 
 const baseSettings: DockSettings = {
@@ -356,6 +364,25 @@ function setupDefaultMocks(
   ipcMocks.listenAppUpdateState.mockResolvedValue(() => {});
   ipcMocks.listenAppUpdateProgress.mockResolvedValue(() => {});
   ipcMocks.openExternalUrl.mockResolvedValue(undefined);
+  ipcMocks.getIngressStatus.mockResolvedValue({
+    enabled: false,
+    running: false,
+    port: null,
+    endpoint: null,
+    discoveryPath: "C:\\data\\cache\\ingress.json",
+    tokenPath: "C:\\data\\config\\ingress_token.txt",
+    tokenConfigured: true,
+  });
+  ipcMocks.rotateIngressToken.mockResolvedValue({
+    enabled: true,
+    running: true,
+    port: 19421,
+    endpoint: "http://127.0.0.1:19421/v1/events",
+    discoveryPath: "C:\\data\\cache\\ingress.json",
+    tokenPath: "C:\\data\\config\\ingress_token.txt",
+    tokenConfigured: true,
+  });
+  ipcMocks.copyIngressToken.mockResolvedValue(undefined);
   ipcMocks.listenSettingsUpdated.mockResolvedValue(() => {});
   ipcMocks.listenPluginsUpdated.mockResolvedValue(() => {});
   ipcMocks.listenHotkeyNewCard.mockResolvedValue(() => {});
@@ -1511,6 +1538,44 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     fireEvent.click(screen.getByTestId("open-app-release-url-btn"));
     expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
       "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.4.0",
+    );
+  });
+
+  it("提醒页签支持开关外部事件接入网关、设置端口与复制/轮换本地令牌", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "提醒" }));
+
+    expect(await screen.findByTestId("ingress-gateway-section")).toBeInTheDocument();
+    expect(screen.getByTestId("ingress-runtime-badge")).toHaveTextContent("已停用");
+
+    fireEvent.click(screen.getByTestId("ingress-enabled-toggle"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ingressEnabled: true }),
+      );
+    });
+
+    fireEvent.change(screen.getByTestId("ingress-port-input"), {
+      target: { value: "18421" },
+    });
+    fireEvent.click(screen.getByTestId("ingress-port-save-btn"));
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ingressPort: 18421 }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("copy-ingress-token-btn"));
+    await waitFor(() => {
+      expect(ipcMocks.copyIngressToken).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByTestId("rotate-ingress-token-btn"));
+    await waitFor(() => {
+      expect(ipcMocks.rotateIngressToken).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId("ingress-runtime-badge")).toHaveTextContent(
+      "127.0.0.1:19421",
     );
   });
 });

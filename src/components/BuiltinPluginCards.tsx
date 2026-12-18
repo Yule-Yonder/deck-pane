@@ -143,8 +143,6 @@ interface BuiltinCardProps {
   onMoveInDrawer?: (direction: -1 | 1) => void;
   onModalOpenChange?: (open: boolean) => void;
   onUpdateCard: (next: CardInstance) => void;
-  /** 跨卡片写回：提醒卡编辑其它卡片里的待办时交回上层（未接线则来源卡片只读） */
-  onPatchCard?: (cardId: string, todos: TodoEntry[]) => void;
   /** 按用途分类将桌面整理卡拆分为独立可折叠分区卡 */
   onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
   onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
@@ -1861,12 +1859,8 @@ function TodoListNativeCard({
  */
 function ReminderBoardNativeCard({
   card,
-  onUpdateCard: _onUpdateCard,
-  onPatchCard: _onPatchCard,
 }: {
   card: CardInstance;
-  onUpdateCard: (next: CardInstance) => void;
-  onPatchCard?: (cardId: string, todos: TodoEntry[]) => void;
 }) {
   return (
     <ReminderManagerPanel
@@ -2740,7 +2734,6 @@ export function BuiltinPluginCard({
   onMoveInDrawer,
   onModalOpenChange,
   onUpdateCard,
-  onPatchCard,
   onSplitOrganizer,
   onUpdateLayout,
   onDeleteCard,
@@ -2792,13 +2785,7 @@ export function BuiltinPluginCard({
           />
         );
       case "reminder-board":
-        return (
-          <ReminderBoardNativeCard
-            card={card}
-            onUpdateCard={onUpdateCard}
-            onPatchCard={onPatchCard}
-          />
-        );
+        return <ReminderBoardNativeCard card={card} />;
       case "clipboard-history":
         return <ClipboardHistoryNativeCard />;
       case "quick-commands":

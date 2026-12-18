@@ -8,6 +8,7 @@ pub mod store;
 pub use model::{due_at, next_fire_at, preview_next, EveryNInner, Recurrence, ReminderItem};
 pub use scheduler::start;
 pub use store::{
-    ExpandedOccurrence, ReminderAct, ReminderPatch, ReminderPut, ReminderQuery, ReminderStore,
-    ReminderView, UpsertOutcome,
+    topic_matches_pattern, BusEventInput, BusEventQuery, BusEventRecord, ExpandedOccurrence,
+    ReminderAct, ReminderPatch, ReminderPut, ReminderQuery, ReminderStore, ReminderView,
+    UpsertOutcome, MAX_INGRESS_EVENTS,
 };

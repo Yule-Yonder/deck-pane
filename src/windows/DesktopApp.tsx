@@ -1785,38 +1785,6 @@ export function DesktopApp() {
 
 
 
-  /** 跨卡写回：提醒卡编辑其他卡片的待办时，按来源卡片 id 更新 */
-
-  const handlePatchCard = useCallback(
-
-    (cardId: string, todos: unknown[]) => {
-
-      const target = cards.find((c) => c.id === cardId);
-
-      if (!target) {
-
-        return;
-
-      }
-
-      handleUpdateCard({
-
-        ...target,
-
-        pluginConfig: { ...(target.pluginConfig ?? {}), todos },
-
-      } as CardInstance);
-
-    },
-
-    [cards, handleUpdateCard],
-
-  );
-
-
-
-
-
   // 胶囊里点「打开来源」：置顶并丝滑翻页到来源卡（兼容显式分页与旧横向坐标）
   useEffect(() => {
     const unlisten = listenCardReveal(({ cardId }) => {
@@ -2128,8 +2096,6 @@ export function DesktopApp() {
         const source = cards.find((item) => item.id === updated.id);
         handleUpdateCard({ ...updated, desktopLayout: source?.desktopLayout ?? updated.desktopLayout });
       }}
-
-      onPatchCard={handlePatchCard}
 
       onUpdateLayout={handlePagedUpdateLayout}
 

@@ -1,7 +1,7 @@
 // 内置卡片（容器/文件夹镜像/随笔/保险箱/邮箱）与插件卡片统一分发渲染组件（供桌面态与抽屉态复用）
 import type { LoadedPlugin } from "../shared/ipc";
 import { PluginMissingCard } from "./PluginMissingCard";
-import type { CardInstance, TodoEntry } from "../shared/types";
+import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
 import type { DockEdge } from "../shared/types";
 import { BuiltinPluginCard, isBuiltinOfficialCard } from "./BuiltinPluginCards";
@@ -32,8 +32,6 @@ interface CardContentProps {
     persist: boolean,
   ) => void;
   onDeleteCard: (cardId: string) => void;
-  /** 跨卡写回待办（提醒卡编辑来源卡片时使用） */
-  onPatchCard?: (cardId: string, todos: TodoEntry[]) => void;
   /** 按用途分类将整理卡拆分为独立可折叠分区卡 */
   onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
 }
@@ -71,7 +69,6 @@ export function CardContent({
   onUpdateCard,
   onUpdateLayout,
   onDeleteCard,
-  onPatchCard,
   onSplitOrganizer,
 }: CardContentProps) {
   if (card.kind === "container") {
@@ -228,7 +225,6 @@ export function CardContent({
       <BuiltinPluginCard
         card={card}
         plugin={plugin}
-        onPatchCard={onPatchCard}
         onSplitOrganizer={onSplitOrganizer}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}

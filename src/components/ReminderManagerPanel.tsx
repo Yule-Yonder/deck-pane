@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   listenRemindersUpdated,
+  openReminderTarget,
   reminderAct,
   reminderDelete,
   reminderQuery,
@@ -93,9 +94,16 @@ export function ReminderManagerPanel({
   }, [refresh]);
 
   const sourceLabel = useCallback(
-    (cardId: string) => {
-      const matched = sources?.find((source) => source.cardId === cardId);
-      return matched?.cardTitle ?? (cardId === card.id ? card.title : "其它卡片");
+    (view: ReminderView) => {
+      const explicitName = view.sourceName?.trim();
+      if (explicitName) {
+        return explicitName;
+      }
+      if (view.sourceKind === "external") {
+        return view.producerCardId.replace(/^ext:/, "") || "外部应用";
+      }
+      const matched = sources?.find((source) => source.cardId === view.producerCardId);
+      return matched?.cardTitle ?? (view.producerCardId === card.id ? card.title : "其它卡片");
     },
     [card.id, card.title, sources],
   );
@@ -223,11 +231,14 @@ export function ReminderManagerPanel({
               className="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[0.5625rem]"
               title={view.producerCardId}
               style={{
-                background: "rgb(var(--td-accent-rgb) / 0.12)",
+                background:
+                  view.sourceKind === "external"
+                    ? "color-mix(in srgb, var(--td-accent) 18%, transparent)"
+                    : "rgb(var(--td-accent-rgb) / 0.12)",
                 color: "var(--td-accent)",
               }}
             >
-              {sourceLabel(view.producerCardId)}
+              {view.sourceKind === "external" ? `外部·${sourceLabel(view)}` : sourceLabel(view)}
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[0.6875rem] font-medium">{view.title}</span>
@@ -235,6 +246,17 @@ export function ReminderManagerPanel({
                 {nextLabel(view)} · {view.kind === "recurring" ? "周期" : "一次性"}
               </span>
             </span>
+            {view.openTarget && (
+              <button
+                type="button"
+                data-testid="reminder-open-target"
+                title="打开目标链接或路径"
+                onClick={() => void openReminderTarget(view.openTarget!).catch(() => {})}
+                className="shrink-0 rounded-[5px] border td-border-soft px-1.5 py-0.5 text-[0.5625rem] text-[var(--td-accent)] hover:opacity-80"
+              >
+                打开
+              </button>
+            )}
             <span
               className="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[0.5625rem]"
               style={{
