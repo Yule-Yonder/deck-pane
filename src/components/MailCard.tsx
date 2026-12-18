@@ -370,16 +370,26 @@ export function sanitizeMailHtml(html: string): string {
 function buildMailFrameStyle(options?: {
   fontFamily?: string;
   fontScale?: number;
+  textColor?: string;
+  linkColor?: string;
 }): string {
   const family = resolveFontFamilyStack(options?.fontFamily);
+  const textColor =
+    options?.textColor && !/[;{}<>]/.test(options.textColor)
+      ? options.textColor
+      : "#1f2937";
+  const linkColor =
+    options?.linkColor && !/[;{}<>]/.test(options.linkColor)
+      ? options.linkColor
+      : "#2563eb";
   // 13px 是原有阅读字号；缩放倍率直接乘算，1.0 时像素与旧版完全一致
   const baseSize = Number((13 * clampFontScale(options?.fontScale)).toFixed(2));
   return (
-    "<style>html,body{margin:0;padding:8px}" +
-    `body{font-family:${family};font-size:${baseSize}px;line-height:1.6;color:#1f2937;word-break:break-word}` +
+    "<style>html,body{margin:0;padding:8px;background:transparent}" +
+    `body{font-family:${family};font-size:${baseSize}px;line-height:1.6;color:${textColor};word-break:break-word}` +
     "img,video{max-width:100%!important;height:auto!important}" +
     "table{max-width:100%!important}" +
-    "a{color:#2563eb}</style>"
+    `a{color:${linkColor}}</style>`
   );
 }
 
@@ -389,7 +399,12 @@ function buildMailFrameStyle(options?: {
  */
 export function buildMailFrameDocument(
   html: string,
-  options?: { fontFamily?: string; fontScale?: number },
+  options?: {
+    fontFamily?: string;
+    fontScale?: number;
+    textColor?: string;
+    linkColor?: string;
+  },
 ): string {
   const source = typeof html === "string" ? html : "";
   if (!source.trim()) {
@@ -443,12 +458,68 @@ function normalizeDetail(
     subject: value?.subject ?? header.subject,
     sender: value?.sender ?? header.sender,
     recipients: value?.recipients ?? header.recipients,
+    cc: value?.cc ?? header.cc ?? "",
     dateDisplay: value?.dateDisplay || header.dateDisplay,
     seen: typeof value?.seen === "boolean" ? value.seen : header.seen,
     bodyText: value?.bodyText ?? null,
     bodyHtml: value?.bodyHtml ?? null,
     attachments: Array.isArray(value?.attachments) ? value.attachments : [],
   };
+}
+
+/** 地址行折叠阈值：超过 2 个地址时默认折叠为单行 */
+const ADDRESS_COLLAPSE_THRESHOLD = 2;
+
+function CollapsibleAddressValue({
+  value,
+  expanded,
+  onToggle,
+  testId,
+}: {
+  value: string;
+  expanded: boolean;
+  onToggle: () => void;
+  testId: string;
+}) {
+  if (!value) {
+    return <span className="break-words">（未知）</span>;
+  }
+  const count = Math.max(1, extractEmailAddresses(value).length);
+  if (count <= ADDRESS_COLLAPSE_THRESHOLD) {
+    return <span className="break-words">{value}</span>;
+  }
+  if (expanded) {
+    return (
+      <div className="min-w-0 space-y-0.5">
+        <span className="break-words">{value}</span>
+        <button
+          type="button"
+          data-testid={testId}
+          aria-expanded="true"
+          onClick={onToggle}
+          className="text-[0.625rem] text-[var(--td-accent)] hover:underline"
+        >
+          收起
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-baseline gap-1.5 min-w-0">
+      <span className="min-w-0 flex-1 truncate" title={value}>
+        {value}
+      </span>
+      <button
+        type="button"
+        data-testid={testId}
+        aria-expanded="false"
+        onClick={onToggle}
+        className="shrink-0 text-[0.625rem] text-[var(--td-accent)] hover:underline"
+      >
+        展开（{count} 人）
+      </button>
+    </div>
+  );
 }
 
 /** 只提取后端 Error.message 文本，严禁打印到 console 或回显凭据 */
@@ -655,6 +726,8 @@ export function MailCard({
   const [detailState, setDetailState] = useState<MailDetailState | null>(null);
   // 详情弹窗全屏查看开关（仅会话内状态，关闭弹窗即复位）
   const [detailFullscreen, setDetailFullscreen] = useState(false);
+  const [recipientsExpanded, setRecipientsExpanded] = useState(false);
+  const [ccExpanded, setCcExpanded] = useState(false);
   const [seenBusy, setSeenBusy] = useState(false);
 
   /* ---------- 设置弹窗与账户表单状态 ---------- */
@@ -730,6 +803,8 @@ export function MailCard({
     setAttachmentPrompt(null);
     setAttachmentDownloadFeedback(null);
     setAttachmentDownloadError(null);
+    setRecipientsExpanded(false);
+    setCcExpanded(false);
   }, [detailState?.accountId, detailState?.uid, detailState?.folder]);
 
   // 附件下载位置选择弹窗按 Esc 关闭（正在打开原生系统文件夹选择框时不误关）
@@ -1192,8 +1267,36 @@ export function MailCard({
   const detailSubject = detailData?.subject || detailHeader?.subject || "(无主题)";
   const detailSender = detailData?.sender || detailHeader?.sender || "(未知发件人)";
   const detailRecipients = detailData?.recipients || detailHeader?.recipients || "";
+  const detailCc = detailData?.cc || detailHeader?.cc || "";
   const detailDate = detailData?.dateDisplay || detailHeader?.dateDisplay || "";
   const detailSeen = detailData?.seen ?? detailState?.seen ?? false;
+  const detailFrameTheme = useMemo(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.getComputedStyle !== "function"
+    ) {
+      return { textColor: "#1f2937", linkColor: "#2563eb" };
+    }
+    const styles = window.getComputedStyle(document.documentElement);
+    const read = (name: string, fallback: string) => {
+      const raw = styles.getPropertyValue(name).trim();
+      return raw && !/[;{}<>]/.test(raw) ? raw : fallback;
+    };
+    return {
+      textColor: read("--td-text-primary", "#1f2937"),
+      linkColor: read("--td-accent", "#2563eb"),
+    };
+  }, [fontSettings]);
+  const detailFrameDoc = useMemo(
+    () =>
+      cleanedDetailHtml
+        ? buildMailFrameDocument(cleanedDetailHtml, {
+            ...fontSettings,
+            ...detailFrameTheme,
+          })
+        : "",
+    [cleanedDetailHtml, detailFrameTheme, fontSettings],
+  );
 
   /* ---------- 详情弹窗关闭与全屏 ---------- */
   const closeDetail = useCallback(() => {
@@ -1401,6 +1504,7 @@ export function MailCard({
         selfEmail: account?.email ?? "",
         sender: detailSender,
         recipients: detailRecipients,
+        cc: detailCc,
         subject: detailSubject,
         dateDisplay: detailDate,
         bodyHtml: detailData?.bodyHtml ?? null,
@@ -1416,6 +1520,7 @@ export function MailCard({
       detailData,
       detailDate,
       detailHeader,
+      detailCc,
       detailRecipients,
       detailSender,
       detailState,
@@ -1442,6 +1547,7 @@ export function MailCard({
         accountId: detailState.accountId,
         sender: detailSender,
         recipients: detailRecipients,
+        cc: detailCc,
         subject: detailSubject,
         dateDisplay: detailDate,
         bodyHtml: detailData?.bodyHtml ?? null,
@@ -1461,8 +1567,9 @@ export function MailCard({
     closeDetail,
     detailData,
     detailDate,
-    detailHeader,
-    detailRecipients,
+      detailHeader,
+      detailCc,
+      detailRecipients,
     detailSender,
     detailState,
     detailSubject,
@@ -3933,7 +4040,27 @@ export function MailCard({
               <span className="text-[var(--td-text-muted)]">发件人</span>
               <span className="break-words">{detailSender}</span>
               <span className="text-[var(--td-text-muted)]">收件人</span>
-              <span className="break-words">{detailRecipients || "（未知）"}</span>
+              <div className="min-w-0">
+                <CollapsibleAddressValue
+                  value={detailRecipients}
+                  expanded={recipientsExpanded}
+                  onToggle={() => setRecipientsExpanded((prev) => !prev)}
+                  testId="mail-detail-recipients-toggle"
+                />
+              </div>
+              {detailCc && (
+                <>
+                  <span className="text-[var(--td-text-muted)]">抄送</span>
+                  <div className="min-w-0">
+                    <CollapsibleAddressValue
+                      value={detailCc}
+                      expanded={ccExpanded}
+                      onToggle={() => setCcExpanded((prev) => !prev)}
+                      testId="mail-detail-cc-toggle"
+                    />
+                  </div>
+                </>
+              )}
               <span className="text-[var(--td-text-muted)]">时间</span>
               <span>{detailDate}</span>
               <span className="text-[var(--td-text-muted)]">所属账号</span>
@@ -4173,8 +4300,9 @@ export function MailCard({
                     data-testid="mail-detail-html-frame"
                     title="邮件正文"
                     sandbox=""
-                    srcDoc={buildMailFrameDocument(cleanedDetailHtml, fontSettings)}
-                    className={`w-full rounded-lg border td-border-soft bg-white ${
+                    srcDoc={detailFrameDoc}
+                    style={{ backgroundColor: "var(--td-item-bg)" }}
+                    className={`w-full rounded-lg border td-border-soft ${
                       detailFullscreen ? "flex-1 min-h-[240px]" : "h-80"
                     }`}
                   />

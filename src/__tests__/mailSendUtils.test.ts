@@ -243,6 +243,7 @@ describe("邮件回复草稿构造", () => {
       sender: "财务中心 <cwb@example.com>",
       recipients:
         "Me <me@example.com>, A01 <a01@example.com>, 财务中心 <cwb@example.com>",
+      cc: "抄送 <cc@example.com>, a01@example.com",
       subject: "关于决算的通知",
       dateDisplay: "12-07 10:00",
       bodyText: "第一行正文",
@@ -258,7 +259,8 @@ describe("邮件回复草稿构造", () => {
 
     const all = buildReplyDraft({ ...base, replyAll: true });
     expect(all.toAddrs).toEqual(["cwb@example.com"]);
-    expect(all.ccAddrs).toEqual(["a01@example.com"]);
+    expect(all.ccAddrs).toEqual(["a01@example.com", "cc@example.com"]);
+    expect(all.bodyText).toContain("抄送：抄送 <cc@example.com>, a01@example.com");
   });
 
   it("转发草稿保留转发元信息、不重复叠加 Fwd: 前缀且收件人留空", () => {

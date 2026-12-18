@@ -1052,6 +1052,7 @@ fn to_message_input(message: &FetchedMessage) -> MailMessageInput {
         subject: message.subject.clone(),
         sender: message.sender.clone(),
         recipients: message.recipients.clone(),
+        cc: message.cc.clone(),
         snippet: message.snippet.clone(),
         date_ts: message.date_ts,
         date_display: message.date_display.clone(),
@@ -1161,6 +1162,7 @@ fn build_local_sent_input(
         accepted_recipients
     };
     let recipients = format_recipients_with_contacts(recipient_list, contact_names);
+    let cc = format_recipients_with_contacts(&request.cc, contact_names);
     let plain_for_snippet =
         if request.body_text.trim().is_empty() && !request.body_html.trim().is_empty() {
             mime::html_to_text(&request.body_html)
@@ -1186,6 +1188,7 @@ fn build_local_sent_input(
         },
         sender,
         recipients,
+        cc,
         snippet,
         date_ts: now,
         date_display,
@@ -6408,6 +6411,7 @@ mod tests {
             subject: "主题".to_string(),
             sender: "a@example.com".to_string(),
             recipients: "b@example.com".to_string(),
+            cc: String::new(),
             date_display: "2026-12-02 10:00".to_string(),
             seen: false,
             body_text: None,
@@ -6782,6 +6786,7 @@ mod tests {
                 subject: "机密邮件主题".to_string(),
                 sender: "boss@example.com".to_string(),
                 recipients: "user@example.com".to_string(),
+                cc: String::new(),
                 snippet: "机密正文摘要".to_string(),
                 date_ts: 1_700_000_000,
                 date_display: "2026-12-07 10:00".to_string(),

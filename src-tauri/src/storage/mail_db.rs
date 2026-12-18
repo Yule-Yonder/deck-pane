@@ -95,6 +95,7 @@ pub struct MailMessageHeader {
     pub subject: String,
     pub sender: String,
     pub recipients: String,
+    pub cc: String,
     pub snippet: String,
     pub date_ts: i64,
     pub date_display: String,
@@ -131,6 +132,7 @@ pub struct MailMessageDetail {
     pub subject: String,
     pub sender: String,
     pub recipients: String,
+    pub cc: String,
     pub date_display: String,
     pub seen: bool,
     pub body_text: Option<String>,
@@ -151,6 +153,7 @@ pub struct MailMessageInput {
     pub subject: String,
     pub sender: String,
     pub recipients: String,
+    pub cc: String,
     pub snippet: String,
     pub date_ts: i64,
     pub date_display: String,
@@ -315,6 +318,7 @@ impl MailDb {
                 subject TEXT NOT NULL,
                 sender TEXT NOT NULL,
                 recipients TEXT NOT NULL,
+                cc TEXT NOT NULL DEFAULT '',
                 snippet TEXT NOT NULL,
                 date_ts INTEGER NOT NULL,
                 date_display TEXT NOT NULL,
@@ -386,6 +390,7 @@ impl MailDb {
             "TEXT NOT NULL DEFAULT ''",
         )?;
         ensure_column(&conn, "mail_messages", "attachments_json", "TEXT")?;
+        ensure_column(&conn, "mail_messages", "cc", "TEXT NOT NULL DEFAULT ''")?;
         ensure_column(
             &conn,
             "mail_channel_settings",
@@ -624,15 +629,16 @@ impl MailDb {
                         let mut merge_stmt = tx
                             .prepare_cached(
                                 "INSERT INTO mail_messages (
-                                    account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+                                    account_id, folder, uid, remote_id, message_id, subject, sender, recipients, cc,
                                     snippet, date_ts, date_display, seen, body_text, body_html, attachments_json
-                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                                  ON CONFLICT(account_id, folder, uid) DO UPDATE SET
                                     remote_id = excluded.remote_id,
                                     message_id = excluded.message_id,
                                     subject = excluded.subject,
                                     sender = excluded.sender,
                                     recipients = excluded.recipients,
+                                    cc = excluded.cc,
                                     snippet = excluded.snippet,
                                     date_ts = excluded.date_ts,
                                     date_display = excluded.date_display,
@@ -652,6 +658,7 @@ impl MailDb {
                                 message.subject,
                                 message.sender,
                                 message.recipients,
+                                message.cc,
                                 message.snippet,
                                 message.date_ts,
                                 message.date_display,
@@ -670,15 +677,16 @@ impl MailDb {
                 let mut upsert_stmt = tx
                     .prepare_cached(
                         "INSERT INTO mail_messages (
-                            account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+                            account_id, folder, uid, remote_id, message_id, subject, sender, recipients, cc,
                             snippet, date_ts, date_display, seen
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                          ON CONFLICT(account_id, folder, uid) DO UPDATE SET
                             remote_id = excluded.remote_id,
                             message_id = excluded.message_id,
                             subject = excluded.subject,
                             sender = excluded.sender,
                             recipients = excluded.recipients,
+                            cc = excluded.cc,
                             snippet = excluded.snippet,
                             date_ts = excluded.date_ts,
                             date_display = excluded.date_display,
@@ -695,6 +703,7 @@ impl MailDb {
                         message.subject,
                         message.sender,
                         message.recipients,
+                        message.cc,
                         message.snippet,
                         message.date_ts,
                         message.date_display,
@@ -810,15 +819,16 @@ impl MailDb {
             .map_err(|err| err.to_string())?;
         tx.execute(
             "INSERT INTO mail_messages (
-                account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+                account_id, folder, uid, remote_id, message_id, subject, sender, recipients, cc,
                 snippet, date_ts, date_display, seen, body_text, body_html, attachments_json
-             ) VALUES (?1, 'sent', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13)
+             ) VALUES (?1, 'sent', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14)
              ON CONFLICT(account_id, folder, uid) DO UPDATE SET
                 remote_id = excluded.remote_id,
                 message_id = excluded.message_id,
                 subject = excluded.subject,
                 sender = excluded.sender,
                 recipients = excluded.recipients,
+                cc = excluded.cc,
                 snippet = excluded.snippet,
                 date_ts = excluded.date_ts,
                 date_display = excluded.date_display,
@@ -834,6 +844,7 @@ impl MailDb {
                 message.subject,
                 message.sender,
                 message.recipients,
+                message.cc,
                 message.snippet,
                 message.date_ts,
                 message.date_display,
@@ -891,7 +902,7 @@ impl MailDb {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT account_id, folder, uid, subject, sender, recipients, snippet,
+                    "SELECT account_id, folder, uid, subject, sender, recipients, cc, snippet,
                             date_ts, date_display, seen
                      FROM mail_messages
                      WHERE account_id = ?1 AND folder = ?2
@@ -960,12 +971,12 @@ impl MailDb {
         let folder = normalize_mail_folder(Some(folder));
         self.conn
             .query_row(
-                "SELECT account_id, uid, subject, sender, recipients, date_display, seen,
+                "SELECT account_id, uid, subject, sender, recipients, cc, date_display, seen,
                         body_text, body_html, attachments_json
                  FROM mail_messages WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
                 params![account_id, folder, uid],
                 |row| {
-                    let attachments_raw: Option<String> = row.get(9)?;
+                    let attachments_raw: Option<String> = row.get(10)?;
                     let attachments_cached = attachments_raw.is_some();
                     let attachments: Vec<MailAttachmentMeta> = attachments_raw
                         .as_deref()
@@ -977,10 +988,11 @@ impl MailDb {
                         subject: row.get(2)?,
                         sender: row.get(3)?,
                         recipients: row.get(4)?,
-                        date_display: row.get(5)?,
-                        seen: row.get::<_, i32>(6)? != 0,
-                        body_text: row.get(7)?,
-                        body_html: row.get(8)?,
+                        cc: row.get(5)?,
+                        date_display: row.get(6)?,
+                        seen: row.get::<_, i32>(7)? != 0,
+                        body_text: row.get(8)?,
+                        body_html: row.get(9)?,
                         attachments,
                         attachments_cached,
                     })
@@ -1710,6 +1722,8 @@ fn migrate_mail_messages_folder(conn: &Connection) -> Result<(), String> {
     } else {
         "NULL"
     };
+    let has_cc = columns.iter().any(|name| name.eq_ignore_ascii_case("cc"));
+    let cc_expr = if has_cc { "cc" } else { "''" };
 
     let sql = format!(
         "BEGIN IMMEDIATE;
@@ -1722,6 +1736,7 @@ fn migrate_mail_messages_folder(conn: &Connection) -> Result<(), String> {
              subject TEXT NOT NULL,
              sender TEXT NOT NULL,
              recipients TEXT NOT NULL,
+             cc TEXT NOT NULL DEFAULT '',
              snippet TEXT NOT NULL,
              date_ts INTEGER NOT NULL,
              date_display TEXT NOT NULL,
@@ -1732,12 +1747,12 @@ fn migrate_mail_messages_folder(conn: &Connection) -> Result<(), String> {
              PRIMARY KEY (account_id, folder, uid)
          );
          INSERT INTO mail_messages_v2 (
-             account_id, folder, uid, remote_id, message_id, subject, sender, recipients,
+             account_id, folder, uid, remote_id, message_id, subject, sender, recipients, cc,
              snippet, date_ts, date_display, seen, body_text, body_html, attachments_json
          )
          SELECT
              account_id, 'inbox', uid, {remote_id_expr}, message_id, subject, sender,
-             recipients, snippet, date_ts, date_display, seen, body_text, body_html, {attachments_expr}
+             recipients, {cc_expr}, snippet, date_ts, date_display, seen, body_text, body_html, {attachments_expr}
          FROM mail_messages;
          DROP TABLE mail_messages;
          ALTER TABLE mail_messages_v2 RENAME TO mail_messages;
@@ -1799,10 +1814,11 @@ fn map_message_header(row: &Row<'_>) -> rusqlite::Result<MailMessageHeader> {
         subject: row.get(3)?,
         sender: row.get(4)?,
         recipients: row.get(5)?,
-        snippet: row.get(6)?,
-        date_ts: row.get(7)?,
-        date_display: row.get(8)?,
-        seen: row.get::<_, i32>(9)? != 0,
+        cc: row.get(6)?,
+        snippet: row.get(7)?,
+        date_ts: row.get(8)?,
+        date_display: row.get(9)?,
+        seen: row.get::<_, i32>(10)? != 0,
     })
 }
 
@@ -1851,6 +1867,7 @@ mod tests {
             subject: format!("主题 {uid}"),
             sender: "测试 <test@example.com>".to_string(),
             recipients: "me@example.com".to_string(),
+            cc: String::new(),
             snippet: format!("摘要 {uid}"),
             date_ts,
             date_display: "2026-12-02 16:45".to_string(),
@@ -2389,6 +2406,22 @@ mod tests {
         let overview = db.query_overview_in_folder(2, "inbox").unwrap();
         let uids: Vec<u32> = overview.messages.iter().map(|m| m.uid).collect();
         assert_eq!(uids, vec![3, 2]);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stores_and_reads_cc_field_roundtrip() {
+        let (dir, db) = temp_db("cc-roundtrip");
+        db.upsert_account(&account("acc-a", "qq", true)).unwrap();
+        let mut input = message(11, 1_700_000_011, false);
+        input.cc = "抄送人 <cc@example.com>".to_string();
+        db.upsert_messages("acc-a", &[input], 25).unwrap();
+
+        let overview = db.query_overview(25).unwrap();
+        assert_eq!(overview.messages[0].cc, "抄送人 <cc@example.com>");
+        let detail = db.read_detail("acc-a", 11).unwrap().unwrap();
+        assert_eq!(detail.cc, "抄送人 <cc@example.com>");
 
         std::fs::remove_dir_all(&dir).ok();
     }

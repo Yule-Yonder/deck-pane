@@ -378,6 +378,10 @@ fn parse_metadata_record(meta: MessageMetadataResponse) -> GmailMessageRecord {
         .get("to")
         .map(|s| normalize_whitespace(s))
         .unwrap_or_default();
+    let cc = headers
+        .get("cc")
+        .map(|s| normalize_whitespace(s))
+        .unwrap_or_default();
     let message_id = headers
         .get("message-id")
         .map(|s| s.trim().to_string())
@@ -417,6 +421,7 @@ fn parse_metadata_record(meta: MessageMetadataResponse) -> GmailMessageRecord {
             subject,
             sender,
             recipients,
+            cc,
             snippet,
             date_ts,
             date_display,
@@ -580,7 +585,7 @@ fn fetch_single_metadata(
     let safe_id = encode_message_id_segment(message_id)?;
     let url = format!(
         "{GMAIL_API_BASE}/messages/{safe_id}?format=metadata\
-         &metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To\
+         &metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc\
          &metadataHeaders=Date&metadataHeaders=Message-Id"
     );
 
@@ -775,6 +780,7 @@ mod tests {
                     { "name": "Subject", "value": "Google 安全提醒" },
                     { "name": "From", "value": "Google <no-reply@accounts.google.com>" },
                     { "name": "To", "value": "me@gmail.com" },
+                    { "name": "Cc", "value": "王五 <ww@gmail.com>" },
                     { "name": "Message-ID", "value": "<gm-1@google.com>" }
                 ]
             }
@@ -790,6 +796,7 @@ mod tests {
             "Google <no-reply@accounts.google.com>"
         );
         assert_eq!(record.header.recipients, "me@gmail.com");
+        assert_eq!(record.header.cc, "王五 <ww@gmail.com>");
         assert_eq!(
             record.header.message_id.as_deref(),
             Some("<gm-1@google.com>")

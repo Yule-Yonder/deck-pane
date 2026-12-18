@@ -354,6 +354,8 @@ export interface MailMessageHeader {
   subject: string;
   sender: string;
   recipients: string;
+  /** 抄送人（兼容旧缓存可为空） */
+  cc?: string;
   snippet: string;
   dateTs: number;
   dateDisplay: string;
@@ -400,6 +402,8 @@ export interface MailMessageDetail {
   subject: string;
   sender: string;
   recipients: string;
+  /** 抄送人（兼容旧缓存可为空） */
+  cc?: string;
   dateDisplay: string;
   seen: boolean;
   bodyText: string | null;
