@@ -496,7 +496,7 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it("3D 样式切换保留当前分区，不再渲染场景背景与壁纸配置", async () => {
+  it("3D 样式切换保留当前分区，场景背景入口位于卡片设置内并可预览、取消、应用及清除", async () => {
     const update = vi.fn();
     const initial = { ...baseOrganizerCard, pluginConfig: { ...baseOrganizerCard.pluginConfig, organizerMode: "orbit" } };
     const show = (card: CardInstance) => (
@@ -522,9 +522,57 @@ describe("DesktopOrganizerNativeCard Metro 磁贴渲染与视图切换", () => {
       expect(screen.getByLabelText("跳转到分区")).toHaveValue("1");
     }
 
-    // 已精简背景图/壁纸配置，3D 轮播透传全局主题背景
-    expect(modal.queryByText("场景背景")).toBeNull();
-    expect(modal.queryByLabelText("壁纸不透明度")).toBeNull();
+    // 场景背景入口在「3D 切换形态」下方，仅 3D 轮播模式显示
+    const latestModal = within(screen.getByTestId("card-settings-modal"));
+    expect(latestModal.getByText("场景背景")).toBeInTheDocument();
+    fireEvent.click(latestModal.getByTestId("organizer-background-open"));
+    // 打开背景编辑后取消：不写回配置、不渲染背景
+    expect(
+      screen.getByRole("dialog", { name: "设置 3D 整卡背景" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText("草原"));
+    fireEvent.click(screen.getByText("取消"));
+    expect(background()).toBeNull();
+    expect(update).toHaveBeenCalledTimes(3);
+
+    openOrganizerSettings();
+    fireEvent.click(
+      within(screen.getByTestId("card-settings-modal")).getByTestId(
+        "organizer-background-open",
+      ),
+    );
+    fireEvent.click(screen.getByText("星空"));
+    fireEvent.click(screen.getByText("大海"));
+    fireEvent.change(screen.getByLabelText("壁纸不透明度"), {
+      target: { value: "61" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "应用" }));
+    expect(last().pluginConfig?.orbitBackground).toEqual({
+      id: "ocean",
+      opacity: 61,
+    });
+    expect(last().pluginConfig?.organizerLayout).toBeUndefined();
+    rerender(show(last()));
+    expect(background()).toHaveStyle({ opacity: "0.61" });
+
+    // 非 3D 模式不渲染整卡背景
+    rerender(
+      show({
+        ...last(),
+        pluginConfig: { ...last().pluginConfig, organizerMode: "auto" },
+      }),
+    );
+    expect(background()).toBeNull();
+
+    rerender(show(last()));
+    openOrganizerSettings();
+    fireEvent.click(
+      within(screen.getByTestId("card-settings-modal")).getByTestId(
+        "organizer-background-open",
+      ),
+    );
+    fireEvent.click(screen.getByText("清除背景"));
+    rerender(show(last()));
     expect(background()).toBeNull();
   });
 

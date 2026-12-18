@@ -222,9 +222,10 @@ export function CardSettingsModal({
     // 优先定位所属卡片整体边界，让浮层优雅贴靠在卡片外侧不遮挡预览
     let targetRect: PopoverRectLike | null = anchorRect;
     if (!targetRect && typeof document !== "undefined") {
-      const cardEl = document.querySelector<HTMLElement>(
-        `[data-card-id="${CSS.escape(card.id)}"]`,
-      );
+      // 避免依赖 CSS.escape（jsdom 等无该 API 的环境也能工作）
+      const cardEl = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-card-id]"),
+      ).find((node) => node.dataset.cardId === card.id);
       if (cardEl) {
         const rect = cardEl.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {

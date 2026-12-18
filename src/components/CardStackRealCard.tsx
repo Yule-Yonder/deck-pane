@@ -25,7 +25,6 @@ export interface CardStackRealCardProps {
   onUpdateCard?: (next: CardInstance) => void;
   onUpdateLayout?: (cardId: string, layout: DesktopRect, persist: boolean) => void;
   onDeleteCard?: (cardId: string) => void;
-  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
   onModalOpenChange?: (open: boolean) => void;
   /** 预览画布尺寸（px）；缩略层用固定画布再由外层 CSS scale，hover 浮层用完整尺寸 */
   width: number;
@@ -50,7 +49,6 @@ export function CardStackRealCard({
   onUpdateCard,
   onUpdateLayout,
   onDeleteCard,
-  onSplitOrganizer,
   onModalOpenChange,
   width,
   height,
@@ -98,7 +96,6 @@ export function CardStackRealCard({
             singleClickOpen={singleClickOpen}
             variant="desktop"
             onModalOpenChange={interactive ? onModalOpenChange : undefined}
-            onSplitOrganizer={interactive ? onSplitOrganizer : undefined}
             onUpdateCard={updateCard}
             onUpdateLayout={updateLayout}
             onDeleteCard={deleteCard}

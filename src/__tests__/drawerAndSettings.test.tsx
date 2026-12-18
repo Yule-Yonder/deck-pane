@@ -1713,17 +1713,19 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     // 抽屉不再内联写死底色，也不再靠代码里硬编码主题 layoutId
     expect(mechanicalRoot.style.backgroundColor).toBe("");
     expect(mechanicalRoot.getAttribute("data-workspace-layout")).toBeNull();
-    // 主题包 CSS 注入到当前文档：主题激活时抽屉专属表面生效
-    const themeStyle = document.getElementById("td-theme-plugin-css");
-    expect(themeStyle?.textContent).toContain('[data-window="drawer"]');
-    expect(themeStyle?.textContent).toContain("#cfdbe6");
-    // 主题包令牌同步写入根变量：所有卡片（含放大预览/抽屉卡片）底色随主题切换
-    expect(document.documentElement.style.getPropertyValue("--td-card-bg")).toContain(
-      "214 227 238",
-    );
-    expect(document.documentElement.style.getPropertyValue("--td-item-bg")).toContain(
-      "246 250 254",
-    );
+    // 主题包 CSS 与令牌在异步加载主题插件后的副作用中写入，需等待其生效，避免与 passive effect 竞态
+    await waitFor(() => {
+      const themeStyle = document.getElementById("td-theme-plugin-css");
+      expect(themeStyle?.textContent).toContain('[data-window="drawer"]');
+      expect(themeStyle?.textContent).toContain("#cfdbe6");
+      // 主题包令牌同步写入根变量：所有卡片（含放大预览/抽屉卡片）底色随主题切换
+      expect(document.documentElement.style.getPropertyValue("--td-card-bg")).toContain(
+        "214 227 238",
+      );
+      expect(document.documentElement.style.getPropertyValue("--td-item-bg")).toContain(
+        "246 250 254",
+      );
+    });
     cleanup();
 
     setupDefaultMocks();
@@ -1732,11 +1734,13 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     const plainRoot = screen.getByTestId("drawer-root");
     expect(plainRoot.getAttribute("data-workspace-layout")).toBeNull();
     expect(plainRoot.style.backgroundColor).toBe("");
-    expect(document.getElementById("td-theme-plugin-css")?.textContent ?? "").not.toContain(
-      "#cfdbe6",
-    );
-    expect(document.documentElement.style.getPropertyValue("--td-card-bg")).not.toContain(
-      "214 227 238",
-    );
+    await waitFor(() => {
+      expect(document.getElementById("td-theme-plugin-css")?.textContent ?? "").not.toContain(
+        "#cfdbe6",
+      );
+      expect(document.documentElement.style.getPropertyValue("--td-card-bg")).not.toContain(
+        "214 227 238",
+      );
+    });
   });
 });

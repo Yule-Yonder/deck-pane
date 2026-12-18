@@ -67,7 +67,6 @@ describe("BottomCapsuleDock 底部胶囊控制岛", () => {
     onToggleAmbientClock: vi.fn(),
     onNewCard: vi.fn(),
     onCycleTheme: vi.fn(),
-    onAlignDesktop: vi.fn(),
     onOpenSettings: vi.fn(),
   };
 
@@ -104,6 +103,18 @@ describe("BottomCapsuleDock 底部胶囊控制岛", () => {
     expect(screen.getByTestId("dock-expand-pill").textContent).toContain("1/2");
     fireEvent.click(screen.getByTestId("dock-expand-pill"));
     expect(screen.getByTestId("dock-page-0")).toBeTruthy();
+
+    // “更多”菜单不再提供布局重置 / 恢复推荐尺寸入口
+    fireEvent.click(screen.getByTestId("dock-more-toggle"));
+    expect(screen.getByTestId("dock-more-popover")).toBeTruthy();
+    expect(screen.getByTestId("dock-action-new-card")).toBeTruthy();
+    expect(screen.getByTestId("dock-action-cycle-theme")).toBeTruthy();
+    expect(screen.getByTestId("dock-action-settings")).toBeTruthy();
+    expect(screen.queryByTestId("dock-action-align")).toBeNull();
+    expect(screen.queryByTestId("dock-action-reset-sizes")).toBeNull();
+    expect(screen.queryByText("整理布局")).toBeNull();
+    expect(screen.queryByText("重置布局")).toBeNull();
+    expect(screen.queryByText("恢复推荐尺寸")).toBeNull();
   });
 });
 

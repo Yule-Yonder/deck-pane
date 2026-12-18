@@ -26,7 +26,6 @@ interface Props {
   hiddenCards?: CardInstance[];
   onRestoreCard?: (cardId: string) => void;
   onAddStarterCards?: () => void;
-  onApplyRecommendedLayout?: () => void;
   onCreateCard: (draft: CardTemplateDraft) => void | boolean;
   onClose: () => void;
 }
@@ -41,7 +40,6 @@ export function CardGalleryModal({
   hiddenCards = [],
   onRestoreCard,
   onAddStarterCards,
-  onApplyRecommendedLayout,
   onCreateCard,
   onClose,
 }: Props) {
@@ -127,15 +125,6 @@ export function CardGalleryModal({
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              {onApplyRecommendedLayout && (
-                <button
-                  type="button"
-                  onClick={onApplyRecommendedLayout}
-                  className="td-surface-tab px-2.5 py-1 rounded-lg text-[0.6875rem] font-medium shrink-0"
-                >
-                  重置布局
-                </button>
-              )}
               <button
                 type="button"
                 onClick={onAddStarterCards}

@@ -5,6 +5,7 @@ import type { DesktopShortcut } from "../shared/ipc";
 import { ORBIT_STYLES, projectShortcuts } from "../shared/organizerLayout";
 import type { OrbitStyle, OrganizerLayout } from "../shared/organizerLayout";
 import { createRafThrottle } from "../shared/rafScheduler";
+import { AreaBackground } from "./OrganizerWallpaper";
 import "./OrganizerOrbit.css";
 
 // 莫比乌斯带绕一圈后两条边交换。将带面投影到背景，随容器缩放。
@@ -298,6 +299,7 @@ export function OrganizerOrbit({
                 if (!front) rotate(ordinal - index);
               }}
             >
+              {card.wallpaper && <AreaBackground wallpaper={card.wallpaper} />}
               <div className="flex gap-2 items-center px-1 pb-2 shrink-0">
                 <Layers3
                   size={16}

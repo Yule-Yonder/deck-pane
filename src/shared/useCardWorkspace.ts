@@ -24,7 +24,6 @@ import { desktopRectsOverlap } from "./layoutEngine";
 import { findEmptyDesktopSlot, type SafeInsets, type SlotBounds } from "./layoutEngine";
 import { switchViewportLayout } from "./responsiveLayout";
 import {
-  arrangeCompactPagedLayout,
   arrangeThemeRecommendedLayout,
   findCrossPageSlot,
   MAX_DESKTOP_PAGES,
@@ -73,8 +72,6 @@ import type { LayoutHistoryEntry } from "./types";
 import type { LayoutHistoryReason } from "./types";
 
 const STARTER_BENTO_VERSION_KEY = "td_starter_bento_v4";
-const HIDE_MANUAL_LAYOUT_NOTICE_KEY = "td_hide_manual_layout_notice";
-const MANUAL_NOTICE_COOLDOWN_MS = 60_000;
 
 /**
  * 根据当前屏幕视口生成左侧大菜单卡 + 右侧严格对齐 32px 节距 / 16px 间距的对称布局模板
@@ -365,7 +362,6 @@ export function useCardWorkspace({
   layoutHistoryRef.current = layoutHistory;
   const layoutSessionBeforeRef = useRef<CardInstance[] | null>(null);
   const lastManualSessionAtRef = useRef<number | null>(null);
-  const lastManualNoticeAtRef = useRef<number>(0);
 
   const getViewportSizeRef = useRef(getViewportSize);
   getViewportSizeRef.current = getViewportSize;
@@ -640,6 +636,7 @@ export function useCardWorkspace({
       afterCards: CardInstance[],
       reason: LayoutHistoryReason,
       themeOverride?: LayoutHistoryThemeMeta,
+      options?: { notify?: boolean },
     ) => {
       if (!enableLayoutHistory) {
         return;
@@ -671,25 +668,8 @@ export function useCardWorkspace({
       if (!result.recorded || !result.entry) {
         return;
       }
-      const isMajor =
-        reason === "compact_bento" ||
-        reason === "add_starter" ||
-        reason === "theme_switch";
-      let manualMuted = false;
-      try {
-        manualMuted =
-          window.localStorage.getItem(HIDE_MANUAL_LAYOUT_NOTICE_KEY) === "1";
-      } catch {
-        manualMuted = false;
-      }
-      const canShow =
-        isMajor ||
-        (!manualMuted &&
-          nowMs - lastManualNoticeAtRef.current >= MANUAL_NOTICE_COOLDOWN_MS);
-      if (canShow) {
-        if (!isMajor) {
-          lastManualNoticeAtRef.current = nowMs;
-        }
+      // 仅显式整桌布局操作（重置/恢复推荐布局）才提示；日常拖拽、缩放、切主题等全部静默
+      if (options?.notify === true) {
         setLayoutNotice({
           entry: result.entry,
           reason,
@@ -1175,6 +1155,7 @@ export function useCardWorkspace({
       ensureClockCard?: boolean;
       reason?: LayoutHistoryReason;
       snapshotTheme?: LayoutHistoryThemeMeta;
+      notify?: boolean;
     }): number | null => {
       const vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
@@ -1216,48 +1197,7 @@ export function useCardWorkspace({
         next,
         options?.reason ?? "compact_bento",
         options?.snapshotTheme,
-      );
-      return arranged.pageCount;
-    },
-    [commitHistorySnapshot, resolveEffectiveLayoutAppearance, saveCards],
-  );
-
-  // 仅整理位置、绝不修改卡片尺寸：严格保留每张卡片现有宽高，按当前主题 workspace/placement 规格重排
-  const handleArrangeLayoutOnly = useCallback(
-    (options?: {
-      appearance?: ResolvedThemeAppearance;
-      preset?: ThemeLayoutPresetSpec;
-      safeInsets?: SafeInsets;
-      reason?: LayoutHistoryReason;
-      snapshotTheme?: LayoutHistoryThemeMeta;
-    }): number | null => {
-      const vp = getViewportSizeRef.current();
-      const prev = cardsRef.current;
-      const resolvedAppearance = resolveEffectiveLayoutAppearance(options);
-      const disableSplitPane = resolvedAppearance.workspace.splitMode === "none";
-      const order: "ltr" | "rtl" =
-        resolvedAppearance.placement.strategy === "perimeter-spine" ||
-        resolvedAppearance.layoutPreset?.kind === "minimal-symmetric"
-          ? "rtl"
-          : "ltr";
-      const arranged = arrangeCompactPagedLayout(prev, vp, options?.safeInsets, {
-        disableSplitPane,
-        order,
-      });
-      if (!arranged) {
-        setViewportError("当前屏幕空间不足，无法在不改变卡片大小的前提下完成整理；已有布局未改变。");
-        return null;
-      }
-      setViewportError(null);
-      const next = arranged.cards;
-      cardsRef.current = next;
-      setCards(next);
-      void saveCards(next);
-      commitHistorySnapshot(
-        prev,
-        next,
-        options?.reason ?? "compact_bento",
-        options?.snapshotTheme,
+        { notify: options?.notify === true },
       );
       return arranged.pageCount;
     },
@@ -1465,14 +1405,7 @@ export function useCardWorkspace({
     [commitHistorySnapshot, saveCards],
   );
 
-  const dismissLayoutNotice = useCallback((muteManual = false) => {
-    if (muteManual) {
-      try {
-        window.localStorage.setItem(HIDE_MANUAL_LAYOUT_NOTICE_KEY, "1");
-      } catch {
-        // 忽略受限环境异常
-      }
-    }
+  const dismissLayoutNotice = useCallback(() => {
     setLayoutNotice(null);
   }, []);
 
@@ -1538,7 +1471,6 @@ export function useCardWorkspace({
     handleDeleteCard,
     handleRestoreCard,
     handleAddStarterCards,
-    handleArrangeLayoutOnly,
     handleApplyRecommendedLayout,
     handleSwitchThemeLayout,
     handleCreateCard,

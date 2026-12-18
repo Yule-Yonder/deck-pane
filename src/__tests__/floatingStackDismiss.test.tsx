@@ -36,7 +36,6 @@ const baseProps = {
   onRemovePage: vi.fn(),
   onNewCard: vi.fn(),
   onCycleTheme: vi.fn(),
-  onAlignDesktop: vi.fn(),
   onToggleHideAllCards: vi.fn(),
   onOpenSettings: vi.fn(),
 };
@@ -165,19 +164,11 @@ describe("FloatingStack 外部点击自动收起", () => {
   });
 
   it("展开菜单使用 SVG 矢量图标且文字说明精简为 4 字短语", () => {
-    render(
-      <FloatingStack
-        {...baseProps}
-        onResetRecommendedSizes={vi.fn()}
-        allCardsHidden={false}
-      />,
-    );
+    render(<FloatingStack {...baseProps} allCardsHidden={false} />);
     const panel = pinOpenPanel();
     const expectedLabels: Record<string, string> = {
       "orb-action-new-card": "新建卡片",
       "orb-action-cycle-theme": "切换主题",
-      "orb-action-align-desktop": "整理布局",
-      "orb-action-reset-recommended-sizes": "推荐尺寸",
       "orb-action-toggle-hide-all": "隐藏卡片",
       "orb-action-open-settings": "设置中心",
     };
@@ -187,6 +178,9 @@ describe("FloatingStack 外部点击自动收起", () => {
       expect(btn).toHaveTextContent(label);
       expect(btn.querySelector("svg")).not.toBeNull();
     }
+    // 已按用户拍板从常用悬浮球菜单移除「重置布局」「恢复推荐尺寸」入口
+    expect(screen.queryByTestId("orb-action-align-desktop")).toBeNull();
+    expect(screen.queryByTestId("orb-action-reset-recommended-sizes")).toBeNull();
     expect(panel.textContent).not.toContain("•••");
   });
 });
