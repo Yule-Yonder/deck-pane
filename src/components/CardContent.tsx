@@ -19,6 +19,8 @@ interface CardContentProps {
   enabledPluginIds?: string[];
   dockEdge: DockEdge;
   themeTokens: Record<string, string>;
+  /** 全局卡片不透明度（settings.cardOpacity），透传给插件沙箱的表层令牌折算 */
+  surfaceAlpha?: number;
   layoutLocked: boolean;
   singleClickOpen?: boolean;
   variant?: "desktop" | "drawer";
@@ -60,6 +62,7 @@ export function CardContent({
   enabledPluginIds,
   dockEdge,
   themeTokens,
+  surfaceAlpha,
   layoutLocked,
   singleClickOpen = false,
   variant = "desktop",
@@ -245,6 +248,7 @@ export function CardContent({
       plugin={plugin}
       dockEdge={dockEdge}
       themeTokens={themeTokens}
+      surfaceAlpha={surfaceAlpha}
       layoutLocked={layoutLocked}
       variant={variant}
       drawerAxis={drawerAxis}

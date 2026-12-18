@@ -2098,6 +2098,8 @@ export function DesktopApp() {
 
       themeTokens={runtimeThemeTokens}
 
+      surfaceAlpha={settings.cardOpacity}
+
       layoutLocked={settings.layoutLocked}
 
       singleClickOpen={Boolean(settings.singleClickOpen)}

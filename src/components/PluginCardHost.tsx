@@ -23,7 +23,7 @@ import {
   type RelativeHitShape,
 } from "../shared/hitShapes";
 import { buildPluginContextPayload } from "../shared/pluginBridge";
-import { resolveCardPresentation } from "../shared/themeEngine";
+import { resolveCardPresentation, surfaceTokensForPlugin } from "../shared/themeEngine";
 import { useThemeAppearance } from "../shared/useThemeFontScale";
 import {
   PluginBridgeHost,
@@ -105,6 +105,8 @@ interface SandboxFrameProps {
   mode: "desktop" | "drawer";
   layoutLocked: boolean;
   themeTokens: Record<string, string>;
+  /** 全局卡片不透明度（settings.cardOpacity）：用于把表层令牌折算成宿主生效值再下发 */
+  surfaceAlpha?: number;
   forceThrowForTest?: boolean;
   onUpdateCard: (next: CardInstance) => void;
   onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
@@ -120,6 +122,7 @@ function PluginSandboxFrame({
   mode,
   layoutLocked,
   themeTokens,
+  surfaceAlpha,
   forceThrowForTest,
   onUpdateCard,
   onUpdateLayout,
@@ -459,6 +462,17 @@ function PluginSandboxFrame({
     };
   }, [bridgeHost]);
 
+  // 生效令牌 = 主题原始值 + 按 cardOpacity 折算的表层令牌（与宿主玻璃面同一算法，
+  // 见 surfaceTokensForPlugin）。沙箱 iframe 拿不到宿主 :root 的运行时折算结果，
+  // 不补这一步，全局透明度调低后插件条目会比宿主卡片明显更实。
+  const effectiveTokens = useMemo(
+    () => ({
+      ...themeTokens,
+      ...surfaceTokensForPlugin(themeTokens, surfaceAlpha),
+    }),
+    [themeTokens, surfaceAlpha],
+  );
+
   const postContextToIframe = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) {
@@ -471,7 +485,7 @@ function PluginSandboxFrame({
         width: card.desktopLayout.width,
         height: card.desktopLayout.height,
       },
-      themeTokens,
+      effectiveTokens,
       card.pluginConfig ?? {},
     );
     win.postMessage(payload, "*");
@@ -480,7 +494,7 @@ function PluginSandboxFrame({
     dockEdge,
     card.desktopLayout.width,
     card.desktopLayout.height,
-    themeTokens,
+    effectiveTokens,
     card.pluginConfig,
   ]);
 
@@ -532,6 +546,8 @@ interface Props {
   plugin?: LoadedPlugin;
   dockEdge: DockEdge;
   themeTokens: Record<string, string>;
+  /** 全局卡片不透明度（settings.cardOpacity），透传给沙箱 iframe 的表层令牌折算 */
+  surfaceAlpha?: number;
   layoutLocked: boolean;
   variant?: "desktop" | "drawer";
   drawerAxis?: "vertical" | "horizontal";
@@ -551,6 +567,7 @@ export function PluginCardHost({
   plugin,
   dockEdge,
   themeTokens,
+  surfaceAlpha,
   layoutLocked,
   variant = "desktop",
   drawerAxis = "vertical",
@@ -634,6 +651,7 @@ export function PluginCardHost({
                 mode={variant}
                 layoutLocked={layoutLocked}
                 themeTokens={themeTokens}
+                surfaceAlpha={surfaceAlpha}
                 forceThrowForTest={forceThrowForTest}
                 onUpdateCard={onUpdateCard}
                 onUpdateLayout={onUpdateLayout}

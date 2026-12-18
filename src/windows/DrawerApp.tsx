@@ -416,6 +416,7 @@ export function DrawerApp({
                 enabledPluginIds={settings.enabledPlugins}
                 dockEdge={settings.dockEdge}
                 themeTokens={runtimeThemeTokens}
+                surfaceAlpha={settings.cardOpacity}
                 layoutLocked={settings.layoutLocked}
                 singleClickOpen={Boolean(settings.singleClickOpen)}
                 variant="drawer"
@@ -471,6 +472,7 @@ export function DrawerApp({
                   enabledPluginIds={settings.enabledPlugins}
                   dockEdge={settings.dockEdge}
                   themeTokens={runtimeThemeTokens}
+                  surfaceAlpha={settings.cardOpacity}
                   layoutLocked={settings.layoutLocked}
                   singleClickOpen={Boolean(settings.singleClickOpen)}
                   variant="drawer"

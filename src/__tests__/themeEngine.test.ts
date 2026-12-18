@@ -30,6 +30,7 @@ import {
   sanitizeThemeCss,
   splitColorToken,
   supportsCompactCardVariant,
+  surfaceTokensForPlugin,
 } from "../shared/themeEngine";
 
 describe("splitColorToken", () => {
@@ -100,6 +101,46 @@ describe("clampCardOpacity", () => {
     expect(clampCardOpacity(0.6)).toBe(0.6);
     expect(clampCardOpacity(undefined)).toBe(0.66);
     expect(clampCardOpacity("abc")).toBe(0.66);
+  });
+});
+
+describe("surfaceTokensForPlugin（插件沙箱表层折算）", () => {
+  const RAW = {
+    "--td-card-rgb": "13 24 42",
+    "--td-card-base-alpha": "0.78",
+    "--td-item-rgb": "30 52 82",
+    "--td-item-base-alpha": "0.46",
+    "--td-border-rgb": "94 234 212",
+    "--td-border-base-alpha": "0.24",
+  };
+
+  it("alpha 未提供时返回空对象（保持原始令牌直推的旧行为）", () => {
+    expect(surfaceTokensForPlugin(RAW)).toEqual({});
+    expect(surfaceTokensForPlugin(RAW, undefined)).toEqual({});
+  });
+
+  it("按全局透明度折算表层令牌，与 applyThemeTokens 的宿主值同源同值", () => {
+    const scaled = surfaceTokensForPlugin(RAW, 0.3);
+    // 卡片面 = rgb(cardRgb / 0.3)；条目 = 基准 0.46 × detailScale(0.3/0.78→0.45 下限) = 0.207
+    expect(scaled["--td-card-bg"]).toBe("rgb(13 24 42 / 0.3)");
+    expect(scaled["--td-alpha"]).toBe("0.3");
+    expect(scaled["--td-detail-scale"]).toBe("0.45");
+    expect(scaled["--td-item-bg"]).toBe("rgb(30 52 82 / 0.207)");
+    // 边框：alpha < 0.99 时按 0.24 × 0.45 = 0.108，夹到下限 0.12
+    expect(scaled["--td-card-border"]).toBe("rgb(94 234 212 / 0.12)");
+    // 除这五个派生令牌外不带任何其他键
+    expect(Object.keys(scaled).sort()).toEqual([
+      "--td-alpha",
+      "--td-card-bg",
+      "--td-card-border",
+      "--td-detail-scale",
+      "--td-item-bg",
+    ]);
+  });
+
+  it("非法 alpha 走 clampCardOpacity 兜底（非法回退 0.66）", () => {
+    const scaled = surfaceTokensForPlugin(RAW, Number("abc"));
+    expect(scaled["--td-alpha"]).toBe("0.66");
   });
 });
 
