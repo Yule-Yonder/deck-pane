@@ -34,6 +34,11 @@
         },
         "placement": {
           "strategy": "flow-top-left"
+        },
+        "cardPresets": {
+          "desktop-clock": {
+            "hidden": true
+          }
         }
       },
       {
@@ -64,7 +69,7 @@
         },
         "placement": {
           "strategy": "perimeter-spine",
-          "spineWidth": 396
+          "spineWidth": 368
         },
         "cardPresets": {
           "desktop-clock": {
@@ -72,42 +77,87 @@
             "shell": "shaped",
             "hitShape": "circle",
             "dragMode": "body",
-            "resizable": false
+            "resizable": false,
+            "hidden": false,
+            "defaultSize": { "width": 176, "height": 176 }
           },
           "mail": {
             "variant": "compact",
             "shell": "shaped",
             "hitShape": "rect",
             "dragMode": "body",
-            "resizable": false
+            "resizable": false,
+            "defaultSize": { "width": 368, "height": 48 }
           },
           "quick-commands": {
             "variant": "compact",
             "shell": "shaped",
             "hitShape": "rect",
             "dragMode": "body",
-            "resizable": false
+            "resizable": false,
+            "defaultSize": { "width": 368, "height": 48 }
           },
           "todo-list": {
             "variant": "standard",
             "shell": "standard",
             "hitShape": "rect",
             "dragMode": "header",
-            "resizable": true
+            "resizable": true,
+            "defaultSize": { "width": 368, "height": 208 }
           },
           "vault": {
             "variant": "compact",
             "shell": "standard",
             "hitShape": "rect",
             "dragMode": "header",
-            "resizable": true
+            "resizable": true,
+            "defaultSize": { "width": 176, "height": 176 }
           },
           "desktop-organizer": {
             "variant": "compact",
             "shell": "standard",
             "hitShape": "rect",
             "dragMode": "header",
-            "resizable": true
+            "resizable": true,
+            "defaultSize": { "width": 432, "height": 400 }
+          }
+        }
+      },
+      {
+        "id": "mechanical-reel",
+        "name": "风格 E · 机械轮转舞台",
+        "tokens": "themes/mechanical-reel.json",
+        "css": "themes/mechanical-reel.css",
+        "surface": {
+          "mode": "card",
+          "itemSurface": "pill",
+          "tileStyle": "badge",
+          "chromeVisibility": "hover"
+        },
+        "chrome": {
+          "kind": "orb"
+        },
+        "ambient": {
+          "clock": false,
+          "clockStyle": "regular",
+          "scrim": false
+        },
+        "layoutPreset": {
+          "kind": "mechanical-reel"
+        },
+        "workspace": {
+          "splitMode": "none",
+          "layout": {
+            "layoutId": "builtin.mechanical-reel",
+            "defaultVariant": "cardstack"
+          }
+        },
+        "placement": {
+          "strategy": "flow-top-left"
+        },
+        "cardPresets": {
+          "desktop-clock": {
+            "hidden": true
           }
         }
       }
@@ -124,8 +174,25 @@
         "dragMode": "body",
         "drawerBehavior": "compact",
         "resizable": false,
-        "defaultSize": { "width": 192, "height": 192 },
+        "defaultSize": { "width": 176, "height": 176 },
         "permissions": []
+      }
+    ],
+    "workspaceLayouts": [
+      {
+        "layoutId": "builtin.mechanical-reel",
+        "name": "机械轮转舞台",
+        "description": "左侧踏板 + 横轴 + 右侧机械轮转舞台",
+        "apiVersion": 1,
+        "rendering": "native",
+        "entry": "mechanical-reel",
+        "variants": [
+          { "id": "waterwheel", "name": "水车" },
+          { "id": "ferris", "name": "摩天轮" },
+          { "id": "film", "name": "胶片卷" },
+          { "id": "cardstack", "name": "卡栈" }
+        ],
+        "defaultVariant": "cardstack"
       }
     ],
     "orb": {

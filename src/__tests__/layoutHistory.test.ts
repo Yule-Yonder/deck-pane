@@ -1,6 +1,7 @@
 // 桌面布局历史记录引擎单元测试：防频繁合并、微小抖动过滤、去重、收藏与纯几何恢复
 import { describe, expect, it } from "vitest";
 import {
+  LAYOUT_HISTORY_LAYOUT_VERSION,
   MANUAL_MERGE_WINDOW_MS,
   MAX_LAYOUT_HISTORY,
   appendLayoutHistorySnapshot,
@@ -78,6 +79,26 @@ describe("layoutHistory", () => {
     expect(backup.recorded).toBe(true);
     delete entry.cards[0].organizer;
     expect(restoreCardsFromLayoutSnapshot([card], entry).nextCards[0].pluginConfig).toEqual(card.pluginConfig);
+  });
+
+  it("主题切换快照恢复只接受修复后的布局版本，旧版坏快照不会自动还原", () => {
+    const current = createLayoutSnapshotEntry([makeCard("a", 0.1, 0.1)], "manual_save", VP, 1000, {
+      id: "classic-b",
+      name: "经典 B",
+    });
+    expect(current.layoutVersion).toBe(LAYOUT_HISTORY_LAYOUT_VERSION);
+    const legacy: LayoutHistoryEntry = {
+      ...createLayoutSnapshotEntry([makeCard("a", 0.1, 0.1)], "manual_save", VP, 2000, {
+        id: "classic-b",
+        name: "经典 B",
+      }),
+      id: "legacy",
+    };
+    delete legacy.layoutVersion;
+    // 新版快照在前，旧版快照即使更晚也不能被自动恢复选中
+    const hit = findLatestSnapshotForThemeViewport([legacy, current], "classic-b", VP);
+    expect(hit?.id).toBe(current.id);
+    expect(findLatestSnapshotForThemeViewport([legacy], "classic-b", VP)).toBeNull();
   });
 
   it("只改 3D 背景也会记录，导入时拒绝任意资源地址和非法样式", () => {
@@ -284,7 +305,7 @@ describe("layoutHistory", () => {
     expect(keptNew.desktopLayout.xPct).toBeGreaterThan(0.4);
   });
 
-  it("按 themeId 与分辨率记录快照并检索最近一条同主题同分辨率布局", () => {
+  it("切换主题备份快照会携带来源 themeId 与 themeName（仅保留手工历史，不自动套用）", () => {
     const cD = [makeCard("c1", 0.72, 0.1, 168, 148)];
     const cA = [makeCard("c1", 0.52, 0.1, 320, 280)];
     const r1 = appendLayoutHistorySnapshot({
@@ -306,28 +327,54 @@ describe("layoutHistory", () => {
       afterCards: cD,
       reason: "theme_switch",
       viewport: { width: 1920, height: 1080 },
-      theme: { id: "light-frosted", name: "风格 A · 清爽浅色磨砂" },
+      theme: { id: "adaptive-clear", name: "风格 B · 自适应通透玻璃" },
       nowMs: 2000,
     });
+    expect(r2.recorded).toBe(true);
+    expect(r2.history).toHaveLength(2);
+    expect(r2.history[0].themeId).toBe("adaptive-clear");
+    expect(r2.history[1].themeId).toBe("minimal-frameless");
+  });
 
-    // 同主题 + 同分辨率（含 16px 容差）可精确命中最新记录，不同主题/跨大分辨率不误匹配
-    const hitD = findLatestSnapshotForThemeViewport(
-      r2.history,
-      "minimal-frameless",
-      { width: 2048, height: 1241 },
-    );
-    expect(hitD?.id).toBe(r1.entry?.id);
-    expect(
-      findLatestSnapshotForThemeViewport(r2.history, "minimal-frameless", {
-        width: 1280,
-        height: 720,
-      }),
-    ).toBeNull();
-    expect(
-      findLatestSnapshotForThemeViewport(r2.history, "soft-mica", {
-        width: 2048,
-        height: 1241,
-      }),
-    ).toBeNull();
+  it("机械卡栈主题快照记录左托架/右侧队列/焦点，并标记布局 ID", () => {
+    const previousLayout = window.localStorage.getItem("td_mechanical_reel_layout_v1");
+    const previousFocus = window.localStorage.getItem("td_mechanical_reel_focus");
+    const previousVariant = window.localStorage.getItem("td_mechanical_reel_variant");
+    try {
+      window.localStorage.setItem(
+        "td_mechanical_reel_layout_v1",
+        JSON.stringify({ tray: ["a", "hidden-x"], queue: ["b", "c"] }),
+      );
+      window.localStorage.setItem("td_mechanical_reel_focus", "b");
+      window.localStorage.setItem("td_mechanical_reel_variant", "cardstack");
+      const cards = [
+        makeCard("a", 0.1, 0.1),
+        makeCard("b", 0.2, 0.1),
+        makeCard("c", 0.3, 0.1),
+        { ...makeCard("hidden-x", 0.4, 0.1), hidden: true },
+      ];
+      const entry = createLayoutSnapshotEntry(
+        cards,
+        "manual_save",
+        VP,
+        1000,
+        { id: "mechanical-reel", name: "机械卡栈", layoutId: "builtin.mechanical-reel" },
+      );
+      expect(entry.themeId).toBe("mechanical-reel");
+      expect(entry.themeLayoutId).toBe("builtin.mechanical-reel");
+      expect(entry.mechanicalReel).toEqual({
+        variant: "cardstack",
+        trayIds: ["a"],
+        queueIds: ["b", "c"],
+        focusId: "b",
+      });
+    } finally {
+      if (previousLayout === null) window.localStorage.removeItem("td_mechanical_reel_layout_v1");
+      else window.localStorage.setItem("td_mechanical_reel_layout_v1", previousLayout);
+      if (previousFocus === null) window.localStorage.removeItem("td_mechanical_reel_focus");
+      else window.localStorage.setItem("td_mechanical_reel_focus", previousFocus);
+      if (previousVariant === null) window.localStorage.removeItem("td_mechanical_reel_variant");
+      else window.localStorage.setItem("td_mechanical_reel_variant", previousVariant);
+    }
   });
 });

@@ -1578,4 +1578,83 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       "127.0.0.1:19421",
     );
   });
+
+  it("抽屉表面与卡片底色由主题扩展驱动：切换主题时令牌与主题 CSS 同步生效", async () => {
+    const mechanicalPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "plugin.mech",
+        name: "机械卡栈主题",
+        version: "1.0.0",
+        permissions: [],
+        contributes: {
+          themes: [
+            {
+              id: "mechanical-reel",
+              name: "机械卡栈",
+              tokens: "themes/mechanical-reel.json",
+              css: "themes/mechanical-reel.css",
+            },
+          ],
+        },
+      },
+      pluginDir: "",
+      themes: [
+        {
+          id: "mechanical-reel",
+          name: "机械卡栈",
+          tokens: {
+            "--td-card-bg": "rgba(214, 227, 238, 0.94)",
+            "--td-item-bg": "rgba(246, 250, 254, 0.74)",
+          },
+          css:
+            'html [data-window="drawer"] { background: linear-gradient(180deg, #cfdbe6 0%, #c8d5e1 100%); border: 6px solid transparent; }',
+          workspace: {
+            splitMode: "none",
+            layout: { layoutId: "builtin.mechanical-reel", defaultVariant: "cardstack" },
+          },
+        },
+      ],
+    };
+    setupDefaultMocks(
+      sampleCards,
+      {
+        ...baseSettings,
+        themeId: "mechanical-reel",
+        enabledPlugins: [...baseSettings.enabledPlugins, "plugin.mech"],
+      },
+      [...samplePlugins, mechanicalPlugin],
+    );
+    render(<DrawerApp />);
+    await screen.findByText("开发工具箱");
+    const mechanicalRoot = screen.getByTestId("drawer-root");
+    // 抽屉不再内联写死底色，也不再靠代码里硬编码主题 layoutId
+    expect(mechanicalRoot.style.backgroundColor).toBe("");
+    expect(mechanicalRoot.getAttribute("data-workspace-layout")).toBeNull();
+    // 主题包 CSS 注入到当前文档：主题激活时抽屉专属表面生效
+    const themeStyle = document.getElementById("td-theme-plugin-css");
+    expect(themeStyle?.textContent).toContain('[data-window="drawer"]');
+    expect(themeStyle?.textContent).toContain("#cfdbe6");
+    // 主题包令牌同步写入根变量：所有卡片（含放大预览/抽屉卡片）底色随主题切换
+    expect(document.documentElement.style.getPropertyValue("--td-card-bg")).toContain(
+      "214 227 238",
+    );
+    expect(document.documentElement.style.getPropertyValue("--td-item-bg")).toContain(
+      "246 250 254",
+    );
+    cleanup();
+
+    setupDefaultMocks();
+    render(<DrawerApp />);
+    await screen.findByText("开发工具箱");
+    const plainRoot = screen.getByTestId("drawer-root");
+    expect(plainRoot.getAttribute("data-workspace-layout")).toBeNull();
+    expect(plainRoot.style.backgroundColor).toBe("");
+    expect(document.getElementById("td-theme-plugin-css")?.textContent ?? "").not.toContain(
+      "#cfdbe6",
+    );
+    expect(document.documentElement.style.getPropertyValue("--td-card-bg")).not.toContain(
+      "214 227 238",
+    );
+  });
 });

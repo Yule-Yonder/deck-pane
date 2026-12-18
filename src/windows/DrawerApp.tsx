@@ -329,11 +329,6 @@ export function DrawerApp({
       onMouseDownCapture={clearHideTimer}
       onWheelCapture={clearHideTimer}
       onScrollCapture={clearHideTimer}
-      style={{
-        backgroundColor: "var(--td-card-bg)",
-        borderColor: "var(--td-card-border)",
-        color: "var(--td-text-primary)",
-      }}
       className="h-screen w-screen p-3 rounded-2xl border shadow-2xl flex flex-col gap-2.5 overflow-hidden select-none"
     >
       <TodoSourcesProvider cards={cards}>

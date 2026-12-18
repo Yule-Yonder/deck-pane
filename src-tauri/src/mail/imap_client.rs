@@ -1794,7 +1794,8 @@ Date: Wed, 16 Dec 2099 14:00:00 CST\r\n\
 \r\n\
 body\r\n";
         let server_ts = utc_parsed.date_ts;
-        let corrected = parse_raw_message_with_internal_date(3, future_cst_raw, false, Some(server_ts));
+        let corrected =
+            parse_raw_message_with_internal_date(3, future_cst_raw, false, Some(server_ts));
         assert_eq!(corrected.date_ts, server_ts);
         assert_eq!(corrected.date_display, format_local_timestamp(server_ts));
     }
@@ -1809,9 +1810,18 @@ body\r\n";
             port: 993,
             tls_mode: TlsMode::Ssl,
         };
-        assert!(should_send_imap_id(&make_target("enterprise", "imap.qiye.163.com")));
-        assert!(should_send_imap_id(&make_target("enterprise", "imap.exmail.qq.com")));
-        assert!(!should_send_imap_id(&make_target("enterprise", "mail.corp.internal")));
+        assert!(should_send_imap_id(&make_target(
+            "enterprise",
+            "imap.qiye.163.com"
+        )));
+        assert!(should_send_imap_id(&make_target(
+            "enterprise",
+            "imap.exmail.qq.com"
+        )));
+        assert!(!should_send_imap_id(&make_target(
+            "enterprise",
+            "mail.corp.internal"
+        )));
     }
 
     #[test]
@@ -1822,7 +1832,9 @@ body\r\n";
         assert!(should_fallback_to_header_fetch(&imap::Error::No(
             "cannot fetch partial".to_string()
         )));
-        assert!(!should_fallback_to_header_fetch(&imap::Error::ConnectionLost));
+        assert!(!should_fallback_to_header_fetch(
+            &imap::Error::ConnectionLost
+        ));
         assert!(!should_fallback_to_header_fetch(&imap::Error::Io(
             std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out")
         )));

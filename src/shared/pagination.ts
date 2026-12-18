@@ -18,6 +18,7 @@ import {
 } from "./layoutTokens";
 import { findSmartSlot, type SmartRect } from "./smartSlot";
 import type { ThemePlacementSpec } from "./ipc";
+import type { ResolvedThemeAppearance } from "./themeEngine";
 import type { CardInstance } from "./types";
 
 export { PAGE_BAR_RESERVE_PX };
@@ -521,23 +522,119 @@ export function arrangeCompactPagedLayout(
  * - 自动暂时隐藏仅用于雪镜主题的 `desktop-clock` 时钟卡片；
  * - 随后交由统一节距装箱器排布，保证间距恒为 16px、边距对称。
  */
+const STANDARD_SPINE_WIDTH_KEYS = new Set<string>([
+  "notes",
+  "clipboard-history",
+  "container",
+]);
+
+/** 根据当前主题外观规格解析时钟卡片是否应当隐藏（未显式声明则保留原状） */
+export function resolveThemeClockHidden(
+  currentHidden: boolean,
+  appearance?: ResolvedThemeAppearance | null,
+  fallbackMode?: "classic" | "spine",
+): boolean {
+  const clockPresetHidden = appearance?.cardPresets?.["desktop-clock"]?.hidden;
+  if (typeof clockPresetHidden === "boolean") {
+    return clockPresetHidden;
+  }
+  if (
+    appearance?.placement?.strategy === "perimeter-spine" ||
+    appearance?.layoutPreset?.kind === "minimal-symmetric"
+  ) {
+    return false;
+  }
+  if (
+    appearance?.layoutPreset?.kind === "classic-bento" ||
+    appearance?.layoutPreset?.kind === "compact-bento" ||
+    fallbackMode === "classic"
+  ) {
+    return true;
+  }
+  if (fallbackMode === "spine") {
+    return false;
+  }
+  return currentHidden;
+}
+
+/** 读取主题包 cardPresets 中的 defaultSize 并换算为节距栅格跨度 */
+function resolveThemePresetGridSpans(
+  card: Pick<CardInstance, "kind" | "pluginTypeId" | "appearanceVariant">,
+  appearance: ResolvedThemeAppearance | null | undefined,
+  maxColSpan: number,
+  maxRowSpan: number,
+): { colSpan: number; rowSpan: number } | null {
+  const key = card.pluginTypeId ?? card.kind;
+  const preset = appearance?.cardPresets?.[key];
+  if (!preset?.defaultSize) {
+    return null;
+  }
+  const presetVariant = preset.variant ?? "standard";
+  const effectiveVariant =
+    card.appearanceVariant === "standard" || card.appearanceVariant === "compact"
+      ? card.appearanceVariant
+      : presetVariant;
+  if (effectiveVariant !== presetVariant) {
+    return null;
+  }
+  const { width, height } = preset.defaultSize;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  return {
+    colSpan: Math.min(maxColSpan, Math.max(MIN_COMPACT_SPAN, pxToSpan(width, MIN_COMPACT_SPAN))),
+    rowSpan: Math.min(maxRowSpan, Math.max(MIN_COMPACT_SPAN, pxToSpan(height, MIN_COMPACT_SPAN))),
+  };
+}
+
+/** 将卡片更新为目标节距栅格跨度 */
+function applyGridSpanToCard(card: CardInstance, colSpan: number, rowSpan: number): CardInstance {
+  const nextW = spanToPx(colSpan);
+  const nextH = spanToPx(rowSpan);
+  if (
+    nextW === card.desktopLayout.width &&
+    nextH === card.desktopLayout.height &&
+    colSpan === card.desktopLayout.colSpan &&
+    rowSpan === card.desktopLayout.rowSpan
+  ) {
+    return card;
+  }
+  return {
+    ...card,
+    desktopLayout: {
+      ...card.desktopLayout,
+      colSpan,
+      rowSpan,
+      width: nextW,
+      height: nextH,
+    },
+  };
+}
+
 export function arrangeClassicBentoLayout(
   cards: readonly CardInstance[],
   vp: { width: number; height: number },
   safeInsets?: SafeInsets,
+  appearance?: ResolvedThemeAppearance | null,
 ): ArrangeLayoutResult | null {
   if (!Number.isFinite(vp.width) || !Number.isFinite(vp.height) || vp.width <= 0 || vp.height <= 0) {
     return null;
   }
   const frame = computeGridFrame(vp, safeInsets);
 
+  const splitMode = appearance?.workspace?.splitMode ?? "organizer-left";
+  const disableSplitPane = splitMode === "none";
+  const placementOrder: "ltr" | "rtl" =
+    appearance?.placement?.strategy === "perimeter-spine" ? "rtl" : "ltr";
+
   const hasOrganizer = cards.some(
     (c) => !c.hidden && c.pluginTypeId === "desktop-organizer",
   );
-  const useLeftPane = hasOrganizer && frame.viewportWidth >= 960;
-  // 左侧整理卡固定推荐 16 列（496px），窄屏按安全余量自适应，高度严格贴齐整页行数
+  const useLeftPane = !disableSplitPane && hasOrganizer && frame.viewportWidth >= 960;
+  // 经典 Bento 的整理卡恢复约 46% 视口宽（按 32px 节距栅格化），不再被 20 列硬上限压窄；
+  // 右侧保留足够的列给标准卡片，宽屏维持 2~3 列装箱。
   const leftCols = useLeftPane
-    ? Math.max(12, Math.min(20, Math.floor(frame.cols * 0.44)))
+    ? Math.max(12, Math.min(frame.cols - 18, Math.round(frame.cols * 0.46)))
     : 14;
   const leftRows = frame.rows;
   const rightCols = Math.max(8, frame.cols - (useLeftPane ? leftCols : 0));
@@ -547,16 +644,54 @@ export function arrangeClassicBentoLayout(
   const normalized = cards.map((card) => {
     const key = card.pluginTypeId ?? card.kind;
     if (key === "desktop-clock") {
-      return card.hidden ? card : { ...card, hidden: true };
+      const nextHidden = resolveThemeClockHidden(Boolean(card.hidden), appearance, "classic");
+      if (nextHidden) {
+        return card.hidden ? card : { ...card, hidden: true };
+      }
+      const unhidden = card.hidden ? { ...card, hidden: false } : card;
+      const clockPreset = resolveThemePresetGridSpans(unhidden, appearance, rightCols, frame.rows);
+      return applyGridSpanToCard(
+        unhidden,
+        clockPreset?.colSpan ?? 6,
+        clockPreset?.rowSpan ?? 6,
+      );
     }
-    if (card.hidden || card.appearanceVariant === "compact") {
-      return card;
+    const explicitHidden = appearance?.cardPresets?.[key]?.hidden;
+    if (typeof explicitHidden === "boolean" && explicitHidden !== Boolean(card.hidden)) {
+      if (explicitHidden) {
+        return { ...card, hidden: true };
+      }
+    }
+    const workingCard =
+      typeof explicitHidden === "boolean" && !explicitHidden && card.hidden
+        ? { ...card, hidden: false }
+        : card;
+    // 只有当前主题确实声明了 compact 预设时才保留卡片级紧凑覆写，
+    // 避免雪镜主题的 compact 残留把经典主题的邮箱继续压成胶囊。
+    const compactAllowed = appearance?.cardPresets?.[key]?.variant === "compact";
+    if (
+      workingCard.hidden ||
+      (workingCard.appearanceVariant === "compact" && compactAllowed)
+    ) {
+      return workingCard;
+    }
+
+    const presetSpans = resolveThemePresetGridSpans(
+      workingCard,
+      appearance,
+      key === "desktop-organizer" ? leftCols : rightCols,
+      frame.rows,
+    );
+    if (presetSpans) {
+      return applyGridSpanToCard(workingCard, presetSpans.colSpan, presetSpans.rowSpan);
     }
 
     let nextColSpan =
-      sanitizeSpan(card.desktopLayout.colSpan) ?? pxToSpan(card.desktopLayout.width || 304, 8);
+      sanitizeSpan(workingCard.desktopLayout.colSpan) ??
+      pxToSpan(workingCard.desktopLayout.width || 304, 8);
     let nextRowSpan =
-      sanitizeSpan(card.desktopLayout.rowSpan) ?? pxToSpan(card.desktopLayout.height || 240, 7);
+      sanitizeSpan(workingCard.desktopLayout.rowSpan) ??
+      pxToSpan(workingCard.desktopLayout.height || 240, 7);
 
     if (key === "desktop-organizer") {
       nextColSpan = leftCols;
@@ -584,42 +719,25 @@ export function arrangeClassicBentoLayout(
       nextRowSpan = Math.min(frame.rows, Math.max(8, nextRowSpan));
     }
 
-    const nextW = spanToPx(nextColSpan);
-    const nextH = spanToPx(nextRowSpan);
-    if (
-      nextW === card.desktopLayout.width &&
-      nextH === card.desktopLayout.height &&
-      nextColSpan === card.desktopLayout.colSpan &&
-      nextRowSpan === card.desktopLayout.rowSpan
-    ) {
-      return card;
-    }
-    return {
-      ...card,
-      desktopLayout: {
-        ...card.desktopLayout,
-        colSpan: nextColSpan,
-        rowSpan: nextRowSpan,
-        width: nextW,
-        height: nextH,
-      },
-    };
+    return applyGridSpanToCard(workingCard, nextColSpan, nextRowSpan);
   });
 
-  return arrangeCompactPagedLayout(normalized, vp, frame.insets);
+  return arrangeCompactPagedLayout(normalized, vp, frame.insets, {
+    disableSplitPane,
+    order: placementOrder,
+  });
 }
 
 /**
- * 极简贴纸环绕布局（Theme Pack v3 `minimal-symmetric` 预设）：
- * - 全部采用严格对齐节距栅格（PITCH=32, GAP=16）的固定跨度：
- *   右侧脊线 12 列（368px）= 圆形时钟 6×6（176×176）+ 16px + 密码箱 6×6（176×176）完美左右齐平；
- *   邮件/命令胶囊条 12×2（368×48），待办贴纸 12×7（368×208）；
- *   左侧整理卡 14×13（432×400，窄屏自适应夹取），中央留白。
+ * 极简贴纸环绕布局（支持主题扩展 `placement.spineWidth` 与 `cardPresets.*.defaultSize`）：
+ * - 默认右侧脊线 12 列（368px）= 圆形时钟 6×6（176×176）+ 16px + 密码箱 6×6（176×176）；
+ *   若扩展主题声明了不同的 `spineWidth` 或 `cardPresets[key].defaultSize`，按节距栅格自适应推导。
  */
 export function arrangeMinimalSymmetricLayout(
   cards: readonly CardInstance[],
   vp: { width: number; height: number },
   safeInsets?: SafeInsets,
+  appearance?: ResolvedThemeAppearance | null,
 ): ArrangeLayoutResult | null {
   if (!Number.isFinite(vp.width) || !Number.isFinite(vp.height) || vp.width <= 0 || vp.height <= 0) {
     return null;
@@ -633,25 +751,63 @@ export function arrangeMinimalSymmetricLayout(
   const frame = computeGridFrame(vp, insets);
   const viewportKey = `${frame.viewportWidth}x${frame.viewportHeight}`;
 
-  const RIGHT_SPINE_SPAN = 12; // 12*32 - 16 = 368px（正好等于 6+6 两张 176px 方形卡并排）
-  const SQUARE_SPAN = 6;       // 6*32 - 16 = 176px
+  const spineWidthPx = appearance?.placement?.spineWidth;
+  const RIGHT_SPINE_SPAN = Math.max(
+    8,
+    Math.min(
+      Math.max(8, frame.cols - 2),
+      spineWidthPx && Number.isFinite(spineWidthPx) && spineWidthPx > 0
+        ? pxToSpan(spineWidthPx, 12)
+        : 12,
+    ),
+  ); // 默认 12*32 - 16 = 368px
+  const SQUARE_SPAN = Math.max(4, Math.floor(RIGHT_SPINE_SPAN / 2)); // 默认 6*32 - 16 = 176px
   const PILL_ROW_SPAN = 2;     // 2*32 - 16 = 48px
   const TODO_ROW_SPAN = 7;     // 7*32 - 16 = 208px
-  const ORG_TARGET_COLS = Math.min(
-    14, // 432px
-    Math.max(10, frame.cols - RIGHT_SPINE_SPAN - 2),
-  );
+  const maxOrgCols = Math.max(10, frame.cols - RIGHT_SPINE_SPAN - 2);
+  const ORG_TARGET_COLS = Math.min(14, maxOrgCols);
   const ORG_TARGET_ROWS = Math.min(13, frame.rows); // 400px
 
   const normalized = cards.map((card) => {
-    if (card.hidden || card.appearanceVariant === "standard") return card;
     const key = card.pluginTypeId ?? card.kind;
+    let workingCard = card;
+    if (key === "desktop-clock") {
+      const nextHidden = resolveThemeClockHidden(Boolean(card.hidden), appearance, "spine");
+      if (nextHidden) {
+        return card.hidden ? card : { ...card, hidden: true };
+      }
+      if (card.hidden) {
+        workingCard = { ...card, hidden: false };
+      }
+    } else {
+      const explicitHidden = appearance?.cardPresets?.[key]?.hidden;
+      if (explicitHidden === true) {
+        return card.hidden ? card : { ...card, hidden: true };
+      }
+      if (explicitHidden === false && card.hidden) {
+        workingCard = { ...card, hidden: false };
+      }
+    }
+    if (workingCard.hidden || workingCard.appearanceVariant === "standard") {
+      return workingCard;
+    }
+
+    const presetSpans = resolveThemePresetGridSpans(
+      workingCard,
+      appearance,
+      key === "desktop-organizer" ? maxOrgCols : RIGHT_SPINE_SPAN,
+      frame.rows,
+    );
+    if (presetSpans) {
+      return applyGridSpanToCard(workingCard, presetSpans.colSpan, presetSpans.rowSpan);
+    }
+
     let colSpan =
-      sanitizeSpan(card.desktopLayout.colSpan) ??
-      pxToSpan(card.desktopLayout.width || 368, MIN_COMPACT_SPAN);
+      sanitizeSpan(workingCard.desktopLayout.colSpan) ??
+      pxToSpan(workingCard.desktopLayout.width || spanToPx(RIGHT_SPINE_SPAN), MIN_COMPACT_SPAN);
     let rowSpan =
-      sanitizeSpan(card.desktopLayout.rowSpan) ??
-      pxToSpan(card.desktopLayout.height || 208, MIN_COMPACT_SPAN);
+      sanitizeSpan(workingCard.desktopLayout.rowSpan) ??
+      pxToSpan(workingCard.desktopLayout.height || spanToPx(TODO_ROW_SPAN), MIN_COMPACT_SPAN);
 
     if (key === "desktop-clock") {
       colSpan = SQUARE_SPAN;
@@ -671,36 +827,25 @@ export function arrangeMinimalSymmetricLayout(
     } else if (key === "desktop-organizer") {
       colSpan = ORG_TARGET_COLS;
       rowSpan = ORG_TARGET_ROWS;
-    } else {
+    } else if (STANDARD_SPINE_WIDTH_KEYS.has(key)) {
       colSpan = RIGHT_SPINE_SPAN;
       rowSpan = Math.min(TODO_ROW_SPAN, Math.max(6, rowSpan));
+    } else {
+      // 第三方插件卡未提供 cardPresets.defaultSize 时，尽量保留其自声明跨度，仅钳位到脊线宽度内
+      colSpan = Math.min(RIGHT_SPINE_SPAN, Math.max(MIN_COMPACT_SPAN, colSpan));
+      rowSpan = Math.min(TODO_ROW_SPAN, Math.max(MIN_COMPACT_SPAN, rowSpan));
     }
 
-    const nextW = spanToPx(colSpan);
-    const nextH = spanToPx(rowSpan);
-    if (
-      nextW === card.desktopLayout.width &&
-      nextH === card.desktopLayout.height &&
-      colSpan === card.desktopLayout.colSpan &&
-      rowSpan === card.desktopLayout.rowSpan
-    ) {
-      return card;
-    }
-    return {
-      ...card,
-      desktopLayout: {
-        ...card.desktopLayout,
-        colSpan,
-        rowSpan,
-        width: nextW,
-        height: nextH,
-      },
-    };
+    return applyGridSpanToCard(workingCard, colSpan, rowSpan);
   });
 
+  const disableSplitPane = (appearance?.workspace?.splitMode ?? "none") === "none";
+  const packOrder: "ltr" | "rtl" =
+    appearance?.placement?.strategy === "flow-top-left" ? "ltr" : "rtl";
+
   const compact = arrangeCompactPagedLayout(normalized, vp, insets, {
-    disableSplitPane: true,
-    order: "rtl",
+    disableSplitPane,
+    order: packOrder,
   });
   if (!compact) return null;
 
@@ -780,10 +925,8 @@ export function arrangeMinimalSymmetricLayout(
     let leftPage = 0;
     for (const orgCard of organizerCards) {
       const rawCs =
-        orgCard.appearanceVariant === "standard"
-          ? sanitizeSpan(orgCard.desktopLayout.colSpan) ??
-            pxToSpanCeil(orgCard.desktopLayout.width, MIN_COMPACT_SPAN)
-          : ORG_TARGET_COLS;
+        sanitizeSpan(orgCard.desktopLayout.colSpan) ??
+        pxToSpanCeil(orgCard.desktopLayout.width, MIN_COMPACT_SPAN);
       const cs = Math.min(frame.cols, rawCs);
       const rawRs =
         sanitizeSpan(orgCard.desktopLayout.rowSpan) ??
@@ -907,47 +1050,52 @@ export function arrangeMinimalSymmetricLayout(
     const vaultCard = page0Cards.find(
       (c) => (c.pluginTypeId ?? c.kind) === "vault" && c.appearanceVariant !== "standard",
     );
+    const clockBox = clockCard ? readCardGrid(clockCard) : null;
+    const vaultBox = vaultCard ? readCardGrid(vaultCard) : null;
     const pairSideBySide = Boolean(
       clockCard &&
         vaultCard &&
-        RIGHT_SPINE_SPAN >= SQUARE_SPAN * 2 &&
-        SQUARE_SPAN <= frame.rows,
+        clockBox &&
+        vaultBox &&
+        clockBox.colSpan + vaultBox.colSpan <= RIGHT_SPINE_SPAN &&
+        clockBox.rowSpan === vaultBox.rowSpan &&
+        clockBox.rowSpan <= frame.rows,
     );
 
     let cursorRow = 0;
 
-    if (pairSideBySide && clockCard && vaultCard) {
+    if (pairSideBySide && clockCard && vaultCard && clockBox && vaultBox) {
       updates.set(
         clockCard.id,
         buildGridDesktopRect(clockCard.desktopLayout, frame, {
           page: 0,
           col: spineCol,
           row: cursorRow,
-          colSpan: SQUARE_SPAN,
-          rowSpan: SQUARE_SPAN,
+          colSpan: clockBox.colSpan,
+          rowSpan: clockBox.rowSpan,
         }),
       );
-      markSpanOccupied(occByPage[0], frame.cols, spineCol, cursorRow, SQUARE_SPAN, SQUARE_SPAN, frame.rows);
+      markSpanOccupied(occByPage[0], frame.cols, spineCol, cursorRow, clockBox.colSpan, clockBox.rowSpan, frame.rows);
       updates.set(
         vaultCard.id,
         buildGridDesktopRect(vaultCard.desktopLayout, frame, {
           page: 0,
-          col: spineCol + SQUARE_SPAN,
+          col: spineCol + clockBox.colSpan,
           row: cursorRow,
-          colSpan: SQUARE_SPAN,
-          rowSpan: SQUARE_SPAN,
+          colSpan: vaultBox.colSpan,
+          rowSpan: vaultBox.rowSpan,
         }),
       );
       markSpanOccupied(
         occByPage[0],
         frame.cols,
-        spineCol + SQUARE_SPAN,
+        spineCol + clockBox.colSpan,
         cursorRow,
-        SQUARE_SPAN,
-        SQUARE_SPAN,
+        vaultBox.colSpan,
+        vaultBox.rowSpan,
         frame.rows,
       );
-      cursorRow += SQUARE_SPAN;
+      cursorRow += clockBox.rowSpan;
     }
 
     const remainingPage0 = page0Cards
@@ -966,15 +1114,10 @@ export function arrangeMinimalSymmetricLayout(
       });
 
     for (const card of remainingPage0) {
-      const key = card.pluginTypeId ?? card.kind;
-      const isStandard = card.appearanceVariant === "standard";
-      // 保留 standard 外观卡片自身宽度，绝不强行压回 12 列脊线宽
-      const rawCs = isStandard
-        ? sanitizeSpan(card.desktopLayout.colSpan) ??
-          pxToSpanCeil(card.desktopLayout.width, MIN_COMPACT_SPAN)
-        : key === "desktop-clock" || key === "vault"
-          ? SQUARE_SPAN
-          : RIGHT_SPINE_SPAN;
+      // 直接沿用 normalized 阶段按主题契约/自声明算出的跨度，避免重复硬编码覆盖第三方预设
+      const rawCs =
+        sanitizeSpan(card.desktopLayout.colSpan) ??
+        pxToSpanCeil(card.desktopLayout.width, MIN_COMPACT_SPAN);
       const cs = Math.min(rightAvailCols, rawCs);
       const rawRs =
         sanitizeSpan(card.desktopLayout.rowSpan) ??
@@ -1065,4 +1208,19 @@ export function arrangeMinimalSymmetricLayout(
     pageCount: Math.max(1, maxPage + 1),
     clampedIds: compact.clampedIds,
   };
+}
+
+/** 根据主题完整外观规格选择推荐推荐重排引擎（对扩展主题开放 `placement.strategy` 与 `layoutPreset`） */
+export function arrangeThemeRecommendedLayout(
+  cards: readonly CardInstance[],
+  vp: { width: number; height: number },
+  safeInsets?: SafeInsets,
+  appearance?: ResolvedThemeAppearance | null,
+): ArrangeLayoutResult | null {
+  const useSpine =
+    appearance?.layoutPreset?.kind === "minimal-symmetric" ||
+    appearance?.placement?.strategy === "perimeter-spine";
+  return useSpine
+    ? arrangeMinimalSymmetricLayout(cards, vp, safeInsets, appearance)
+    : arrangeClassicBentoLayout(cards, vp, safeInsets, appearance);
 }

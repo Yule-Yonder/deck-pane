@@ -279,10 +279,7 @@ fn format_google_api_error(context: &str, status: u16, body: &str) -> String {
         .map(|msg| msg.trim().to_string())
         .filter(|msg| !msg.is_empty());
 
-    let lowered = detail
-        .as_deref()
-        .unwrap_or(body)
-        .to_ascii_lowercase();
+    let lowered = detail.as_deref().unwrap_or(body).to_ascii_lowercase();
     let hint = if status == 401 {
         Some("OAuth2 授权已过期或失效，请重新点击「Gmail 授权」")
     } else if status == 403
@@ -643,7 +640,11 @@ fn fetch_raw_bytes(access_token: &str, message_id: &str) -> Result<Vec<u8>, Gmai
         .text()
         .map_err(|err| GmailApiError::network(format!("读取 Gmail 正文响应失败: {err}")))?;
     if !(200..300).contains(&status) {
-        return Err(classify_http_error("拉取 Gmail 邮件正文失败", status, &text));
+        return Err(classify_http_error(
+            "拉取 Gmail 邮件正文失败",
+            status,
+            &text,
+        ));
     }
     let payload: RawMessageResponse = serde_json::from_str(&text)
         .map_err(|err| GmailApiError::permanent(format!("解析 Gmail 原始邮件响应失败: {err}")))?;
@@ -695,7 +696,11 @@ pub fn store_seen(access_token: &str, message_id: &str, seen: bool) -> Result<()
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         let text = response.text().unwrap_or_default();
-        return Err(classify_http_error("更新 Gmail 已读状态失败", status, &text));
+        return Err(classify_http_error(
+            "更新 Gmail 已读状态失败",
+            status,
+            &text,
+        ));
     }
     Ok(())
 }
@@ -762,9 +767,15 @@ mod tests {
         assert_eq!(record.remote_id, "19a0bc123456");
         assert_eq!(record.header.uid, stable_gmail_uid("19a0bc123456"));
         assert_eq!(record.header.subject, "Google 安全提醒");
-        assert_eq!(record.header.sender, "Google <no-reply@accounts.google.com>");
+        assert_eq!(
+            record.header.sender,
+            "Google <no-reply@accounts.google.com>"
+        );
         assert_eq!(record.header.recipients, "me@gmail.com");
-        assert_eq!(record.header.message_id.as_deref(), Some("<gm-1@google.com>"));
+        assert_eq!(
+            record.header.message_id.as_deref(),
+            Some("<gm-1@google.com>")
+        );
         assert_eq!(
             record.header.snippet,
             "Hello & welcome 'Deck Pane' \"v1.2\""
@@ -817,8 +828,14 @@ mod tests {
         assert_eq!(bad_req.kind, GmailApiErrorKind::ServerPermanent);
         assert!(!bad_req.retryable);
 
-        assert_eq!(encode_message_id_segment("19a0bc123456").unwrap(), "19a0bc123456");
-        assert_eq!(encode_message_id_segment("id?foo=1").unwrap(), "id%3Ffoo%3D1");
+        assert_eq!(
+            encode_message_id_segment("19a0bc123456").unwrap(),
+            "19a0bc123456"
+        );
+        assert_eq!(
+            encode_message_id_segment("id?foo=1").unwrap(),
+            "id%3Ffoo%3D1"
+        );
         assert!(encode_message_id_segment("../messages").is_err());
         assert!(encode_message_id_segment("a/b").is_err());
         assert!(encode_message_id_segment("").is_err());

@@ -853,9 +853,9 @@ mod tests {
             .iter()
             .find(|p| p.manifest.id == "builtin.themes")
             .expect("应加载 builtin.themes 官方主题插件");
-        assert_eq!(builtin.themes.len(), 2);
+        assert_eq!(builtin.themes.len(), 3);
         let ids: Vec<&str> = builtin.themes.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["adaptive-clear", "minimal-frameless"]);
+        assert_eq!(ids, vec!["adaptive-clear", "minimal-frameless", "mechanical-reel"]);
         assert_eq!(
             builtin.themes[1]
                 .tokens
@@ -876,6 +876,28 @@ mod tests {
                 .as_ref()
                 .and_then(|c| c.kind.as_deref()),
             Some("orb")
+        );
+        let mechanical = &builtin.themes[2];
+        assert_eq!(
+            mechanical
+                .workspace
+                .as_ref()
+                .and_then(|w| w.layout.as_ref())
+                .map(|l| l.layout_id.as_str()),
+            Some("builtin.mechanical-reel")
+        );
+        assert_eq!(
+            mechanical
+                .workspace
+                .as_ref()
+                .and_then(|w| w.layout.as_ref())
+                .and_then(|l| l.default_variant.as_deref()),
+            Some("cardstack")
+        );
+        assert_eq!(builtin.manifest.contributes.workspace_layouts.len(), 1);
+        assert_eq!(
+            builtin.manifest.contributes.workspace_layouts[0].variants.len(),
+            4
         );
         assert!(builtin.themes[1]
             .card_presets

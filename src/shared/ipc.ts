@@ -3,7 +3,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
-import type { AppUpdateProgress, AppUpdateSnapshot, BusEventRecord, CardInstance, IngressStatus, PrivacyDomain, PrivacySettings, PrivacySnapshot } from "./types";
+import type { AppUpdateProgress, AppUpdateSnapshot, BusEventRecord, CardInstance, IngressStatus, PrivacyDomain, PrivacySettings, PrivacySnapshot, ThemeWorkspaceLayoutRef } from "./types";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
@@ -37,13 +37,14 @@ export interface ThemeAmbientSpec {
 }
 
 export interface ThemeLayoutPresetSpec {
-  kind: "compact-bento" | "minimal-symmetric" | string;
+  kind: "classic-bento" | "compact-bento" | "minimal-symmetric" | string;
 }
 
 export type ThemeSplitMode = "organizer-left" | "none";
 
 export interface ThemeWorkspaceSpec {
   splitMode?: ThemeSplitMode;
+  layout?: ThemeWorkspaceLayoutRef;
 }
 
 export type ThemePlacementStrategy = "flow-top-left" | "perimeter-spine";
@@ -59,6 +60,10 @@ export interface ThemeCardAppearanceSpec {
   hitShape?: import("./types").CardHitShape;
   dragMode?: import("./types").CardDragMode;
   resizable?: boolean;
+  /** 主题推荐默认尺寸（逻辑 px，建议对齐 32px 节距栅格：n*32 - 16） */
+  defaultSize?: { width: number; height: number };
+  /** 主题下该卡片类型默认是否隐藏（未配置时按主题与用户自身状态保留） */
+  hidden?: boolean;
 }
 
 /** 已加载的主题插件资产（兼容 v1 配色包与 v2/v3 Theme Pack 套件） */

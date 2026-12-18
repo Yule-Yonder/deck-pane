@@ -1,0 +1,13 @@
+/* 风格 E · 机械轮转舞台：布局视觉主要由宿主机械舞台组件承担，
+   卡片底色/描边等表面令牌由 mechanical-reel.json 提供，随主题切换自动生效。 */
+
+/* 侧边滑出抽屉（盖在其他应用窗口上时）：沿用卡栈冰瓷底 + 金边。
+   放在主题 CSS 内，由主题引擎注入/替换，切走主题后自动回到其他主题的默认抽屉表面。 */
+html [data-window="drawer"] {
+  background: radial-gradient(ellipse 90% 70% at 88% 5%, rgb(244 247 250 / 0.97) 0%, rgb(236 241 246 / 0.6) 32%, rgb(210 222 232 / 0) 62%) padding-box,
+    linear-gradient(180deg, #cfdbe6 0%, #c8d5e1 45%, #bfcdda 100%) padding-box,
+    linear-gradient(140deg, #f1e2c0 0%, #d8bd8e 40%, #b99a6b 76%, #a5855a 100%) border-box;
+  border: 6px solid transparent;
+  box-shadow: 0 30px 54px -18px rgb(4 18 32 / 0.62), 0 0 0 1px rgb(46 85 124 / 0.22),
+    inset 0 1px 0 rgb(255 255 255 / 0.95);
+}

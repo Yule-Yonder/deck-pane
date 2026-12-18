@@ -180,7 +180,8 @@ pub fn connect_tls(
         }
     }
 
-    let tcp = connect_direct(host, port, connect_timeout, io_timeout).map_err(TlsConnectError::Tcp)?;
+    let tcp =
+        connect_direct(host, port, connect_timeout, io_timeout).map_err(TlsConnectError::Tcp)?;
     connector
         .connect(host, tcp)
         .map_err(|err| TlsConnectError::Tls(err.to_string()))

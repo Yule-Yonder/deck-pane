@@ -494,6 +494,14 @@ export function SettingsApp({
   const activeTheme = useMemo<LoadedTheme>(() => {
     return resolveActiveTheme(availableThemes, settings.themeId);
   }, [availableThemes, settings.themeId]);
+  const layoutThemeMeta = useMemo(
+    () => ({
+      id: activeTheme.id,
+      name: activeTheme.name,
+      layoutId: activeTheme.workspace?.layout?.layoutId,
+    }),
+    [activeTheme],
+  );
 
   // 本机字体只在真正打开「主题与外观」页签时枚举一次：
   // 枚举要走 GDI，没必要在每个设置窗启动时都跑；结果留在本组件的 state 里，
@@ -2567,6 +2575,7 @@ export function SettingsApp({
             <LayoutHistoryPanel
               history={layoutHistory}
               cards={cards}
+              activeLayoutId={activeTheme.workspace?.layout?.layoutId}
               onRestoreSnapshot={(entry) => {
                 const { nextCards, restoredCount, skippedDeletedCount } =
                   restoreCardsFromLayoutSnapshot(cards, entry);
@@ -2576,9 +2585,33 @@ export function SettingsApp({
                   afterCards: nextCards,
                   reason: "before_restore",
                   viewport: entry.viewport,
+                  theme: layoutThemeMeta,
                 });
                 setCards(nextCards);
                 void saveCards(nextCards);
+                if (entry.mechanicalReel) {
+                  // 机械卡栈快照同时恢复左托架/右侧队列/焦点（桌面窗口通过 storage 事件实时重读）
+                  try {
+                    window.localStorage.setItem(
+                      "td_mechanical_reel_layout_v1",
+                      JSON.stringify({
+                        tray: entry.mechanicalReel.trayIds,
+                        queue: entry.mechanicalReel.queueIds,
+                      }),
+                    );
+                    if (entry.mechanicalReel.focusId) {
+                      window.localStorage.setItem(
+                        "td_mechanical_reel_focus",
+                        entry.mechanicalReel.focusId,
+                      );
+                    } else {
+                      window.localStorage.removeItem("td_mechanical_reel_focus");
+                    }
+                    window.dispatchEvent(new Event("td-mechanical-reel-layout-restored"));
+                  } catch {
+                    // localStorage 不可用时忽略卡栈分区恢复
+                  }
+                }
                 if (backupRes.history !== layoutHistory) {
                   setLayoutHistory(backupRes.history);
                   if (typeof saveLayoutHistory === "function") {
@@ -2602,6 +2635,7 @@ export function SettingsApp({
                   afterCards: cards,
                   reason: "manual_save",
                   viewport: vp,
+                  theme: layoutThemeMeta,
                 });
                 setLayoutHistory(res.history);
                 if (typeof saveLayoutHistory === "function") {

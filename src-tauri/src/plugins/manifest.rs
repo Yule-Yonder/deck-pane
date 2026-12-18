@@ -34,9 +34,61 @@ pub struct PluginContributes {
     pub themes: Vec<ThemeContribution>,
     #[serde(default)]
     pub card_types: Vec<CardTypeContribution>,
+    #[serde(default)]
+    pub workspace_layouts: Vec<WorkspaceLayoutContribution>,
     /// 悬浮球外观：插件只提供 HTML 模板与皮肤 CSS，行为由宿主按 `data-orb` 挂载
     #[serde(default)]
     pub orb: Option<OrbContribution>,
+}
+
+/// 工作区布局变体（如机械轮转舞台的 水车/摩天轮/胶片卷/卡栈）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLayoutVariant {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// 工作区布局插件贡献项（`contributes.workspaceLayouts[]`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLayoutContribution {
+    pub layout_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default = "default_workspace_layout_api_version")]
+    pub api_version: u32,
+    /// native 仅允许 builtin.* 插件；sandbox 留给第三方
+    #[serde(default = "default_workspace_layout_rendering")]
+    pub rendering: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default)]
+    pub variants: Vec<WorkspaceLayoutVariant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_variant: Option<String>,
+}
+
+fn default_workspace_layout_api_version() -> u32 {
+    1
+}
+
+fn default_workspace_layout_rendering() -> String {
+    "native".to_string()
+}
+
+/// 主题内对某个工作区布局的引用
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeWorkspaceLayoutRef {
+    pub layout_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<serde_json::Value>,
 }
 
 /// 主题表面渲染规格（默认磨砂盒 card / 极简描边 minimal / 无框浮空 frameless）
@@ -83,11 +135,13 @@ pub struct ThemeLayoutPresetSpec {
 }
 
 /// 主题空间结构规格（由主题包自行声明：默认主题保留 organizer-left 左右分界，新主题可声明 none 取消分界）
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ThemeWorkspaceSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<ThemeWorkspaceLayoutRef>,
 }
 
 /// 主题包开放的新增卡片落位策略规格
@@ -341,6 +395,11 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
                     ));
                 }
             }
+            if let Some(layout) = &workspace.layout {
+                if layout.layout_id.trim().is_empty() {
+                    return Err(format!("主题 {} 的 workspace.layout.layoutId 不能为空", theme.id));
+                }
+            }
         }
         if let Some(placement) = &theme.placement {
             if let Some(strategy) = placement.strategy.as_deref() {
@@ -386,6 +445,36 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
                         ));
                     }
                 }
+            }
+        }
+    }
+    for layout in &manifest.contributes.workspace_layouts {
+        if layout.layout_id.trim().is_empty() {
+            return Err("workspaceLayouts 的 layoutId 不能为空".to_string());
+        }
+        if layout.api_version == 0 {
+            return Err(format!("布局 {} 的 apiVersion 必须 >= 1", layout.layout_id));
+        }
+        if !matches!(layout.rendering.as_str(), "native" | "sandbox") {
+            return Err(format!(
+                "布局 {} 的 rendering 非法: {}",
+                layout.layout_id, layout.rendering
+            ));
+        }
+        if layout.rendering == "native" && !manifest.id.starts_with("builtin.") {
+            return Err(format!(
+                "第三方插件 {} 不能声明 native 工作区布局 {}",
+                manifest.id, layout.layout_id
+            ));
+        }
+        if let Some(default_variant) = layout.default_variant.as_deref() {
+            if !layout.variants.is_empty()
+                && !layout.variants.iter().any(|variant| variant.id == default_variant)
+            {
+                return Err(format!(
+                    "布局 {} 的 defaultVariant 不在 variants 中: {}",
+                    layout.layout_id, default_variant
+                ));
             }
         }
     }

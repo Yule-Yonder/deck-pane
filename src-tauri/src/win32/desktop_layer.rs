@@ -1043,10 +1043,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             } else {
                 0
             };
-            let is_button_down = matches!(
-                msg_id,
-                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
-            );
+            let is_button_down = matches!(msg_id, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
             HIT_TEST_CONTEXT.with(|slot| {
                 if let Some(ctx) = slot.borrow().as_ref() {
                     let packed = pack_point_i32(ms.pt.x, ms.pt.y);
@@ -1081,7 +1078,9 @@ fn read_live_cursor_pos(fallback: &HookCursorSlot) -> Option<(i32, i32)> {
         return Some((pt.x, pt.y));
     }
     if fallback.has_pos.load(Ordering::Acquire) {
-        return Some(unpack_point_i32(fallback.pos_packed.load(Ordering::Acquire)));
+        return Some(unpack_point_i32(
+            fallback.pos_packed.load(Ordering::Acquire),
+        ));
     }
     None
 }
@@ -1525,8 +1524,14 @@ mod tests {
 
         // 未开启监听时，无论点击何处均不广播
         assert!(!tracker.is_outside_click_armed());
-        assert_eq!(resolve_outside_click_event(&tracker, false, true, 10, 10), None);
-        assert_eq!(resolve_outside_click_event(&tracker, false, false, 150, 150), None);
+        assert_eq!(
+            resolve_outside_click_event(&tracker, false, true, 10, 10),
+            None
+        );
+        assert_eq!(
+            resolve_outside_click_event(&tracker, false, false, 150, 150),
+            None
+        );
 
         tracker.set_outside_click_armed(true);
         assert!(tracker.is_outside_click_armed());
@@ -1537,11 +1542,20 @@ mod tests {
             Some(false)
         );
         // 点在裸露的空白桌面（穿透区）：广播且 occluded=false
-        assert_eq!(resolve_outside_click_event(&tracker, true, true, 20, 20), Some(false));
+        assert_eq!(
+            resolve_outside_click_event(&tracker, true, true, 20, 20),
+            Some(false)
+        );
         // 点在覆盖在桌面之上的其他应用窗口（即使坐标与命中区重叠）：广播且 occluded=true
-        assert_eq!(resolve_outside_click_event(&tracker, true, false, 150, 150), Some(true));
+        assert_eq!(
+            resolve_outside_click_event(&tracker, true, false, 150, 150),
+            Some(true)
+        );
         // 点在覆盖于空白桌面之上的其他应用窗口：广播且 occluded=true
-        assert_eq!(resolve_outside_click_event(&tracker, true, false, 20, 20), Some(true));
+        assert_eq!(
+            resolve_outside_click_event(&tracker, true, false, 20, 20),
+            Some(true)
+        );
     }
 
     #[test]

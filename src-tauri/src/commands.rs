@@ -846,8 +846,7 @@ fn resolve_imap_auth(
     credentials: &MailCredentials,
 ) -> Result<ImapAuth, String> {
     if account.auth_type == "oauth2" {
-        let (access_token, _) =
-            resolve_gmail_access_token_cached(&account.id, credentials, false)?;
+        let (access_token, _) = resolve_gmail_access_token_cached(&account.id, credentials, false)?;
         Ok(ImapAuth::oauth2(access_token))
     } else {
         let password = credentials
@@ -2529,9 +2528,8 @@ fn build_smtp_credential(
     credentials: &MailCredentials,
 ) -> Result<SmtpCredential, MailCommandError> {
     if account.auth_type == "oauth2" {
-        let (access_token, _) =
-            resolve_gmail_access_token_cached(&account.id, credentials, false)
-                .map_err(|err| MailCommandError::from(classify_gmail_token_refresh_error(err)))?;
+        let (access_token, _) = resolve_gmail_access_token_cached(&account.id, credentials, false)
+            .map_err(|err| MailCommandError::from(classify_gmail_token_refresh_error(err)))?;
         return Ok(SmtpCredential::OAuth2Bearer {
             email: account.email.clone(),
             access_token,
@@ -2810,103 +2808,99 @@ pub async fn send_mail(
         sent_folder,
         warning,
         gmail_sent_id,
-    ) =
-        if is_exchange {
-            let target = build_ews_target(&account).map_err(MailCommandError::from)?;
-            let auth = resolve_ews_auth(&account, &credentials).map_err(MailCommandError::from)?;
-            let outgoing = message;
-            let accepted = tokio::task::spawn_blocking(move || {
-                ews_client::send_mail(&target, &auth, &outgoing)
+    ) = if is_exchange {
+        let target = build_ews_target(&account).map_err(MailCommandError::from)?;
+        let auth = resolve_ews_auth(&account, &credentials).map_err(MailCommandError::from)?;
+        let outgoing = message;
+        let accepted =
+            tokio::task::spawn_blocking(move || ews_client::send_mail(&target, &auth, &outgoing))
+                .await
+                .map_err(|err| {
+                    MailCommandError::new("config", format!("Exchange 发件线程异常：{err}"))
+                })?
+                .map_err(MailCommandError::from)?;
+        (
+            accepted,
+            Vec::new(),
+            true,
+            Some("已发送 (Exchange)".to_string()),
+            None,
+            None,
+        )
+    } else if is_gmail_api {
+        // Gmail API 无独立信封参数，必须写入 Bcc 头（服务端会在投递前剥离 Bcc 头）
+        let raw = mime::build_with_options(&message, true).map_err(MailCommandError::from)?;
+        let envelope = message.envelope_recipients();
+        let account_id_for_send = account.id.clone();
+        let credentials_for_send = credentials.clone();
+        let (sent_id, rotated_refresh) = tokio::task::spawn_blocking(move || {
+            run_with_gmail_api_token(&account_id_for_send, &credentials_for_send, |token| {
+                gmail_api::send_mail(token, &raw)
             })
-            .await
-            .map_err(|err| {
-                MailCommandError::new("config", format!("Exchange 发件线程异常：{err}"))
-            })?
-            .map_err(MailCommandError::from)?;
-            (
-                accepted,
-                Vec::new(),
-                true,
-                Some("已发送 (Exchange)".to_string()),
-                None,
-                None,
-            )
-        } else if is_gmail_api {
-            // Gmail API 无独立信封参数，必须写入 Bcc 头（服务端会在投递前剥离 Bcc 头）
-            let raw = mime::build_with_options(&message, true).map_err(MailCommandError::from)?;
-            let envelope = message.envelope_recipients();
-            let account_id_for_send = account.id.clone();
-            let credentials_for_send = credentials.clone();
-            let (sent_id, rotated_refresh) = tokio::task::spawn_blocking(move || {
-                run_with_gmail_api_token(&account_id_for_send, &credentials_for_send, |token| {
-                    gmail_api::send_mail(token, &raw)
-                })
-            })
-            .await
-            .map_err(|err| {
-                MailCommandError::new("config", format!("Gmail API 发件线程异常：{err}"))
-            })?
-            .map_err(MailCommandError::from)?;
-            persist_rotated_gmail_refresh_token(&state, &account, &credentials, rotated_refresh);
-            let real_sent_id = (!sent_id.trim().is_empty()).then(|| sent_id.trim().to_string());
-            (
-                envelope,
-                Vec::new(),
-                true,
-                Some("已发送 (Gmail API 443)".to_string()),
-                None,
-                real_sent_id,
-            )
+        })
+        .await
+        .map_err(|err| MailCommandError::new("config", format!("Gmail API 发件线程异常：{err}")))?
+        .map_err(MailCommandError::from)?;
+        persist_rotated_gmail_refresh_token(&state, &account, &credentials, rotated_refresh);
+        let real_sent_id = (!sent_id.trim().is_empty()).then(|| sent_id.trim().to_string());
+        (
+            envelope,
+            Vec::new(),
+            true,
+            Some("已发送 (Gmail API 443)".to_string()),
+            None,
+            real_sent_id,
+        )
+    } else {
+        let settings = settings.expect("非 Exchange 分支已加载通道设置");
+        let raw = std::sync::Arc::new(mime::build(&message).map_err(MailCommandError::from)?);
+        let envelope = message.envelope_recipients();
+        let target = build_smtp_target(&settings);
+        let from = account.email.clone();
+
+        let send_raw = std::sync::Arc::clone(&raw);
+        let account_for_send = account.clone();
+        let credentials_for_send = credentials.clone();
+        let report = tokio::task::spawn_blocking(move || {
+            let credential =
+                build_smtp_credential(&account_for_send, &settings, &credentials_for_send)?;
+            smtp_client::send(&target, &credential, &from, &envelope, send_raw.as_slice())
+                .map_err(MailCommandError::from)
+        })
+        .await
+        .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))??;
+
+        // QQ / Gmail 的 SMTP 服务器会自动将发出邮件归档到「已发送」，跳过重复 IMAP APPEND
+        let (saved, folder, warn) = if presets::preset_for(&account.provider).server_auto_saves_sent
+        {
+            (true, Some("已发送（服务器自动保存）".to_string()), None)
         } else {
-            let settings = settings.expect("非 Exchange 分支已加载通道设置");
-            let raw = std::sync::Arc::new(mime::build(&message).map_err(MailCommandError::from)?);
-            let envelope = message.envelope_recipients();
-            let target = build_smtp_target(&settings);
-            let from = account.email.clone();
-
-            let send_raw = std::sync::Arc::clone(&raw);
-            let account_for_send = account.clone();
-            let credentials_for_send = credentials.clone();
-            let report = tokio::task::spawn_blocking(move || {
-                let credential =
-                    build_smtp_credential(&account_for_send, &settings, &credentials_for_send)?;
-                smtp_client::send(&target, &credential, &from, &envelope, send_raw.as_slice())
-                    .map_err(MailCommandError::from)
+            // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
+            let account_for_append = account.clone();
+            let credentials_for_append = credentials.clone();
+            let raw_for_append = std::sync::Arc::clone(&raw);
+            match tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let target = build_imap_target(&account_for_append);
+                let auth = resolve_imap_auth(&account_for_append, &credentials_for_append)?;
+                imap_client::append_to_sent(&target, &auth, raw_for_append.as_slice())
             })
             .await
-            .map_err(|err| MailCommandError::new("config", format!("发送线程异常：{err}")))??;
-
-            // QQ / Gmail 的 SMTP 服务器会自动将发出邮件归档到「已发送」，跳过重复 IMAP APPEND
-            let (saved, folder, warn) =
-                if presets::preset_for(&account.provider).server_auto_saves_sent {
-                    (true, Some("已发送（服务器自动保存）".to_string()), None)
-                } else {
-                    // 写入「已发送」：失败不影响「已发送成功」的结论，只作为告警返回
-                    let account_for_append = account.clone();
-                    let credentials_for_append = credentials.clone();
-                    let raw_for_append = std::sync::Arc::clone(&raw);
-                    match tokio::task::spawn_blocking(move || -> Result<String, String> {
-                        let target = build_imap_target(&account_for_append);
-                        let auth = resolve_imap_auth(&account_for_append, &credentials_for_append)?;
-                        imap_client::append_to_sent(&target, &auth, raw_for_append.as_slice())
-                    })
-                    .await
-                    {
-                        Ok(Ok(folder)) => (true, Some(folder), None),
-                        Ok(Err(err)) => (
-                            false,
-                            None,
-                            Some(format!("邮件已发出，但写入「已发送」失败：{err}")),
-                        ),
-                        Err(err) => (
-                            false,
-                            None,
-                            Some(format!("邮件已发出，但存档线程异常：{err}")),
-                        ),
-                    }
-                };
-            (report.accepted, report.rejected, saved, folder, warn, None)
+            {
+                Ok(Ok(folder)) => (true, Some(folder), None),
+                Ok(Err(err)) => (
+                    false,
+                    None,
+                    Some(format!("邮件已发出，但写入「已发送」失败：{err}")),
+                ),
+                Err(err) => (
+                    false,
+                    None,
+                    Some(format!("邮件已发出，但存档线程异常：{err}")),
+                ),
+            }
         };
+        (report.accepted, report.rejected, saved, folder, warn, None)
+    };
 
     // 最近联系人 + 本地即时已发送归档 + 清理草稿
     let now = current_unix_seconds();

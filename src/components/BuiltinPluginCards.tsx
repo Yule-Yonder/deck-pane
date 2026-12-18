@@ -44,6 +44,7 @@ import { resolveShortcutIconSrc } from "../shared/ipc";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
 import { resolveCardPresentation } from "../shared/themeEngine";
+import { useCardPreview } from "../shared/cardPreview";
 import {
   useThemeAppearance,
   useThemeFontScale,
@@ -1159,6 +1160,7 @@ function TodoListNativeCard({
   compactVariant?: boolean;
   initialTabOverride?: "once" | "recurring" | "calendar";
 }) {
+  const { embedded: isCardPreview } = useCardPreview();
   const cfg = card.pluginConfig ?? {};
   const todos: TodoEntry[] = Array.isArray(cfg.todos)
     ? (cfg.todos as TodoEntry[])
@@ -1177,7 +1179,9 @@ function TodoListNativeCard({
       : cfg.defaultTab === "calendar"
         ? "calendar"
         : "once");
-  const defaultFilter: TodoFilter = cfg.defaultFilter === "all" ? "all" : "active";
+  // 卡栈缩略/hover 只读预览默认展示「全部」待办，避免用户的已完成条目在静态缩略里完全不可见
+  const defaultFilter: TodoFilter =
+    isCardPreview || cfg.defaultFilter === "all" ? "all" : "active";
 
   const [filter, setFilter] = useState<TodoFilter>(defaultFilter);
   const [tab, setTab] = useState<"once" | "recurring" | "calendar">(defaultTab);

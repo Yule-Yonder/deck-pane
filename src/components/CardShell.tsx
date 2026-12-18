@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useCardLayer } from "../shared/cardLayer";
+import { useCardPreview } from "../shared/cardPreview";
 import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 import {
   computeGridFrame,
@@ -85,10 +86,12 @@ export function CardShell({
   children,
 }: Props) {
   const themeAppearance = useThemeAppearance();
+  const { embedded: isEmbedded, interactive: isInteractivePreview = false } = useCardPreview();
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
-  const canSwitchVariant = !isDrawer && supportsCompactCardVariant(card);
-  const effectiveShell: CardShellMode = isDrawer ? "standard" : shell;
+  const canSwitchVariant =
+    !isDrawer && supportsCompactCardVariant(card, themeAppearance);
+  const effectiveShell: CardShellMode = isEmbedded || isDrawer ? "standard" : shell;
   const effectiveHitShape: CardHitShape = isDrawer ? "rect" : hitShape;
   const effectiveDragMode: CardDragMode = isDrawer ? "header" : dragMode;
   const isShaped = effectiveShell === "shaped";
@@ -500,7 +503,7 @@ export function CardShell({
         ? card.desktopLayout.height || 48
         : card.desktopLayout.height;
 
-  const framelessShapedDesktop = !isDrawer && isShaped && !isCollapsed;
+  const framelessShapedDesktop = !isEmbedded && !isDrawer && isShaped && !isCollapsed;
   const cardLeftPx = inPagedSlot
     ? Math.max(0, Math.round(card.desktopLayout.xPct * vpW - paneLeftPx))
     : Math.round(card.desktopLayout.xPct * vpW);
@@ -529,7 +532,18 @@ export function CardShell({
       ? Math.max(desktopZIndex ?? 20, 68)
       : desktopZIndex;
 
-  const sectionStyle = isDrawer
+  const sectionStyle = isEmbedded
+    ? {
+        width: "100%",
+        height: "100%",
+        boxSizing: "border-box" as const,
+        backgroundColor: "transparent",
+        borderColor: "transparent",
+        borderRadius: 0,
+        color: "var(--td-text-primary)",
+        boxShadow: "none",
+      }
+    : isDrawer
     ? {
         backgroundColor: "var(--td-card-bg)",
         borderColor: "var(--td-card-border)",
@@ -550,7 +564,9 @@ export function CardShell({
         boxShadow: framelessShapedDesktop ? "none" : "var(--td-card-shadow)",
       };
 
-  const sectionClassName = isDrawer
+  const sectionClassName = isEmbedded
+    ? `relative flex flex-col w-full h-full overflow-hidden ${background ? "isolate" : ""}`
+    : isDrawer
     ? `group/card relative flex flex-col border shadow-sm transition-shadow ${
         drawerAxis === "horizontal"
           ? "w-[360px] shrink-0 h-full min-h-0"
@@ -609,11 +625,12 @@ export function CardShell({
         )}
       </div>
 
+      {(isInteractivePreview || !isEmbedded) && (
       <div
         data-testid="card-header-actions"
         data-td-chrome="action"
         className={`flex items-center gap-1 transition-opacity shrink-0 ${
-          menuOpen || isCollapsed || framelessShapedDesktop
+          menuOpen || isCollapsed || framelessShapedDesktop || isInteractivePreview
             ? "opacity-100"
             : isDrawer
               ? "opacity-80 group-hover/card:opacity-100 focus-within:opacity-100"
@@ -827,15 +844,29 @@ export function CardShell({
                           data-testid={`card-appearance-${mode}-${card.id}`}
                           onClick={() => {
                             setMenuOpen(false);
-                            const nextSize = recommendedSizeForCardVariant(
-                              card,
-                              resolvedTarget,
-                            );
+                            const presetSize =
+                              mode === "auto"
+                                ? themeAppearance.cardPresets?.[
+                                    card.pluginTypeId ?? card.kind
+                                  ]?.defaultSize
+                                : undefined;
+                            const nextSize =
+                              presetSize ??
+                              recommendedSizeForCardVariant(
+                                card,
+                                resolvedTarget,
+                                themeAppearance,
+                              );
                             onUpdateCard({
                               ...card,
                               appearanceVariant: mode,
                               desktopLayout: nextSize
-                                ? { ...card.desktopLayout, ...nextSize }
+                                ? {
+                                    ...card.desktopLayout,
+                                    ...nextSize,
+                                    colSpan: pxToSpan(nextSize.width),
+                                    rowSpan: pxToSpan(nextSize.height),
+                                  }
                                 : card.desktopLayout,
                             });
                           }}
@@ -900,6 +931,7 @@ export function CardShell({
           )}
         </div>
       </div>
+      )}
     </>
   );
 
@@ -913,9 +945,10 @@ export function CardShell({
       data-td-locked={layoutLocked ? "true" : "false"}
       data-collapsed={isCollapsed ? "true" : "false"}
       data-drag-invalid={isDragInvalid ? "true" : undefined}
+      data-td-preview={isEmbedded ? "true" : undefined}
       onMouseEnter={isShaped ? () => setShapedHover(true) : undefined}
       onMouseLeave={isShaped ? () => setShapedHover(false) : undefined}
-      onMouseDownCapture={!isDrawer ? bringToFront : undefined}
+      onMouseDownCapture={!isDrawer && !isEmbedded ? bringToFront : undefined}
       style={sectionStyle}
       className={background ? `${sectionClassName} isolate` : sectionClassName}
     >
@@ -939,11 +972,13 @@ export function CardShell({
         <header
           data-testid={isShaped ? "shaped-hover-toolbar" : undefined}
           data-hit-region={isShaped && shapedToolbarInteractive ? "card" : undefined}
-          onMouseDown={handleHeaderMouseDown}
-          className={`flex items-center justify-between gap-2 px-3.5 shrink-0 ${
-            isCollapsed ? "py-2.5" : "pt-3 pb-2"
+          onMouseDown={isEmbedded ? undefined : handleHeaderMouseDown}
+          className={`flex items-center justify-between gap-2 shrink-0 ${
+            isEmbedded ? "px-2.5 pt-2 pb-1" : "px-3.5"
           } ${
-            layoutLocked || isDrawer
+            isCollapsed ? "py-2.5" : isEmbedded ? "" : "pt-3 pb-2"
+          } ${
+            layoutLocked || isDrawer || isEmbedded
               ? "cursor-default"
               : "cursor-grab active:cursor-grabbing"
           }`}
@@ -955,9 +990,9 @@ export function CardShell({
       {!isCollapsed && (
         <div
           onMouseDown={
-            effectiveDragMode === "body" ? handleHeaderMouseDown : undefined
+            !isEmbedded && effectiveDragMode === "body" ? handleHeaderMouseDown : undefined
           }
-          className={`flex-1 min-h-0 ${
+          className={`${isEmbedded ? "mr-preview-card-body " : ""}flex-1 min-h-0 ${
             isShaped ? "p-0 overflow-visible" : "px-3 pb-3 overflow-y-auto"
           }`}
         >
@@ -965,7 +1000,7 @@ export function CardShell({
         </div>
       )}
 
-      {!isCollapsed && !layoutLocked && !isDrawer && resizable && (
+      {!isCollapsed && !layoutLocked && !isDrawer && !isEmbedded && resizable && (
         <div
           role="separator"
           title="拖拽调整卡片尺寸"

@@ -68,6 +68,7 @@ import { CardShell } from "./CardShell";
 import { CompactMailPill } from "./CompactMailPill";
 import { ModalPortal } from "./ModalPortal";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
+import { useCardPreview } from "../shared/cardPreview";
 import { usePrivacyLock } from "../shared/usePrivacyLock";
 import { useThemeAppearance, useThemeFontSettings } from "../shared/useThemeFontScale";
 import { AccountProtocolBadge } from "./mail/AccountProtocolBadge";
@@ -611,6 +612,7 @@ export function MailCard({
   onUpdateLayout,
   onDeleteCard,
 }: Props) {
+  const { embedded: isCardPreview } = useCardPreview();
   const privacy = usePrivacyLock("mail");
   const themeAppearance = useThemeAppearance();
   const presentation = resolveCardPresentation(card, themeAppearance, variant);
@@ -834,6 +836,11 @@ export function MailCard({
   // 若启动或定时触发时窗口处于隐藏态（document.hidden），记录 missedAutoSyncRef，待恢复可见/打开抽屉时立即补拉一次。
   const initialAutoSyncDoneRef = useRef(false);
   useEffect(() => {
+    // 卡栈缩略/hover 预览是只读视觉复用：禁止预览实例启动后台同步（避免重复 IMAP 连接与网络副作用）
+    if (isCardPreview) {
+      missedAutoSyncRef.current = false;
+      return undefined;
+    }
     if (autoSyncMinutes <= 0) {
       missedAutoSyncRef.current = false;
       return undefined;
@@ -865,7 +872,7 @@ export function MailCard({
       }
       window.clearInterval(timer);
     };
-  }, [autoSyncMinutes, handleSync]);
+  }, [autoSyncMinutes, handleSync, isCardPreview]);
 
   /* ---------- 桌面态 / 抽屉态事件同步 ---------- */
   useEffect(() => {

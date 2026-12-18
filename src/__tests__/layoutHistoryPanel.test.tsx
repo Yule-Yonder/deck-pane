@@ -174,4 +174,128 @@ describe("LayoutHistoryPanel", () => {
     expect(screen.getByText(/暂无布局记录/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "清空未收藏" })).toBeDisabled();
   });
+
+  it("机械卡栈快照按左托架/右侧卡栈/焦点预览，而不是桌面网格", () => {
+    const entry: LayoutHistoryEntry = {
+      id: "lh-mech",
+      createdAt: "2026-12-18T02:19:09.000Z",
+      updatedAt: "2026-12-18T02:19:09.000Z",
+      reason: "manual_save",
+      label: "手动保存快照",
+      themeId: "mechanical-reel",
+      themeName: "机械卡栈",
+      themeLayoutId: "builtin.mechanical-reel",
+      viewport: { width: 2560, height: 1600 },
+      mechanicalReel: {
+        variant: "cardstack",
+        trayIds: ["card-1", "card-2"],
+        queueIds: ["card-3", "card-deleted"],
+        focusId: "card-3",
+      },
+      cards: [
+        {
+          cardId: "card-1",
+          title: "开发工具",
+          kind: "container",
+          hidden: false,
+          drawerOrder: 0,
+          desktopLayout: { xPct: 0.05, yPct: 0.08, width: 480, height: 416 },
+        },
+        {
+          cardId: "card-2",
+          title: "Todo 待办",
+          kind: "plugin",
+          pluginTypeId: "todo-list",
+          hidden: false,
+          drawerOrder: 1,
+          desktopLayout: { xPct: 0.2, yPct: 0.08, width: 360, height: 300 },
+        },
+        {
+          cardId: "card-3",
+          title: "收件箱",
+          kind: "mail",
+          hidden: false,
+          drawerOrder: 2,
+          desktopLayout: { xPct: 0.6, yPct: 0.1, width: 360, height: 300 },
+        },
+        {
+          cardId: "card-deleted",
+          title: "已删旧卡",
+          kind: "notes",
+          hidden: false,
+          drawerOrder: 3,
+          desktopLayout: { xPct: 0.7, yPct: 0.3, width: 300, height: 240 },
+        },
+      ],
+    };
+    render(
+      <LayoutHistoryPanel
+        history={[entry]}
+        cards={SAMPLE_CARDS}
+        activeLayoutId="builtin.mechanical-reel"
+        onRestoreSnapshot={vi.fn()}
+        onSaveManualSnapshot={vi.fn()}
+        onDeleteSnapshot={vi.fn()}
+        onTogglePinSnapshot={vi.fn()}
+        onClearUnpinned={vi.fn()}
+      />,
+    );
+    const minimap = screen.getByTestId("layout-history-minimap");
+    expect(minimap.querySelector('[data-preview-kind="cardstack"]')).toBeTruthy();
+    expect(minimap).toHaveTextContent("机械卡栈布局");
+    expect(minimap).toHaveTextContent("开发工具");
+    expect(minimap).toHaveTextContent("Todo 待办");
+    expect(minimap).toHaveTextContent("收件箱");
+    expect(minimap).toHaveTextContent("已删旧卡");
+    expect(screen.getByTestId("layout-history-cardstack-focus")).toHaveTextContent("收件箱");
+    expect(minimap).not.toHaveTextContent("第 1 / 1 页");
+  });
+
+  it("当前机械卡栈主题下旧快照也按卡栈形态预览", () => {
+    render(
+      <LayoutHistoryPanel
+        history={[SAMPLE_HISTORY[1]]}
+        cards={SAMPLE_CARDS}
+        activeLayoutId="builtin.mechanical-reel"
+        onRestoreSnapshot={vi.fn()}
+        onSaveManualSnapshot={vi.fn()}
+        onDeleteSnapshot={vi.fn()}
+        onTogglePinSnapshot={vi.fn()}
+        onClearUnpinned={vi.fn()}
+      />,
+    );
+    const minimap = screen.getByTestId("layout-history-minimap");
+    expect(minimap.querySelector('[data-preview-kind="cardstack"]')).toBeTruthy();
+    expect(minimap).toHaveTextContent("开发工具");
+    expect(minimap).toHaveTextContent("已删旧卡");
+  });
+
+  it("新记录插入栈顶时自动选中最新快照，预览同步刷新", () => {
+    const props = {
+      cards: SAMPLE_CARDS,
+      onRestoreSnapshot: vi.fn(),
+      onSaveManualSnapshot: vi.fn(),
+      onDeleteSnapshot: vi.fn(),
+      onTogglePinSnapshot: vi.fn(),
+      onClearUnpinned: vi.fn(),
+    };
+    const { rerender } = render(
+      <LayoutHistoryPanel history={[SAMPLE_HISTORY[0]]} {...props} />,
+    );
+    expect(screen.getByTestId("layout-history-preview")).toHaveTextContent("重置布局前");
+    const newer: LayoutHistoryEntry = {
+      ...SAMPLE_HISTORY[0],
+      id: "lh-new",
+      createdAt: "2026-12-18T02:30:00.000Z",
+      updatedAt: "2026-12-18T02:30:00.000Z",
+      label: "手动保存快照",
+      reason: "manual_save",
+    };
+    rerender(
+      <LayoutHistoryPanel history={[newer, SAMPLE_HISTORY[0]]} {...props} />,
+    );
+    const preview = screen.getByTestId("layout-history-preview");
+    expect(preview).toHaveTextContent("手动保存快照");
+    expect(preview).not.toHaveTextContent("重置布局前");
+  });
 });

@@ -107,6 +107,14 @@ body {
   --td-card-border: rgb(var(--td-scrim-rgb) / 0.16);
 }
 
+/* 抽屉窗口表面统一读取当前主题令牌（随主题切换自动生效）；
+   特定主题可在自己的主题 CSS 里覆写 [data-window="drawer"] 的专属表面。 */
+[data-window="drawer"] {
+  background-color: var(--td-card-bg);
+  border-color: var(--td-card-border);
+  color: var(--td-text-primary);
+}
+
 /* 卡内柔和细边框（基于中性前景色微透明混合，避免高白边框在玻璃卡内反差过强） */
 @utility td-border-subtle {
   border-color: rgb(var(--td-scrim-rgb) / 0.12);

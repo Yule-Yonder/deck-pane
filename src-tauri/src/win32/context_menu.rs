@@ -148,10 +148,7 @@ pub fn validate_windows_file_name(raw: &str) -> Result<String, String> {
         return Err("名称末尾不能包含点号或空格".to_string());
     }
     for ch in trimmed.chars() {
-        if matches!(
-            ch,
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
-        ) || (ch as u32) < 0x20
+        if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (ch as u32) < 0x20
         {
             return Err("名称不能包含 \\ / : * ? \" < > | 等非法字符".to_string());
         }
@@ -198,9 +195,7 @@ fn split_name_stem_ext(file_name: &str, is_dir: bool) -> (&str, &str) {
         return (file_name, "");
     }
     match file_name.rfind('.') {
-        Some(idx) if idx > 0 && idx + 1 < file_name.len() => {
-            (&file_name[..idx], &file_name[idx..])
-        }
+        Some(idx) if idx > 0 && idx + 1 < file_name.len() => (&file_name[..idx], &file_name[idx..]),
         _ => (file_name, ""),
     }
 }
@@ -286,8 +281,7 @@ fn copy_dir_contents_recursive(src: &Path, dst: &Path) -> Result<(), String> {
             std::fs::create_dir(&target_path).map_err(|e| format!("创建副本子目录失败: {e}"))?;
             copy_dir_contents_recursive(&entry_path, &target_path)?;
         } else if meta.is_file() {
-            std::fs::copy(&entry_path, &target_path)
-                .map_err(|e| format!("复制文件失败: {e}"))?;
+            std::fs::copy(&entry_path, &target_path).map_err(|e| format!("复制文件失败: {e}"))?;
         }
     }
     Ok(())
@@ -1630,8 +1624,12 @@ mod win_impl {
             // 将 active_cm2/active_cm3 与 menu_active 生命周期严格限定在 TrackPopupMenuEx 返回前，
             // 无论 QueryContextMenu 失败、用户取消还是异常退出，Drop Guard 均必然清空转发目标
             let selected = {
-                let _prev_cm3 = host_data.active_cm3.replace(cm.cast::<IContextMenu3>().ok());
-                let _prev_cm2 = host_data.active_cm2.replace(cm.cast::<IContextMenu2>().ok());
+                let _prev_cm3 = host_data
+                    .active_cm3
+                    .replace(cm.cast::<IContextMenu3>().ok());
+                let _prev_cm2 = host_data
+                    .active_cm2
+                    .replace(cm.cast::<IContextMenu2>().ok());
                 let _cm_guard = ActiveContextMenuGuard {
                     active_cm2: &host_data.active_cm2,
                     active_cm3: &host_data.active_cm3,
@@ -1805,15 +1803,15 @@ mod tests {
         assert!(rename_local_path_sync(&file_a.to_string_lossy(), "exist.txt").is_err());
 
         // 正常重命名
-        let renamed = rename_local_path_sync(&file_a.to_string_lossy(), "world.txt")
-            .expect("重命名应成功");
+        let renamed =
+            rename_local_path_sync(&file_a.to_string_lossy(), "world.txt").expect("重命名应成功");
         assert_eq!(renamed.new_name, "world.txt");
         assert!(Path::new(&renamed.new_path).exists());
         assert!(!file_a.exists());
 
         // 创建连续副本不覆盖
-        let dup1 = duplicate_local_path_sync(Path::new(&renamed.new_path))
-            .expect("首次创建副本应成功");
+        let dup1 =
+            duplicate_local_path_sync(Path::new(&renamed.new_path)).expect("首次创建副本应成功");
         assert_eq!(
             dup1.file_name().and_then(|s| s.to_str()),
             Some("world - 副本.txt")
@@ -1826,11 +1824,16 @@ mod tests {
         );
 
         // ZIP 路径避让
-        let zip1 = resolve_zip_target_path(Path::new(&renamed.new_path)).expect("应能解析 ZIP 路径");
+        let zip1 =
+            resolve_zip_target_path(Path::new(&renamed.new_path)).expect("应能解析 ZIP 路径");
         assert_eq!(zip1.file_name().and_then(|s| s.to_str()), Some("world.zip"));
         std::fs::write(&zip1, "zip").expect("应能占位 ZIP");
-        let zip2 = resolve_zip_target_path(Path::new(&renamed.new_path)).expect("应能递增 ZIP 编号");
-        assert_eq!(zip2.file_name().and_then(|s| s.to_str()), Some("world (2).zip"));
+        let zip2 =
+            resolve_zip_target_path(Path::new(&renamed.new_path)).expect("应能递增 ZIP 编号");
+        assert_eq!(
+            zip2.file_name().and_then(|s| s.to_str()),
+            Some("world (2).zip")
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

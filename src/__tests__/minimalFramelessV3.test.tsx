@@ -276,7 +276,7 @@ describe("Minimal Frameless v3（方向 3）卡片多态与分区布局", () => 
       expect.objectContaining({
         id: "todo-1",
         appearanceVariant: "standard",
-        desktopLayout: expect.objectContaining({ width: 340, height: 360 }),
+        desktopLayout: expect.objectContaining({ width: 336, height: 368 }),
       }),
     );
   });

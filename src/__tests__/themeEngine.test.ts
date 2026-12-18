@@ -29,6 +29,7 @@ import {
   sanitizeFontFamilyName,
   sanitizeThemeCss,
   splitColorToken,
+  supportsCompactCardVariant,
 } from "../shared/themeEngine";
 
 describe("splitColorToken", () => {
@@ -335,7 +336,7 @@ describe("Theme Pack v2 外观解析与 CSS 净化", () => {
     expect(appearance.workspace.splitMode).toBe("none");
     expect(appearance.placement).toEqual({
       strategy: "perimeter-spine",
-      spineWidth: 396,
+      spineWidth: 368,
     });
     expect(
       resolveNewCardSizeForTheme(
@@ -346,7 +347,7 @@ describe("Theme Pack v2 外观解析与 CSS 净化", () => {
         },
         appearance,
       ),
-    ).toEqual({ width: 396, height: 56 });
+    ).toEqual({ width: 368, height: 48 });
     expect(resolveThemeAppearance(BUILTIN_FALLBACK_THEMES[0]).workspace.splitMode).toBe(
       "organizer-left",
     );
@@ -395,10 +396,103 @@ describe("Theme Pack v2 外观解析与 CSS 净化", () => {
         {
           kind: "plugin",
           pluginTypeId: "mail",
-          desktopLayout: { xPct: 0, yPct: 0, width: 320, height: 52 },
+          desktopLayout: { xPct: 0, yPct: 0, width: 320, height: 48 },
         },
         "standard",
       ),
-    ).toEqual({ width: 340, height: 340 });
+    ).toEqual({ width: 336, height: 336 });
+
+    // 第三方主题扩展：通过 cardPresets[].defaultSize 覆写新建卡片与切回形态推荐尺寸
+    const thirdPartyAppearance = resolveThemeAppearance({
+      id: "third-party-ring",
+      name: "Ring Theme",
+      tokens: { "--td-text-primary": "#0f172a" },
+      css: "",
+      layoutPreset: { kind: "custom-ring" },
+      workspace: { splitMode: "none" },
+      placement: { strategy: "perimeter-spine", spineWidth: 432 },
+      cardPresets: {
+        "custom-widget": {
+          variant: "compact",
+          shell: "shaped",
+          hitShape: "rect",
+          dragMode: "body",
+          resizable: false,
+          defaultSize: { width: 208, height: 144 },
+        },
+      },
+    });
+    expect(
+      resolveNewCardSizeForTheme(
+        {
+          kind: "plugin",
+          pluginTypeId: "custom-widget",
+          defaultSize: { width: 304, height: 240 },
+        },
+        thirdPartyAppearance,
+      ),
+    ).toEqual({ width: 208, height: 144 });
+    expect(
+      recommendedSizeForCardVariant(
+        {
+          kind: "plugin",
+          pluginTypeId: "custom-widget",
+          desktopLayout: { xPct: 0, yPct: 0, width: 304, height: 240 },
+        },
+        "compact",
+        thirdPartyAppearance,
+      ),
+    ).toEqual({ width: 208, height: 144 });
+  });
+});
+
+describe("卡片 compact 覆写按当前主题声明生效", () => {
+  const compactResidue = {
+    kind: "plugin" as const,
+    pluginTypeId: "mail",
+    appearanceVariant: "compact" as const,
+  };
+
+  it("经典主题不声明 compact 预设时忽略跨主题残留，邮箱恢复标准矩形", () => {
+    const classic = resolveThemeAppearance({
+      id: "classic-b",
+      name: "风格 B · 经典",
+      tokens: {},
+      css: "",
+    });
+    expect(supportsCompactCardVariant(compactResidue, classic)).toBe(false);
+    expect(resolveCardPresentation(compactResidue, classic).variant).toBe("standard");
+    expect(resolveCardPresentation(compactResidue, classic).hitShape).toBe("rect");
+    expect(
+      recommendedSizeForCardVariant(
+        { ...compactResidue, desktopLayout: { xPct: 0, yPct: 0, width: 368, height: 48 } },
+        "compact",
+        classic,
+      ),
+    ).toBeNull();
+  });
+
+  it("显式声明 compact 预设的主题仍支持紧凑形态", () => {
+    const compactTheme = resolveThemeAppearance({
+      id: "compact-theme",
+      name: "Compact Theme",
+      tokens: {},
+      css: "",
+      cardPresets: {
+        mail: {
+          variant: "compact",
+          defaultSize: { width: 368, height: 48 },
+        },
+      },
+    });
+    expect(supportsCompactCardVariant(compactResidue, compactTheme)).toBe(true);
+    expect(resolveCardPresentation(compactResidue, compactTheme).variant).toBe("compact");
+    expect(
+      recommendedSizeForCardVariant(
+        { ...compactResidue, desktopLayout: { xPct: 0, yPct: 0, width: 368, height: 48 } },
+        "compact",
+        compactTheme,
+      ),
+    ).toEqual({ width: 368, height: 48 });
   });
 });

@@ -23,6 +23,7 @@ import type {
   CardTypeContribution,
   DesktopChromeMode,
   DockSettings,
+  ThemeWorkspaceLayoutRef,
 } from "./types";
 
 /** 归一化后的主题包完整外观规格（所有字段均已兜底到默认值） */
@@ -36,6 +37,7 @@ export interface ResolvedThemeAppearance {
   layoutPreset?: ThemeLayoutPresetSpec;
   workspace: {
     splitMode: ThemeSplitMode;
+    layout?: ThemeWorkspaceLayoutRef;
   };
   placement: {
     strategy: ThemePlacementStrategy;
@@ -53,7 +55,7 @@ export interface ResolvedCardPresentation {
   resizable: boolean;
 }
 
-/** 方向 3「小智分区 + 异形微件贴纸」内置卡片默认形态映射 */
+/** 方向 3「小智分区 + 异形微件贴纸」内置卡片默认形态映射（严格对齐 32px 节距栅格：n*32 - 16） */
 export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceSpec> = {
   "desktop-clock": {
     variant: "compact",
@@ -61,6 +63,8 @@ export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceS
     hitShape: "circle",
     dragMode: "body",
     resizable: false,
+    hidden: false,
+    defaultSize: { width: 176, height: 176 },
   },
   mail: {
     variant: "compact",
@@ -68,6 +72,7 @@ export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceS
     hitShape: "rect",
     dragMode: "body",
     resizable: false,
+    defaultSize: { width: 368, height: 48 },
   },
   "quick-commands": {
     variant: "compact",
@@ -75,6 +80,7 @@ export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceS
     hitShape: "rect",
     dragMode: "body",
     resizable: false,
+    defaultSize: { width: 368, height: 48 },
   },
   "todo-list": {
     variant: "standard",
@@ -82,6 +88,7 @@ export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceS
     hitShape: "rect",
     dragMode: "header",
     resizable: true,
+    defaultSize: { width: 368, height: 208 },
   },
   vault: {
     variant: "compact",
@@ -89,6 +96,7 @@ export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceS
     hitShape: "rect",
     dragMode: "header",
     resizable: true,
+    defaultSize: { width: 176, height: 176 },
   },
   "desktop-organizer": {
     variant: "compact",
@@ -96,6 +104,7 @@ export const MINIMAL_FRAMELESS_CARD_PRESETS: Record<string, ThemeCardAppearanceS
     hitShape: "rect",
     dragMode: "header",
     resizable: true,
+    defaultSize: { width: 432, height: 400 },
   },
 };
 
@@ -138,6 +147,9 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
     layoutPreset: { kind: "classic-bento" },
     workspace: { splitMode: "organizer-left" },
     placement: { strategy: "flow-top-left" },
+    cardPresets: {
+      "desktop-clock": { hidden: true },
+    },
   },
   {
     id: "minimal-frameless",
@@ -194,7 +206,7 @@ export const BUILTIN_FALLBACK_THEMES: LoadedTheme[] = [
     },
     placement: {
       strategy: "perimeter-spine",
-      spineWidth: 396,
+      spineWidth: 368,
     },
     cardPresets: MINIMAL_FRAMELESS_CARD_PRESETS,
   },
@@ -629,6 +641,13 @@ export function resolveThemeAppearance(theme?: LoadedTheme | null): ResolvedThem
     workspace: {
       splitMode:
         theme?.workspace?.splitMode === "none" ? "none" : "organizer-left",
+      layout: theme?.workspace?.layout?.layoutId
+        ? {
+            layoutId: theme.workspace.layout.layoutId,
+            defaultVariant: theme.workspace.layout.defaultVariant,
+            config: theme.workspace.layout.config,
+          }
+        : undefined,
     },
     placement: {
       strategy:
@@ -650,6 +669,12 @@ export function resolveNewCardSizeForTheme(
 ): { width: number; height: number } {
   const key = draft.pluginTypeId ?? draft.kind;
   const preset = appearance?.cardPresets?.[key];
+  if (preset?.defaultSize) {
+    return {
+      width: preset.defaultSize.width,
+      height: preset.defaultSize.height,
+    };
+  }
   if (preset?.variant === "compact") {
     const compactSize = recommendedSizeForCardVariant(
       {
@@ -658,6 +683,7 @@ export function resolveNewCardSizeForTheme(
         desktopLayout: { xPct: 0, yPct: 0, width: draft.defaultSize.width, height: draft.defaultSize.height },
       },
       "compact",
+      appearance,
     );
     if (compactSize) {
       return compactSize;
@@ -670,39 +696,50 @@ export function resolveNewCardSizeForTheme(
   if (spineW && key !== "desktop-organizer") {
     return {
       width: spineW,
-      height: Math.min(draft.defaultSize.height, 220),
+      height: Math.min(draft.defaultSize.height, 208),
     };
   }
   return draft.defaultSize;
 }
 
-const COMPACT_CAPABLE_KEYS = new Set<string>(Object.keys(MINIMAL_FRAMELESS_CARD_PRESETS));
-
 /** 是否支持「贴纸紧凑 / 完整卡片」单卡外观切换 */
-export function supportsCompactCardVariant(card: Pick<CardInstance, "kind" | "pluginTypeId">): boolean {
+export function supportsCompactCardVariant(
+  card: Pick<CardInstance, "kind" | "pluginTypeId">,
+  appearance?: ResolvedThemeAppearance | null,
+): boolean {
   const key = card.pluginTypeId ?? card.kind;
-  return COMPACT_CAPABLE_KEYS.has(key);
+  // 是否支持单卡紧凑覆写由当前主题是否声明该卡片的 cardPresets 决定；
+  // 不能在经典主题里因为卡片来自雪镜主题的预设表而继续提供/保留紧凑外观。
+  return Boolean(appearance?.cardPresets?.[key]);
 }
 
-/** 切换单卡「贴纸紧凑 / 完整卡片」时的推荐尺寸（避免 52px 胶囊切回完整态后高度不够） */
+/** 切换单卡「贴纸紧凑 / 完整卡片 / 随主题」时的推荐尺寸（严格对齐 32px 节距栅格：n*32 - 16） */
 export function recommendedSizeForCardVariant(
   card: Pick<CardInstance, "kind" | "pluginTypeId" | "desktopLayout">,
   targetVariant: "standard" | "compact",
+  appearance?: ResolvedThemeAppearance | null,
 ): { width: number; height: number } | null {
   const key = card.pluginTypeId ?? card.kind;
+  const preset = appearance?.cardPresets?.[key];
   if (targetVariant === "compact") {
-    if (key === "desktop-clock") return { width: 192, height: 192 };
-    if (key === "vault") return { width: 192, height: 192 };
-    if (key === "mail") return { width: 396, height: 56 };
-    if (key === "quick-commands") return { width: 396, height: 56 };
-    if (key === "todo-list") return { width: 396, height: 220 };
-    if (key === "desktop-organizer") return { width: 440, height: 408 };
+    if (preset?.defaultSize) {
+      return {
+        width: preset.defaultSize.width,
+        height: preset.defaultSize.height,
+      };
+    }
     return null;
   }
-  if (key === "mail") return { width: 340, height: 340 };
-  if (key === "quick-commands") return { width: 320, height: 280 };
-  if (key === "todo-list") return { width: 340, height: 360 };
-  if (key === "vault") return { width: 320, height: 260 };
+  if (key === "mail") return { width: 336, height: 336 };
+  if (key === "quick-commands") return { width: 304, height: 272 };
+  if (key === "todo-list") return { width: 336, height: 368 };
+  if (key === "vault") return { width: 304, height: 240 };
+  if (preset?.variant !== "compact" && preset?.defaultSize) {
+    return {
+      width: preset.defaultSize.width,
+      height: preset.defaultSize.height,
+    };
+  }
   return null;
 }
 
@@ -738,9 +775,10 @@ export function resolveCardPresentation(
   }
 
   if (card.appearanceVariant === "compact") {
-    const spec = themePreset?.variant === "compact" ? themePreset : compactFallback;
+    // 当前主题没有声明该卡片 compact 形态时，忽略卡片上可能从旧主题残留的 compact 覆写。
+    const spec = themePreset;
     return {
-      variant: compactFallback || themePreset ? "compact" : "standard",
+      variant: themePreset ? "compact" : "standard",
       shell: spec?.shell ?? cardType?.shell ?? "standard",
       hitShape: spec?.hitShape ?? cardType?.hitShape ?? "rect",
       dragMode: spec?.dragMode ?? cardType?.dragMode ?? "header",

@@ -1,17 +1,206 @@
 // 设置中心「主题与外观」桌面布局记录面板：左侧历史记录列表（支持收藏/恢复/删除）+ 右侧按屏幕比例渲染的布局微缩图预览
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { isOrbitScene, ORBIT_SCENES, ORBIT_STYLES } from "../shared/organizerLayout";
 import { readOrganizerDetails } from "../shared/layoutHistory";
-import type { CardInstance, LayoutHistoryEntry } from "../shared/types";
+import type {
+  CardInstance,
+  LayoutHistoryCardSnapshot,
+  LayoutHistoryEntry,
+} from "../shared/types";
 
 interface Props {
   history: LayoutHistoryEntry[];
   cards: CardInstance[];
+  /** 当前激活主题的工作区布局 ID（用于识别旧快照是否应以卡栈形态预览） */
+  activeLayoutId?: string;
   onRestoreSnapshot: (entry: LayoutHistoryEntry) => void;
   onSaveManualSnapshot: () => void;
   onDeleteSnapshot: (id: string) => void;
   onTogglePinSnapshot: (id: string) => void;
   onClearUnpinned: () => void;
+}
+
+interface MechanicalPreviewModel {
+  trayIds: string[];
+  queueIds: string[];
+  focusId: string | null;
+}
+
+const MECHANICAL_TRAY_PRIORITY = ["desktop-organizer", "todo-list", "quick-commands"];
+
+function isMechanicalSnapshot(entry: LayoutHistoryEntry, activeLayoutId?: string): boolean {
+  if (entry.mechanicalReel) return true;
+  if (entry.themeLayoutId === "builtin.mechanical-reel") return true;
+  if (entry.themeId === "mechanical-reel") return true;
+  return activeLayoutId === "builtin.mechanical-reel" && !entry.themeId;
+}
+
+/** 解析机械卡栈预览数据：优先使用快照里保存的左右分区；旧快照按卡片顺序/优先级近似还原 */
+function resolveMechanicalPreview(
+  entry: LayoutHistoryEntry,
+  activeLayoutId?: string,
+): MechanicalPreviewModel | null {
+  if (!isMechanicalSnapshot(entry, activeLayoutId)) return null;
+  const visibleIds = entry.cards.filter((card) => !card.hidden).map((card) => card.cardId);
+  const visibleSet = new Set(visibleIds);
+  const stored = entry.mechanicalReel;
+  const trayIds: string[] = [];
+  const queueIds: string[] = [];
+  const seen = new Set<string>();
+  if (stored) {
+    for (const id of stored.trayIds) {
+      if (!visibleSet.has(id) || seen.has(id) || trayIds.length >= 3) continue;
+      trayIds.push(id);
+      seen.add(id);
+    }
+    for (const id of stored.queueIds) {
+      if (!visibleSet.has(id) || seen.has(id)) continue;
+      queueIds.push(id);
+      seen.add(id);
+    }
+    for (const id of visibleIds) {
+      if (seen.has(id) || trayIds.includes(id)) continue;
+      queueIds.push(id);
+      seen.add(id);
+    }
+    const focusId =
+      stored.focusId && visibleSet.has(stored.focusId)
+        ? stored.focusId
+        : (queueIds[0] ?? null);
+    return { trayIds, queueIds, focusId };
+  }
+  const byId = new Map(entry.cards.map((card) => [card.cardId, card]));
+  for (const kind of MECHANICAL_TRAY_PRIORITY) {
+    if (trayIds.length >= 3) break;
+    const hit = visibleIds.find((id) => {
+      const card = byId.get(id);
+      return card && (card.pluginTypeId ?? card.kind) === kind && !seen.has(id);
+    });
+    if (hit) {
+      trayIds.push(hit);
+      seen.add(hit);
+    }
+  }
+  for (const id of visibleIds) {
+    if (trayIds.length >= 3) break;
+    if (seen.has(id)) continue;
+    trayIds.push(id);
+    seen.add(id);
+  }
+  for (const id of visibleIds) {
+    if (seen.has(id)) continue;
+    queueIds.push(id);
+    seen.add(id);
+  }
+  return { trayIds, queueIds, focusId: queueIds[0] ?? null };
+}
+
+function MechanicalReelPreview({
+  model,
+  cardsById,
+  currentCardIds,
+}: {
+  model: MechanicalPreviewModel;
+  cardsById: Map<string, LayoutHistoryCardSnapshot>;
+  currentCardIds: Set<string>;
+}) {
+  const focusId = model.focusId;
+  const orderedQueue = focusId
+    ? [focusId, ...model.queueIds.filter((id) => id !== focusId)]
+    : [...model.queueIds];
+  const [frontId, ...restQueue] = orderedQueue;
+  const behindIds = restQueue.slice(0, 2);
+  const titleOf = (id: string) => cardsById.get(id)?.title ?? "已删除卡片";
+  const deletedOf = (id: string) => !currentCardIds.has(id);
+  return (
+    <div
+      data-testid="layout-history-cardstack-minimap"
+      data-preview-kind="cardstack"
+      className="absolute inset-0 flex items-center justify-between gap-2 bg-gradient-to-br from-slate-100 via-sky-50 to-slate-200 p-3"
+    >
+      {/* 左侧托架：3 个卡位 */}
+      <div className="flex h-full w-[36%] flex-col justify-center gap-1.5">
+        {[0, 1, 2].map((slot) => {
+          const id = model.trayIds[slot];
+          if (!id) {
+            return (
+              <div
+                key={`empty-${slot}`}
+                className="h-[22%] rounded-md border border-dashed border-slate-300/80 bg-slate-100/70"
+              />
+            );
+          }
+          const deleted = deletedOf(id);
+          const title = titleOf(id);
+          return (
+            <div
+              key={id}
+              title={title}
+              style={{ transform: `rotate(${[-4, 2, -2][slot]}deg)` }}
+              className={`flex h-[22%] items-center overflow-hidden rounded-md border px-1.5 py-0.5 text-[0.5rem] font-medium shadow-sm ${
+                deleted
+                  ? "border-dashed border-amber-400 bg-amber-50 text-amber-700"
+                  : "border-amber-200/80 td-input-surface text-slate-700"
+              }`}
+            >
+              <span className="truncate">{title}</span>
+            </div>
+          );
+        })}
+      </div>
+      {/* 横杆 */}
+      <div className="flex h-full min-w-0 flex-1 items-center">
+        <div className="h-[3px] w-full rounded-full bg-gradient-to-r from-slate-300 via-slate-400 to-slate-300" />
+      </div>
+      {/* 右侧卡栈 */}
+      <div className="relative flex h-full w-[34%] items-center justify-center">
+        {orderedQueue.length === 0 ? (
+          <span className="text-[0.5rem] text-slate-400">右侧卡栈为空</span>
+        ) : (
+          <div className="relative h-[74%] w-[84%]">
+            {behindIds.map((id, index) => {
+              const deleted = deletedOf(id);
+              const title = titleOf(id);
+              return (
+                <div
+                  key={id}
+                  title={title}
+                  className={`absolute left-1/2 w-[88%] -translate-x-1/2 overflow-hidden rounded-md border px-1.5 py-0.5 text-[0.45rem] ${
+                    index === 0 ? "top-[57%] opacity-70" : "top-[3%] opacity-55"
+                  } ${
+                    deleted
+                      ? "border-dashed border-amber-400 bg-amber-50 text-amber-700"
+                      : "border-amber-200/70 td-surface-item text-slate-500"
+                  }`}
+                >
+                  <span className="block truncate">{title}</span>
+                </div>
+              );
+            })}
+            {frontId && (
+              <div
+                data-testid="layout-history-cardstack-focus"
+                title={titleOf(frontId)}
+                className={`absolute left-1/2 top-1/2 z-10 w-[92%] -translate-x-1/2 -translate-y-1/2 rounded-lg border px-2 py-2 shadow-sm ${
+                  deletedOf(frontId)
+                    ? "border-dashed border-amber-400 bg-amber-50 text-amber-700"
+                    : "border-amber-300/90 td-input-surface text-slate-700"
+                }`}
+              >
+                <div className="truncate text-[0.5rem] font-semibold">{titleOf(frontId)}</div>
+                <div className="mt-0.5 text-[0.4375rem] text-slate-400">焦点卡</div>
+              </div>
+            )}
+          </div>
+        )}
+        {orderedQueue.length > 3 && (
+          <span className="absolute bottom-0.5 right-0.5 rounded-full bg-slate-700/70 px-1.5 py-[1px] text-[0.4375rem] text-white">
+            +{orderedQueue.length - 3} 张
+          </span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** 将 ISO 时间格式化为紧凑本地月日时分秒 */
@@ -54,6 +243,7 @@ function formatSnapshotTime(iso: string): string {
 export function LayoutHistoryPanel({
   history,
   cards,
+  activeLayoutId,
   onRestoreSnapshot,
   onSaveManualSnapshot,
   onDeleteSnapshot,
@@ -65,14 +255,23 @@ export function LayoutHistoryPanel({
   const [selectedId, setSelectedId] = useState<string | null>(
     history[0]?.id ?? null,
   );
+  const previousFirstIdRef = useRef<string | null>(history[0]?.id ?? null);
 
   useEffect(() => {
-    if (history.length === 0) {
+    const previousFirst = previousFirstIdRef.current;
+    const nextFirst = history[0]?.id ?? null;
+    previousFirstIdRef.current = nextFirst;
+    if (!nextFirst) {
       setSelectedId(null);
       return;
     }
-    if (!selectedId || !history.some((item) => item.id === selectedId)) {
-      setSelectedId(history[0].id);
+    // 新增记录（手动保存/自动备份）插到栈顶时，若之前选中的是旧栈顶或已失效，则跟随选中最新记录
+    if (
+      selectedId === null ||
+      selectedId === previousFirst ||
+      !history.some((item) => item.id === selectedId)
+    ) {
+      setSelectedId(nextFirst);
     }
   }, [history, selectedId]);
 
@@ -84,6 +283,14 @@ export function LayoutHistoryPanel({
   const currentCardIds = useMemo(
     () => new Set(cards.map((c) => c.id)),
     [cards],
+  );
+
+  const mechanicalPreview = selectedEntry
+    ? resolveMechanicalPreview(selectedEntry, activeLayoutId)
+    : null;
+  const snapshotCardsById = useMemo(
+    () => new Map((selectedEntry?.cards ?? []).map((card) => [card.cardId, card])),
+    [selectedEntry],
   );
 
   const unpinnedCount = history.filter((e) => !e.pinned).length;
@@ -253,71 +460,90 @@ export function LayoutHistoryPanel({
                   style={{
                     aspectRatio: `${selectedEntry.viewport.width} / ${selectedEntry.viewport.height}`,
                   }}
-                  className="relative w-full overflow-hidden rounded-lg border border-slate-700/40 bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950 shadow-inner"
+                  className={`relative w-full overflow-hidden rounded-lg shadow-inner ${
+                    mechanicalPreview
+                      ? "border border-slate-300/70 bg-gradient-to-br from-slate-100 via-sky-50 to-slate-200"
+                      : "border border-slate-700/40 bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950"
+                  }`}
                 >
-                    <span className="absolute right-1.5 top-1.5 z-10 rounded-full bg-slate-900/70 px-1.5 py-[1px] text-[0.5625rem] text-slate-200">
-                      第 {(selectedEntry.pageCount ?? 1) > 1 ? thumbPage + 1 : 1} / {selectedEntry.pageCount ?? 1} 页
-                    </span>
-                  {selectedEntry.cards
-                    .filter((c) => !c.hidden)
-                    .filter((c) => pageOfSnapshotCard(selectedEntry, c) === thumbPage)
-                    .map((cardSnap) => {
-                      const vpW = Math.max(selectedEntry.viewport.width, 960);
-                      const vpH = Math.max(selectedEntry.viewport.height, 640);
-                      const leftPct = Math.max(
-                        0,
-                        Math.min(94, inPageXOfSnapshotCard(selectedEntry, cardSnap) * 100),
-                      );
-                      const topPct = Math.max(
-                        0,
-                        Math.min(92, cardSnap.desktopLayout.yPct * 100),
-                      );
-                      const widthPct = Math.max(
-                        6,
-                        Math.min(
-                          100 - leftPct,
-                          (cardSnap.desktopLayout.width / vpW) * 100,
-                        ),
-                      );
-                      const rawH = cardSnap.collapsed
-                        ? 44
-                        : cardSnap.desktopLayout.height;
-                      const heightPct = Math.max(
-                        4,
-                        Math.min(100 - topPct, (rawH / vpH) * 100),
-                      );
-                      const deleted = !currentCardIds.has(cardSnap.cardId);
+                  {mechanicalPreview ? (
+                    <>
+                      <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-slate-800/65 px-1.5 py-[1px] text-[0.5625rem] text-sky-50">
+                        机械卡栈布局
+                      </span>
+                      <MechanicalReelPreview
+                        model={mechanicalPreview}
+                        cardsById={snapshotCardsById}
+                        currentCardIds={currentCardIds}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <span className="absolute right-1.5 top-1.5 z-10 rounded-full bg-slate-900/70 px-1.5 py-[1px] text-[0.5625rem] text-slate-200">
+                        第 {(selectedEntry.pageCount ?? 1) > 1 ? thumbPage + 1 : 1} / {selectedEntry.pageCount ?? 1} 页
+                      </span>
+                      {selectedEntry.cards
+                        .filter((c) => !c.hidden)
+                        .filter((c) => pageOfSnapshotCard(selectedEntry, c) === thumbPage)
+                        .map((cardSnap) => {
+                          const vpW = Math.max(selectedEntry.viewport.width, 960);
+                          const vpH = Math.max(selectedEntry.viewport.height, 640);
+                          const leftPct = Math.max(
+                            0,
+                            Math.min(94, inPageXOfSnapshotCard(selectedEntry, cardSnap) * 100),
+                          );
+                          const topPct = Math.max(
+                            0,
+                            Math.min(92, cardSnap.desktopLayout.yPct * 100),
+                          );
+                          const widthPct = Math.max(
+                            6,
+                            Math.min(
+                              100 - leftPct,
+                              (cardSnap.desktopLayout.width / vpW) * 100,
+                            ),
+                          );
+                          const rawH = cardSnap.collapsed
+                            ? 44
+                            : cardSnap.desktopLayout.height;
+                          const heightPct = Math.max(
+                            4,
+                            Math.min(100 - topPct, (rawH / vpH) * 100),
+                          );
+                          const deleted = !currentCardIds.has(cardSnap.cardId);
 
-                      return (
-                        <div
-                          key={cardSnap.cardId}
-                          title={`${cardSnap.title} (${cardSnap.desktopLayout.width}×${cardSnap.desktopLayout.height})${deleted ? " · 当前已删除" : ""}`}
-                          style={{
-                            left: `${leftPct}%`,
-                            top: `${topPct}%`,
-                            width: `${widthPct}%`,
-                            height: `${heightPct}%`,
-                          }}
-                          className={`absolute rounded-[3px] border px-1 py-0.5 flex flex-col justify-between overflow-hidden ${
-                            deleted
-                              ? "border-dashed border-amber-300/70 bg-amber-500/20 text-amber-100"
-                              : "border-sky-200/50 bg-sky-100/20 text-white"
-                          }`}
-                        >
-                          <div className="text-[0.5rem] leading-tight font-medium truncate drop-shadow-sm">
-                            {cardSnap.title}
-                          </div>
-                          {cardSnap.collapsed && (
-                            <span className="text-[0.4375rem] text-sky-200/80 leading-none">
-                              已折叠
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
+                          return (
+                            <div
+                              key={cardSnap.cardId}
+                              title={`${cardSnap.title} (${cardSnap.desktopLayout.width}×${cardSnap.desktopLayout.height})${deleted ? " · 当前已删除" : ""}`}
+                              style={{
+                                left: `${leftPct}%`,
+                                top: `${topPct}%`,
+                                width: `${widthPct}%`,
+                                height: `${heightPct}%`,
+                              }}
+                              className={`absolute rounded-[3px] border px-1 py-0.5 flex flex-col justify-between overflow-hidden ${
+                                deleted
+                                  ? "border-dashed border-amber-300/70 bg-amber-500/20 text-amber-100"
+                                  : "border-sky-200/50 bg-sky-100/20 text-white"
+                              }`}
+                            >
+                              <div className="text-[0.5rem] leading-tight font-medium truncate drop-shadow-sm">
+                                {cardSnap.title}
+                              </div>
+                              {cardSnap.collapsed && (
+                                <span className="text-[0.4375rem] text-sky-200/80 leading-none">
+                                  已折叠
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </>
+                  )}
                 </div>
 
-                {(selectedEntry.pageCount ?? 1) > 1 && (
+                {!mechanicalPreview && (selectedEntry.pageCount ?? 1) > 1 && (
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-center gap-1.5">
                       {Array.from({ length: selectedEntry.pageCount ?? 1 }, (_, index) => (

@@ -24,13 +24,13 @@ import { desktopRectsOverlap } from "./layoutEngine";
 import { findEmptyDesktopSlot, type SafeInsets, type SlotBounds } from "./layoutEngine";
 import { switchViewportLayout } from "./responsiveLayout";
 import {
-  arrangeClassicBentoLayout,
   arrangeCompactPagedLayout,
-  arrangeMinimalSymmetricLayout,
+  arrangeThemeRecommendedLayout,
   findCrossPageSlot,
   MAX_DESKTOP_PAGES,
   PAGE_BAR_RESERVE_PX,
   resolveCardPage,
+  resolveThemeClockHidden,
 } from "./pagination";
 import {
   buildGridDesktopRect,
@@ -55,6 +55,7 @@ import {
   applyThemeTokens,
   resolveNewCardSizeForTheme,
   resolveThemeAppearance,
+  type ResolvedThemeAppearance,
 } from "./themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
 import { resolveActiveTheme } from "./themeEngine";
@@ -654,6 +655,7 @@ export function useCardWorkspace({
         theme: themeOverride ?? {
           id: activeThemeRef.current.id,
           name: activeThemeRef.current.name,
+          layoutId: activeThemeRef.current.workspace?.layout?.layoutId,
         },
         nowMs,
         lastManualSessionAtMs: lastManualSessionAtRef.current,
@@ -1099,9 +1101,75 @@ export function useCardWorkspace({
     }
   }, [commitHistorySnapshot, saveCards]);
 
-  // 按主题预设重置布局（经典主题恢复标准两栏与推荐卡片尺寸，雪镜恢复环绕贴纸与圆形时钟；不再保留独立紧凑布局模式）
+  // 按主题完整外观规范重置布局（遵循 workspace.splitMode、placement.strategy/spineWidth 与 cardPresets）
+  const createClockCardForTheme = (
+    vp: { width: number; height: number },
+    safeInsets: SafeInsets | undefined,
+    drawerOrder: number,
+    appearance?: ResolvedThemeAppearance | null,
+  ): CardInstance => {
+    const clockFrame = computeGridFrame(vp, safeInsets);
+    const presetSize = appearance?.cardPresets?.["desktop-clock"]?.defaultSize;
+    const colSpan = presetSize?.width ? pxToSpan(presetSize.width, 6) : 6;
+    const rowSpan = presetSize?.height ? pxToSpan(presetSize.height, 6) : 6;
+    const width = spanToPx(colSpan);
+    const height = spanToPx(rowSpan);
+    return {
+      id: `desktop-clock-${Date.now().toString(36)}`,
+      kind: "plugin",
+      pluginTypeId: "desktop-clock",
+      title: "雪镜圆形时钟",
+      items: [],
+      hidden: false,
+      pinnedInDrawer: false,
+      desktopLayout: buildGridDesktopRect(
+        { xPct: 0, yPct: 0, width, height },
+        clockFrame,
+        {
+          page: 0,
+          col: Math.max(0, clockFrame.cols - colSpan),
+          row: 0,
+          colSpan,
+          rowSpan,
+        },
+      ),
+      drawerOrder,
+    };
+  };
+
+  const resolveEffectiveLayoutAppearance = useCallback(
+    (options?: {
+      appearance?: ResolvedThemeAppearance;
+      preset?: ThemeLayoutPresetSpec;
+    }): ResolvedThemeAppearance => {
+      const baseAppearance = options?.appearance ?? getAppliedAppearance();
+      if (
+        !options?.appearance &&
+        options?.preset &&
+        options.preset.kind !== baseAppearance.layoutPreset?.kind
+      ) {
+        const presetMinimal = options.preset.kind === "minimal-symmetric";
+        return {
+          ...baseAppearance,
+          layoutPreset: options.preset,
+          workspace: {
+            splitMode: presetMinimal ? "none" : "organizer-left",
+            layout: undefined,
+          },
+          placement: {
+            strategy: presetMinimal ? "perimeter-spine" : "flow-top-left",
+          },
+          cardPresets: undefined,
+        };
+      }
+      return baseAppearance;
+    },
+    [getAppliedAppearance],
+  );
+
   const handleApplyRecommendedLayout = useCallback(
     (options?: {
+      appearance?: ResolvedThemeAppearance;
       preset?: ThemeLayoutPresetSpec;
       safeInsets?: SafeInsets;
       ensureClockCard?: boolean;
@@ -1110,9 +1178,10 @@ export function useCardWorkspace({
     }): number | null => {
       const vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
-      const isMinimalSymmetric = options?.preset?.kind === "minimal-symmetric";
+      const resolvedAppearance = resolveEffectiveLayoutAppearance(options);
+      const shouldShowClock = !resolveThemeClockHidden(true, resolvedAppearance);
       let sourceCards = prev;
-      if (isMinimalSymmetric) {
+      if (shouldShowClock) {
         const hasExistingClock = prev.some((c) => c.pluginTypeId === "desktop-clock");
         if (hasExistingClock) {
           sourceCards = prev.map((c) =>
@@ -1120,37 +1189,19 @@ export function useCardWorkspace({
               ? { ...c, hidden: false }
               : c,
           );
-        } else if (options.ensureClockCard) {
-          const clockFrame = computeGridFrame(vp, options?.safeInsets);
-          const clockSpan = 6;
-          const clockSize = spanToPx(clockSpan);
-          const clockCard: CardInstance = {
-            id: `desktop-clock-${Date.now().toString(36)}`,
-            kind: "plugin",
-            pluginTypeId: "desktop-clock",
-            title: "雪镜圆形时钟",
-            items: [],
-            hidden: false,
-            pinnedInDrawer: false,
-            desktopLayout: buildGridDesktopRect(
-              { xPct: 0, yPct: 0, width: clockSize, height: clockSize },
-              clockFrame,
-              {
-                page: 0,
-                col: Math.max(0, clockFrame.cols - clockSpan),
-                row: 0,
-                colSpan: clockSpan,
-                rowSpan: clockSpan,
-              },
-            ),
-            drawerOrder: prev.length,
-          };
-          sourceCards = [...prev, clockCard];
+        } else if (options?.ensureClockCard) {
+          sourceCards = [
+            ...prev,
+            createClockCardForTheme(vp, options.safeInsets, prev.length, resolvedAppearance),
+          ];
         }
       }
-      const arranged = isMinimalSymmetric
-        ? arrangeMinimalSymmetricLayout(sourceCards, vp, options?.safeInsets)
-        : arrangeClassicBentoLayout(sourceCards, vp, options?.safeInsets);
+      const arranged = arrangeThemeRecommendedLayout(
+        sourceCards,
+        vp,
+        options?.safeInsets,
+        resolvedAppearance,
+      );
       if (!arranged) {
         setViewportError("当前屏幕空间不足，无法安全重置布局；已有布局未改变。");
         return null;
@@ -1168,12 +1219,13 @@ export function useCardWorkspace({
       );
       return arranged.pageCount;
     },
-    [commitHistorySnapshot, saveCards],
+    [commitHistorySnapshot, resolveEffectiveLayoutAppearance, saveCards],
   );
 
-  // 仅整理位置、绝不修改卡片尺寸：严格保留每张卡片现有宽高，按统一节距栅格重新对齐并收紧空页
+  // 仅整理位置、绝不修改卡片尺寸：严格保留每张卡片现有宽高，按当前主题 workspace/placement 规格重排
   const handleArrangeLayoutOnly = useCallback(
     (options?: {
+      appearance?: ResolvedThemeAppearance;
       preset?: ThemeLayoutPresetSpec;
       safeInsets?: SafeInsets;
       reason?: LayoutHistoryReason;
@@ -1181,10 +1233,16 @@ export function useCardWorkspace({
     }): number | null => {
       const vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
-      const isMinimalSymmetric = options?.preset?.kind === "minimal-symmetric";
+      const resolvedAppearance = resolveEffectiveLayoutAppearance(options);
+      const disableSplitPane = resolvedAppearance.workspace.splitMode === "none";
+      const order: "ltr" | "rtl" =
+        resolvedAppearance.placement.strategy === "perimeter-spine" ||
+        resolvedAppearance.layoutPreset?.kind === "minimal-symmetric"
+          ? "rtl"
+          : "ltr";
       const arranged = arrangeCompactPagedLayout(prev, vp, options?.safeInsets, {
-        disableSplitPane: isMinimalSymmetric,
-        order: isMinimalSymmetric ? "rtl" : "ltr",
+        disableSplitPane,
+        order,
       });
       if (!arranged) {
         setViewportError("当前屏幕空间不足，无法在不改变卡片大小的前提下完成整理；已有布局未改变。");
@@ -1203,10 +1261,10 @@ export function useCardWorkspace({
       );
       return arranged.pageCount;
     },
-    [commitHistorySnapshot, saveCards],
+    [commitHistorySnapshot, resolveEffectiveLayoutAppearance, saveCards],
   );
 
-  // 切换主题时自动切换布局：先备份离开前的「主题 + 分辨率」快照，再恢复目标主题同分辨率最近记录，无记录时套用该主题推荐默认布局
+  // 切换主题：先备份上一主题布局；若目标主题在当前分辨率有历史快照则恢复，否则套用推荐布局
   const handleSwitchThemeLayout = useCallback(
     (options: {
       prevTheme: LayoutHistoryThemeMeta;
@@ -1216,7 +1274,8 @@ export function useCardWorkspace({
     }): number | null => {
       const vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
-      const targetPreset = resolveThemeAppearance(options.nextTheme).layoutPreset;
+      const targetAppearance = resolveThemeAppearance(options.nextTheme);
+      const targetPreset = targetAppearance.layoutPreset;
       const isTargetMinimal = targetPreset?.kind === "minimal-symmetric";
       const hit = findLatestSnapshotForThemeViewport(
         layoutHistoryRef.current,
@@ -1234,7 +1293,7 @@ export function useCardWorkspace({
         if (
           isTargetMinimal &&
           options.ensureClockCard &&
-          !next.some((c) => c.pluginTypeId === "desktop-clock")
+          !next.some((card) => card.pluginTypeId === "desktop-clock")
         ) {
           const clockFrame = computeGridFrame(vp, options.safeInsets);
           const clockSpan = 6;
@@ -1267,12 +1326,13 @@ export function useCardWorkspace({
         void saveCards(next);
         commitHistorySnapshot(prev, next, "theme_switch", options.prevTheme);
         const maxPage = next
-          .filter((c) => !c.hidden)
-          .reduce((m, c) => Math.max(m, c.desktopLayout.page ?? 0), 0);
+          .filter((card) => !card.hidden)
+          .reduce((max, card) => Math.max(max, card.desktopLayout.page ?? 0), 0);
         return Math.max(1, maxPage + 1);
       }
 
       return handleApplyRecommendedLayout({
+        appearance: targetAppearance,
         preset: targetPreset ?? { kind: "classic-bento" },
         safeInsets: options.safeInsets,
         ensureClockCard: options.ensureClockCard,

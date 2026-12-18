@@ -11,13 +11,16 @@ import {
   arrangeClassicBentoLayout,
   arrangeCompactPagedLayout,
   arrangeMinimalSymmetricLayout,
+  arrangeThemeRecommendedLayout,
   findCrossPageSlot,
   pageLayout,
   paginateItems,
   resolveCardPage,
+  resolveThemeClockHidden,
   shiftCardsAfterPageRemoval,
   splitterSnap,
 } from "../shared/pagination";
+import { resolveThemeAppearance } from "../shared/themeEngine";
 import type { CardInstance } from "../shared/types";
 
 describe("pageLayout", () => {
@@ -338,6 +341,39 @@ describe("arrangeCompactPagedLayout", () => {
     expect(out!.cards.find((c) => c.id === "org")?.desktopLayout.width).toBeGreaterThanOrEqual(448);
   });
 
+  it("经典 Bento 整理卡恢复约 46% 宽，并忽略经典主题不支持的 compact 残留", () => {
+    const vp = { width: 2434, height: 1475 };
+    const appearance = resolveThemeAppearance({
+      id: "classic-b",
+      name: "风格 B · 经典",
+      tokens: {},
+      css: "",
+    });
+    const cards = [
+      mk("org", { xPct: 0.02, yPct: 0.02, width: 624, height: 1040 }, { kind: "plugin", pluginTypeId: "desktop-organizer" }),
+      mk("mail", { xPct: 0.6, yPct: 0.05, width: 368, height: 48 }, { kind: "plugin", pluginTypeId: "mail", appearanceVariant: "compact" }),
+      mk("todo", { xPct: 0.6, yPct: 0.2, width: 368, height: 208 }, { kind: "plugin", pluginTypeId: "todo-list" }),
+      mk("cmd", { xPct: 0.8, yPct: 0.2, width: 368, height: 272 }, { kind: "plugin", pluginTypeId: "quick-commands" }),
+      mk("notes", { xPct: 0.8, yPct: 0.5, width: 304, height: 240 }, { kind: "notes" }),
+    ];
+    const out = arrangeClassicBentoLayout(cards, vp, undefined, appearance);
+    expect(out).not.toBeNull();
+    const org = out!.cards.find((c) => c.id === "org")!;
+    expect(org.desktopLayout.width / vp.width).toBeGreaterThanOrEqual(0.42);
+    expect(org.desktopLayout.width / vp.width).toBeLessThanOrEqual(0.48);
+    const mail = out!.cards.find((c) => c.id === "mail")!;
+    expect(mail.desktopLayout.width).toBeGreaterThanOrEqual(336);
+    expect(mail.desktopLayout.height).toBe(336);
+    // 右侧卡不会在宽屏被压成 4 列：最多 3 个不同列起点
+    const rightX = new Set(
+      out!.cards
+        .filter((c) => c.id !== "org")
+        .map((c) => Math.round(c.desktopLayout.xPct * vp.width)),
+    );
+    expect(rightX.size).toBeGreaterThanOrEqual(2);
+    expect(rightX.size).toBeLessThanOrEqual(3);
+  });
+
   describe("节距栅格布局不变量（尺寸守恒 / 恒定 16px 间距 / 对称边距 / 整数像素 / 幂等）", () => {
     it("1. 尺寸守恒 + 2. 等距 16px + 3. 对称边距 + 4. 整数节距对齐 + 5. 幂等性", () => {
       const vp = { width: 1920, height: 1080 };
@@ -554,6 +590,83 @@ describe("arrangeCompactPagedLayout", () => {
       const res = arrangeCompactPagedLayout([fullWidthOrg], vp);
       expect(res).not.toBeNull();
       expect(res!.cards[0].desktopLayout.col).toBe(0);
+    });
+  });
+
+  describe("主题扩展契约（spineWidth / cardPresets.defaultSize / desktop-clock 显隐）", () => {
+    it("自定义 layoutPreset + perimeter-spine 遵循 spineWidth 与 cardPresets.defaultSize，且不强制隐藏或拉伸第三方卡片", () => {
+      const vp = { width: 1600, height: 900 };
+      const customAppearance = resolveThemeAppearance({
+        id: "third-party-spine",
+        name: "Third Party Spine",
+        tokens: { "--td-text-primary": "#0f172a" },
+        css: "",
+        layoutPreset: { kind: "custom-ring" },
+        workspace: { splitMode: "none" },
+        placement: { strategy: "perimeter-spine", spineWidth: 432 }, // 14 列
+        cardPresets: {
+          "custom-widget": {
+            variant: "compact",
+            defaultSize: { width: 208, height: 144 }, // 7×5
+          },
+        },
+      });
+      const cards: CardInstance[] = [
+        mk("clk", { xPct: 0.7, yPct: 0.1, width: 176, height: 176 }, { kind: "plugin", pluginTypeId: "desktop-clock", hidden: true }),
+        mk("todo", { xPct: 0.7, yPct: 0.3, width: 304, height: 304 }, { kind: "plugin", pluginTypeId: "todo-list" }),
+        mk("cw", { xPct: 0.7, yPct: 0.6, width: 304, height: 240 }, { kind: "plugin", pluginTypeId: "custom-widget" }),
+      ];
+      const res = arrangeThemeRecommendedLayout(cards, vp, undefined, customAppearance);
+      expect(res).not.toBeNull();
+      const outClk = res!.cards.find((c) => c.id === "clk")!;
+      const outTodo = res!.cards.find((c) => c.id === "todo")!;
+      const outCw = res!.cards.find((c) => c.id === "cw")!;
+      expect(outClk.hidden).toBe(false);
+      // 脊线宽度遵循 432px (14 列)，不再写死 368px
+      expect(outTodo.desktopLayout.width).toBe(432);
+      // 第三方插件卡片保留 cardPresets.defaultSize (208×144)
+      expect(outCw.desktopLayout.width).toBe(208);
+      expect(outCw.desktopLayout.height).toBe(144);
+    });
+
+    it("经典流式主题若通过 cardPresets['desktop-clock'].hidden=false 显式启用时钟，不被强制隐藏", () => {
+      const vp = { width: 1600, height: 900 };
+      const customBento = resolveThemeAppearance({
+        id: "bento-with-clock",
+        name: "Bento With Clock",
+        tokens: { "--td-text-primary": "#0f172a" },
+        css: "",
+        layoutPreset: { kind: "classic-bento" },
+        workspace: { splitMode: "organizer-left" },
+        placement: { strategy: "flow-top-left" },
+        cardPresets: {
+          "desktop-clock": {
+            hidden: false,
+            defaultSize: { width: 176, height: 176 },
+          },
+        },
+      });
+      const cards: CardInstance[] = [
+        mk("clk", { xPct: 0.5, yPct: 0.1, width: 176, height: 176 }, { kind: "plugin", pluginTypeId: "desktop-clock", hidden: true }),
+        mk("todo", { xPct: 0.5, yPct: 0.4, width: 304, height: 304 }, { kind: "plugin", pluginTypeId: "todo-list" }),
+      ];
+      const out = arrangeThemeRecommendedLayout(cards, vp, undefined, customBento);
+      expect(out).not.toBeNull();
+      const outClk = out!.cards.find((c) => c.id === "clk")!;
+      expect(outClk.hidden).toBe(false);
+      expect(outClk.desktopLayout.width).toBe(176);
+      expect(outClk.desktopLayout.height).toBe(176);
+
+      // 未配置 desktop-clock 的第三方自定义布局主题：保留卡片当前 hidden 原状，不强制隐藏
+      const neutralCustom = resolveThemeAppearance({
+        id: "neutral-custom",
+        name: "Neutral",
+        tokens: { "--td-text-primary": "#0f172a" },
+        css: "",
+        layoutPreset: { kind: "masonry-custom" },
+      });
+      expect(resolveThemeClockHidden(false, neutralCustom)).toBe(false);
+      expect(resolveThemeClockHidden(true, neutralCustom)).toBe(true);
     });
   });
 });

@@ -289,9 +289,35 @@ export interface ThemeContribution {
   css: string;
 }
 
+/** 主题内引用的工作区布局插件（由宿主原生或 sandbox 布局实现） */
+export interface ThemeWorkspaceLayoutRef {
+  layoutId: string;
+  defaultVariant?: string;
+  config?: Record<string, unknown>;
+}
+
+export interface WorkspaceLayoutVariant {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+/** `contributes.workspaceLayouts[]`：工作区布局贡献项 */
+export interface WorkspaceLayoutContribution {
+  layoutId: string;
+  name: string;
+  description?: string;
+  apiVersion: number;
+  rendering: "native" | "sandbox";
+  entry?: string;
+  variants?: WorkspaceLayoutVariant[];
+  defaultVariant?: string;
+}
+
 export interface PluginContributions {
   themes?: ThemeContribution[];
   cardTypes?: CardTypeContribution[];
+  workspaceLayouts?: WorkspaceLayoutContribution[];
   /** 悬浮球皮肤贡献（一个插件只能带一套） */
   orb?: OrbContribution;
 }
@@ -369,6 +395,14 @@ export interface LayoutHistoryCardSnapshot {
   desktopLayout: DesktopRect;
 }
 
+/** 机械卡栈主题快照：左托架槽位、右侧队列顺序与焦点卡（localStorage 持久化结构） */
+export interface LayoutHistoryMechanicalReelSnapshot {
+  variant: string;
+  trayIds: string[];
+  queueIds: string[];
+  focusId?: string | null;
+}
+
 /** 一条桌面布局历史记录 */
 export interface LayoutHistoryEntry {
   id: string;
@@ -380,6 +414,10 @@ export interface LayoutHistoryEntry {
   /** 记录该布局快照所属的主题 ID 与名称，供切回该主题时按同分辨率优先恢复 */
   themeId?: string;
   themeName?: string;
+  /** 主题工作区布局 ID（如 builtin.mechanical-reel），用于预览/恢复选择正确的布局形态 */
+  themeLayoutId?: string;
+  /** 机械卡栈主题的左右分区/焦点快照；仅该主题快照写入 */
+  mechanicalReel?: LayoutHistoryMechanicalReelSnapshot;
   viewport: {
     width: number;
     height: number;
@@ -388,5 +426,7 @@ export interface LayoutHistoryEntry {
   paneLeftPct?: number;
   /** 快照时刻的页数；旧快照缺省按 1 页处理 */
   pageCount?: number;
+  /** 布局几何版本；经典 Bento 修正后版本 2，旧版本不参与主题切换自动恢复 */
+  layoutVersion?: number;
   cards: LayoutHistoryCardSnapshot[];
 }

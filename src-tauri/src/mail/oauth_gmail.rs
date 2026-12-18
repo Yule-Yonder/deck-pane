@@ -312,7 +312,10 @@ fn format_reqwest_proxy_url(proxy_ep: &crate::mail::proxy::ProxyEndpoint) -> Str
         crate::mail::proxy::ProxyKind::HttpConnect => "http",
         crate::mail::proxy::ProxyKind::Socks5 => "socks5h",
     };
-    let trimmed = proxy_ep.host.trim().trim_matches(|ch| ch == '[' || ch == ']');
+    let trimmed = proxy_ep
+        .host
+        .trim()
+        .trim_matches(|ch| ch == '[' || ch == ']');
     if trimmed.contains(':') {
         format!("{scheme}://[{trimmed}]:{}", proxy_ep.port)
     } else {

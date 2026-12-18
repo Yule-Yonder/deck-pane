@@ -12,10 +12,72 @@ import type {
 } from "./types";
 
 export const MAX_LAYOUT_HISTORY = 20;
+/** 经典 Bento 比例/装箱修复后的布局版本；主题切换自动恢复只接受该版本及以上的快照。 */
+export const LAYOUT_HISTORY_LAYOUT_VERSION = 2;
 /** 连续手拖/缩放合并窗口（ms）：窗口期内的连贯调整仅保留进入本轮调整前的那一次快照 */
 export const MANUAL_MERGE_WINDOW_MS = 8000;
 /** 认定布局发生有效变化的最小像素位移/尺寸变化阈值 */
 const MIN_PIXEL_CHANGE = 8;
+
+const MECHANICAL_REEL_LAYOUT_KEY = "td_mechanical_reel_layout_v1";
+const MECHANICAL_REEL_FOCUS_KEY = "td_mechanical_reel_focus";
+const MECHANICAL_REEL_VARIANT_KEY = "td_mechanical_reel_variant";
+const MECHANICAL_TRAY_CAPACITY = 3;
+
+/** 读取机械卡栈主题当前的左右分区/焦点（localStorage 与桌面窗口共享） */
+function readMechanicalReelSnapshot(
+  cards: CardInstance[],
+  theme?: LayoutHistoryThemeMeta,
+): NonNullable<LayoutHistoryEntry["mechanicalReel"]> | undefined {
+  const isMechanical =
+    theme?.layoutId === "builtin.mechanical-reel" || theme?.id === "mechanical-reel";
+  if (!isMechanical) return undefined;
+  const visibleIds = cards.filter((card) => !card.hidden).map((card) => card.id);
+  const visibleSet = new Set(visibleIds);
+  let storedTray: string[] = [];
+  let storedQueue: string[] = [];
+  let focusId: string | null = null;
+  let variant = "cardstack";
+  try {
+    const raw = window.localStorage.getItem(MECHANICAL_REEL_LAYOUT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tray?: unknown; queue?: unknown };
+      if (Array.isArray(parsed.tray)) {
+        storedTray = parsed.tray.filter((id): id is string => typeof id === "string");
+      }
+      if (Array.isArray(parsed.queue)) {
+        storedQueue = parsed.queue.filter((id): id is string => typeof id === "string");
+      }
+    }
+    const storedFocus = window.localStorage.getItem(MECHANICAL_REEL_FOCUS_KEY);
+    if (storedFocus) focusId = storedFocus;
+    const storedVariant = window.localStorage.getItem(MECHANICAL_REEL_VARIANT_KEY);
+    if (storedVariant) variant = storedVariant;
+  } catch {
+    // localStorage 不可用时按可见卡片顺序重建
+  }
+  const seen = new Set<string>();
+  const trayIds: string[] = [];
+  for (const id of storedTray) {
+    if (!visibleSet.has(id) || seen.has(id) || trayIds.length >= MECHANICAL_TRAY_CAPACITY) {
+      continue;
+    }
+    trayIds.push(id);
+    seen.add(id);
+  }
+  const queueIds: string[] = [];
+  for (const id of [...storedQueue, ...visibleIds]) {
+    if (!visibleSet.has(id) || seen.has(id)) continue;
+    queueIds.push(id);
+    seen.add(id);
+  }
+  return {
+    variant,
+    trayIds,
+    queueIds,
+    focusId: focusId && visibleSet.has(focusId) ? focusId : (queueIds[0] ?? null),
+  };
+}
 
 const REASON_LABEL: Record<LayoutHistoryReason, string> = {
   manual_drag: "手动拖拽前",
@@ -31,6 +93,8 @@ const REASON_LABEL: Record<LayoutHistoryReason, string> = {
 export interface LayoutHistoryThemeMeta {
   id: string;
   name?: string;
+  /** 主题工作区布局 ID（如 builtin.mechanical-reel） */
+  layoutId?: string;
 }
 
 export interface RecordSnapshotInput {
@@ -197,6 +261,7 @@ export function createLayoutSnapshotEntry(
     paneLeftPct: vpWidth > 0 ? leftWidth / vpWidth : 0,
     pageCount: Math.max(explicitPages, maxPageIndex + 1, 1),
   };
+  const mechanicalReel = readMechanicalReelSnapshot(cards, theme);
   return {
     id: `lh-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
     createdAt: iso,
@@ -204,12 +269,15 @@ export function createLayoutSnapshotEntry(
     reason,
     label: REASON_LABEL[reason],
     ...(theme?.id ? { themeId: theme.id, themeName: theme.name } : {}),
+    ...(theme?.layoutId ? { themeLayoutId: theme.layoutId } : {}),
+    ...(mechanicalReel ? { mechanicalReel } : {}),
     viewport: {
       width: Math.max(Math.round(viewport.width), 1),
       height: Math.max(Math.round(viewport.height), 1),
     },
     paneLeftPct: meta.paneLeftPct,
     pageCount: meta.pageCount,
+    layoutVersion: LAYOUT_HISTORY_LAYOUT_VERSION,
     cards: cards.map((card) => ({
       cardId: card.id,
       title: card.title,
@@ -335,7 +403,8 @@ export function appendLayoutHistorySnapshot({
 }
 
 /**
- * 按「主题 + 分辨率」检索最近一条匹配的布局历史快照（优先精确匹配宽高，其次 16px 内 DPI/任务栏微差匹配）。
+ * 查找指定主题 + 分辨率最近一次布局快照。
+ * 主题切换时优先恢复该主题自己的历史构图，而不是每次重新套用推荐布局。
  */
 export function findLatestSnapshotForThemeViewport(
   history: readonly LayoutHistoryEntry[],
@@ -351,6 +420,7 @@ export function findLatestSnapshotForThemeViewport(
   const exact = history.find(
     (entry) =>
       entry.themeId === themeId &&
+      (entry.layoutVersion ?? 1) >= LAYOUT_HISTORY_LAYOUT_VERSION &&
       entry.viewport?.width === vpW &&
       entry.viewport?.height === vpH,
   );
@@ -362,6 +432,7 @@ export function findLatestSnapshotForThemeViewport(
     history.find(
       (entry) =>
         entry.themeId === themeId &&
+        (entry.layoutVersion ?? 1) >= LAYOUT_HISTORY_LAYOUT_VERSION &&
         entry.viewport &&
         Math.abs(entry.viewport.width - vpW) <= 16 &&
         Math.abs(entry.viewport.height - vpH) <= 16,

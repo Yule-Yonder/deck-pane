@@ -2378,7 +2378,10 @@ mod tests {
         db.sync_messages_in_folder(
             "acc-a",
             "inbox",
-            &[message(2, 1_700_000_100, false), message(3, 1_700_000_200, false)],
+            &[
+                message(2, 1_700_000_100, false),
+                message(3, 1_700_000_200, false),
+            ],
             2,
         )
         .unwrap();

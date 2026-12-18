@@ -84,10 +84,7 @@ pub fn build(message: &OutgoingMessage) -> Result<Vec<u8>, String> {
 /// 组装完整的 MIME 报文（不含 SMTP 的点转义，由传输层负责）：
 /// - `include_bcc = false`：用于 SMTP（Bcc 仅放信封 `RCPT TO`，绝不写入报文头）；
 /// - `include_bcc = true`：用于无独立信封参数的 REST API（如 Gmail API，服务端会按头投递并在发出前剥离 Bcc）。
-pub fn build_with_options(
-    message: &OutgoingMessage,
-    include_bcc: bool,
-) -> Result<Vec<u8>, String> {
+pub fn build_with_options(message: &OutgoingMessage, include_bcc: bool) -> Result<Vec<u8>, String> {
     validate_message(message)?;
 
     let total_attachment: usize = message

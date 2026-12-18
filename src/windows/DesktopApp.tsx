@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CardContent } from "../components/CardContent";
+import { MechanicalReelStage } from "../components/MechanicalReelStage";
 
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
@@ -473,6 +474,8 @@ export function DesktopApp() {
     scheduleReport();
 
     window.addEventListener("resize", scheduleReport);
+    const onResyncHitRegions = () => scheduleReport();
+    window.addEventListener("td:resync-hit-regions", onResyncHitRegions);
 
 
 
@@ -543,6 +546,7 @@ export function DesktopApp() {
       }
 
       window.removeEventListener("resize", scheduleReport);
+      window.removeEventListener("td:resync-hit-regions", onResyncHitRegions);
 
       observer.disconnect();
 
@@ -610,6 +614,8 @@ export function DesktopApp() {
     () => resolveThemeAppearance(activeTheme),
     [activeTheme],
   );
+  const mechanicalLayout =
+    themeAppearance.workspace.layout?.layoutId === "builtin.mechanical-reel";
   const effectiveChrome = useMemo(
     () => resolveEffectiveDesktopChrome(settings.desktopChromeMode, activeTheme),
     [settings.desktopChromeMode, activeTheme],
@@ -1848,6 +1854,7 @@ export function DesktopApp() {
   const handleAlignDesktopCompact = useCallback(() => {
     setLeftPaneWidth(0);
     const arrangedCount = handleArrangeLayoutOnly({
+      appearance: themeAppearance,
       preset: themeAppearance.layoutPreset,
       safeInsets: desktopSafeInsets,
     });
@@ -1861,10 +1868,10 @@ export function DesktopApp() {
     desktopSafeInsets,
     goToPage,
     handleArrangeLayoutOnly,
-    themeAppearance.layoutPreset,
+    themeAppearance,
   ]);
 
-  // 主动恢复推荐尺寸与布局：按当前主题固定栅格预设重置卡片大小并重排
+  // 主动恢复推荐尺寸与布局：按当前主题外观规格与固定栅格预设重置卡片大小并重排
   const handleResetRecommendedSizes = useCallback(() => {
     setLeftPaneWidth(0);
     const hasClockTemplate = plugins.some(
@@ -1875,6 +1882,7 @@ export function DesktopApp() {
         ),
     );
     const arrangedCount = handleApplyRecommendedLayout({
+      appearance: themeAppearance,
       preset: themeAppearance.layoutPreset,
       safeInsets: desktopSafeInsets,
       ensureClockCard: hasClockTemplate,
@@ -1891,7 +1899,7 @@ export function DesktopApp() {
     handleApplyRecommendedLayout,
     plugins,
     settings.enabledPlugins,
-    themeAppearance.layoutPreset,
+    themeAppearance,
   ]);
 
   const hasArmedThemeSwitchRef = useRef(false);
@@ -1920,7 +1928,11 @@ export function DesktopApp() {
         ),
     );
     const arrangedCount = handleSwitchThemeLayout({
-      prevTheme: { id: prevTheme.id, name: prevTheme.name },
+      prevTheme: {
+        id: prevTheme.id,
+        name: prevTheme.name,
+        layoutId: prevTheme.workspace?.layout?.layoutId,
+      },
       nextTheme: activeTheme,
       safeInsets: desktopSafeInsets,
       ensureClockCard: hasClockTemplate,
@@ -2305,6 +2317,33 @@ export function DesktopApp() {
       )}
 
       <TodoSourcesProvider cards={cards}>
+        {mechanicalLayout ? (
+          <MechanicalReelStage
+            cards={cards}
+            viewportWidth={viewportWidth}
+            viewportHeight={viewportHeight}
+            plugins={plugins}
+            enabledPluginIds={settings.enabledPlugins}
+            dockEdge={settings.dockEdge}
+            themeTokens={runtimeThemeTokens}
+            layoutLocked={settings.layoutLocked}
+            singleClickOpen={Boolean(settings.singleClickOpen)}
+            onOpenSettings={() => void openSettingsWindow()}
+            onCycleTheme={handleCycleTheme}
+            onOpenGallery={() => setGalleryOpen(true)}
+            newCardDialogOpen={galleryOpen}
+            onSplitOrganizer={handleSplitOrganizer}
+            onUpdateCard={(updated) => {
+              const source = cards.find((item) => item.id === updated.id);
+              handleUpdateCard({
+                ...updated,
+                desktopLayout: source?.desktopLayout ?? updated.desktopLayout,
+              });
+            }}
+            onUpdateLayout={handlePagedUpdateLayout}
+            onDeleteCard={handleDeleteCard}
+          />
+        ) : (
         <CardLayerProvider value={cardLayerValue}>
           {/* 右栏分页裁剪视口：像素级 GPU translate3d 连续滑轨 + 首屏懒挂载访问即保活，快滚零重挂载、零回流卡顿 */}
           <div
@@ -2408,6 +2447,7 @@ export function DesktopApp() {
               </button>
             )}
         </CardLayerProvider>
+        )}
       </TodoSourcesProvider>
 
 
@@ -2528,7 +2568,7 @@ export function DesktopApp() {
 
 
 
-      {effectiveChrome === "bottom-dock" ? (
+      {!mechanicalLayout && (effectiveChrome === "bottom-dock" ? (
         <BottomCapsuleDock
           currentPage={currentPage}
           pageCount={pagedLayout.pageCount}
@@ -2610,7 +2650,7 @@ export function DesktopApp() {
           onToggleHideAllCards={() => setAllCardsHidden((prev) => !prev)}
           onOpenSettings={() => void openSettingsWindow()}
         />
-      )}
+      ))}
 
 
 
