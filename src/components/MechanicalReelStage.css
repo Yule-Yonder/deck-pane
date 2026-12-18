@@ -1521,3 +1521,188 @@
   opacity: 0.74;
   transition: filter 0.16s ease, opacity 0.16s ease;
 }
+
+/* ---------- 交互过渡动效（与动效原型一致） ---------- */
+.mechanical-reel {
+  --mr-dur-in: 180ms;
+  --mr-dur-out: 130ms;
+  --mr-dur-fast: 130ms;
+  --mr-dur-search: 160ms;
+  --mr-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --mr-ease-in: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* 管理浮层：按钮锚点展开 / 退场淡出 */
+.mechanical-reel .mr-card-panel {
+  animation: mr-panel-in var(--mr-dur-in) var(--mr-ease-out) both;
+}
+.mechanical-reel .mr-card-panel[data-kind$="-left"] {
+  transform-origin: 0 28%;
+}
+.mechanical-reel .mr-card-panel[data-kind$="-right"] {
+  transform-origin: 100% 28%;
+}
+.mechanical-reel .mr-card-panel.is-closing {
+  animation: mr-panel-out var(--mr-dur-out) var(--mr-ease-in) both;
+  pointer-events: none;
+}
+@keyframes mr-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes mr-panel-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.965);
+  }
+}
+
+/* 横杆按钮 ↔ 搜索框：淡出缩小 / 淡入上浮 */
+.mechanical-reel .mr-beam-controls {
+  transition: opacity var(--mr-dur-search) var(--mr-ease-out),
+    transform var(--mr-dur-search) var(--mr-ease-out);
+}
+.mechanical-reel .mr-beam-controls.is-hidden {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.86);
+  pointer-events: none;
+}
+.mechanical-reel .mr-beam-controls.is-hidden .mr-mech-btn {
+  pointer-events: none;
+}
+.mechanical-reel .mr-search-wrap {
+  opacity: 0;
+  transform: translateY(5px) scale(0.97);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--mr-dur-out) var(--mr-ease-in),
+    transform var(--mr-dur-out) var(--mr-ease-in),
+    visibility 0s linear var(--mr-dur-out);
+}
+.mechanical-reel .mr-search-wrap.is-open {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  transition: opacity var(--mr-dur-search) var(--mr-ease-out),
+    transform var(--mr-dur-search) var(--mr-ease-out),
+    visibility 0s linear 0s;
+}
+.mechanical-reel .mr-search-wrap:not(.is-open) .mr-search,
+.mechanical-reel .mr-search-wrap:not(.is-open) .mr-search-results {
+  pointer-events: none;
+}
+.mechanical-reel .mr-search-results {
+  animation: mr-results-in var(--mr-dur-fast) var(--mr-ease-out) backwards;
+}
+@keyframes mr-results-in {
+  from {
+    opacity: 0;
+    translate: 0 -5px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+/* 卡片入场 / 隐藏删除退场 */
+.mechanical-reel .mr-tray-text-card {
+  animation: mr-card-enter var(--mr-dur-in) var(--mr-ease-out) backwards;
+}
+.mechanical-reel .mr-slot-card {
+  animation: mr-slot-enter var(--mr-dur-in) var(--mr-ease-out) backwards;
+}
+@keyframes mr-card-enter {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes mr-slot-enter {
+  from {
+    translate: 0 12px;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+.mechanical-reel .mr-tray-text-card.is-leaving,
+.mechanical-reel .mr-slot-card.is-leaving {
+  animation: mr-card-leave var(--mr-dur-out) var(--mr-ease-in) both;
+  pointer-events: none;
+}
+@keyframes mr-card-leave {
+  from {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    translate: 0 -6px;
+    scale: 0.96;
+  }
+}
+
+/* 放大预览：淡入放大 / 关闭淡出 */
+.mechanical-reel .mr-hover-preview {
+  animation: mr-hover-preview-in var(--mr-dur-in) var(--mr-ease-out) both;
+}
+.mechanical-reel .mr-hover-preview.is-closing {
+  animation: mr-hover-preview-out var(--mr-dur-out) var(--mr-ease-in) both;
+  pointer-events: none;
+}
+@keyframes mr-hover-preview-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.965);
+  }
+}
+
+/* 机械按钮与浮层行按压反馈 */
+.mechanical-reel .mr-mech-btn {
+  transition: filter var(--mr-dur-fast) ease, box-shadow var(--mr-dur-fast) ease,
+    scale var(--mr-dur-fast) var(--mr-ease-out);
+}
+.mechanical-reel .mr-mech-btn:hover:not(:disabled) {
+  scale: 1.03;
+}
+.mechanical-reel .mr-mech-btn:active:not(:disabled) {
+  scale: 0.94;
+}
+.mechanical-reel .mr-panel-row {
+  transition: background var(--mr-dur-fast) ease, border-color var(--mr-dur-fast) ease;
+}
+.mechanical-reel .mr-panel-btn {
+  transition: transform var(--mr-dur-fast) var(--mr-ease-out), filter var(--mr-dur-fast) ease;
+}
+.mechanical-reel .mr-panel-btn:active {
+  transform: scale(0.94);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mechanical-reel {
+    --mr-dur-in: 1ms;
+    --mr-dur-out: 1ms;
+    --mr-dur-fast: 1ms;
+    --mr-dur-search: 1ms;
+  }
+}

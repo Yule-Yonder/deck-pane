@@ -576,7 +576,6 @@ export interface MechanicalReelStageProps {
   onUpdateCard?: (next: CardInstance) => void;
   onUpdateLayout?: (cardId: string, layout: DesktopRect, persist: boolean) => void;
   onDeleteCard?: (cardId: string) => void;
-  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
 }
 
 export function MechanicalReelStage({
@@ -598,7 +597,6 @@ export function MechanicalReelStage({
   onUpdateCard,
   onUpdateLayout,
   onDeleteCard,
-  onSplitOrganizer,
 }: MechanicalReelStageProps) {
   const [variant, setVariant] = useState<MechanicalReelVariant>(() => {
     if (initialVariant === DEFAULT_VARIANT) return DEFAULT_VARIANT;
@@ -618,6 +616,7 @@ export function MechanicalReelStage({
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [cardPanel, setCardPanel] = useState<MechanicalPanelKind | null>(null);
+  const [panelClosing, setPanelClosing] = useState(false);
   const [panelSlot, setPanelSlot] = useState(2);
   const [pendingNewCard, setPendingNewCard] = useState<{
     destination: "left" | "right";
@@ -633,6 +632,13 @@ export function MechanicalReelStage({
     cardId: string;
     source: "stack" | "tray";
   } | null>(null);
+  // 关闭中的预览保留短暂用于淡出动画；逻辑上的预览状态仍以 hoverPreview=null 为准
+  const [closingPreview, setClosingPreview] = useState<{
+    cardId: string;
+    source: "stack" | "tray";
+  } | null>(null);
+  // 隐藏/删除卡片的退出动画：先在原区域淡出，延迟后再提交布局/数据
+  const [leavingCardIds, setLeavingCardIds] = useState<string[]>([]);
   // 预览打开期间覆盖“源卡 ↔ 放大预览”包围盒的临时命中走廊（仅供 Tauri 命中区上报，不接收事件）
   const [hoverCorridorRect, setHoverCorridorRect] = useState<{
     left: number;
@@ -645,6 +651,8 @@ export function MechanicalReelStage({
   searchOpenRef.current = searchOpen;
   const cardPanelRef = useRef<MechanicalPanelKind | null>(null);
   cardPanelRef.current = cardPanel;
+  const panelClosingRef = useRef(false);
+  panelClosingRef.current = panelClosing;
   const pendingNewCardRef = useRef<typeof pendingNewCard>(null);
   pendingNewCardRef.current = pendingNewCard;
   const previousCardIdsRef = useRef<Set<string>>(new Set(cards.map((card) => card.id)));
@@ -657,6 +665,9 @@ export function MechanicalReelStage({
   const dragStateRef = useRef(false);
   dragStateRef.current = Boolean(dragState);
   const closePreviewTimerRef = useRef<number | null>(null);
+  const panelCloseTimerRef = useRef<number | null>(null);
+  const previewExitTimerRef = useRef<number | null>(null);
+  const leavingTimersRef = useRef<Map<string, number>>(new Map());
   const hoverPreviewRef = useRef(hoverPreview);
   hoverPreviewRef.current = hoverPreview;
   // 预览内卡片弹窗（笔记编辑/保险箱/邮箱等）打开时保持预览不被自动关闭
@@ -674,11 +685,37 @@ export function MechanicalReelStage({
     }
   }, []);
 
-  const clearHoverPreview = useCallback(() => {
+  const clearHoverPreview = useCallback((force = false) => {
+    // 放大预览内打开二级弹窗或右键菜单时保持预览，直到用户关闭它们
+    if (!force && (previewModalOpenRef.current || isDeckContextMenuOpen())) {
+      return;
+    }
     cancelClosePreview();
     previewModalOpenRef.current = false;
+    const current = hoverPreviewRef.current;
+    if (current) {
+      // 保留一个短暂的不可交互副本播放退出淡出；逻辑状态立即清空，避免延长走廊/命中区/预览交互
+      setClosingPreview(current);
+      if (previewExitTimerRef.current !== null) {
+        window.clearTimeout(previewExitTimerRef.current);
+      }
+      previewExitTimerRef.current = window.setTimeout(() => {
+        previewExitTimerRef.current = null;
+        setClosingPreview(null);
+      }, 150);
+    }
     setHoverPreview(null);
   }, [cancelClosePreview]);
+
+  // 新预览打开时立刻清掉仍在淡出的旧预览副本，避免叠影
+  useEffect(() => {
+    if (!hoverPreview) return;
+    if (previewExitTimerRef.current !== null) {
+      window.clearTimeout(previewExitTimerRef.current);
+      previewExitTimerRef.current = null;
+    }
+    setClosingPreview(null);
+  }, [hoverPreview]);
 
   // 机械按钮：进入时立即收起 hover 放大预览并抑制重开，确保按钮从预览态可直接点击
   const handleMechButtonPointerEnter = useCallback(() => {
@@ -691,19 +728,35 @@ export function MechanicalReelStage({
   }, []);
 
   const closeCardPanel = useCallback(() => {
-    setCardPanel(null);
+    if (!cardPanelRef.current) return;
+    if (panelCloseTimerRef.current !== null) return;
+    setPanelClosing(true);
+    panelCloseTimerRef.current = window.setTimeout(() => {
+      panelCloseTimerRef.current = null;
+      setCardPanel(null);
+      setPanelClosing(false);
+    }, 150);
   }, []);
 
   const openCardPanel = useCallback(
     (kind: MechanicalPanelKind) => {
       clearHoverPreview();
+      if (cardPanelRef.current === kind && !panelClosingRef.current) {
+        closeCardPanel();
+        return;
+      }
+      if (panelCloseTimerRef.current !== null) {
+        window.clearTimeout(panelCloseTimerRef.current);
+        panelCloseTimerRef.current = null;
+      }
+      setPanelClosing(false);
       setSearchOpen(false);
       setQuery("");
       setActiveSearchIndex(0);
       setPanelSlot(2);
-      setCardPanel((current) => (current === kind ? null : kind));
+      setCardPanel(kind);
     },
-    [clearHoverPreview],
+    [clearHoverPreview, closeCardPanel],
   );
 
   const closeSearch = useCallback(() => {
@@ -714,7 +767,12 @@ export function MechanicalReelStage({
   }, []);
 
   const openSearch = useCallback(() => {
+    if (panelCloseTimerRef.current !== null) {
+      window.clearTimeout(panelCloseTimerRef.current);
+      panelCloseTimerRef.current = null;
+    }
     setCardPanel(null);
+    setPanelClosing(false);
     setSearchOpen(true);
   }, []);
 
@@ -732,16 +790,16 @@ export function MechanicalReelStage({
       const target = event.target as Element | null;
       if (target?.closest?.(".mr-card-panel")) return;
       if (target?.closest?.("[data-panel-trigger]")) return;
-      setCardPanel(null);
+      closeCardPanel();
     };
-    const onBlur = () => setCardPanel(null);
+    const onBlur = () => closeCardPanel();
     window.addEventListener("pointerdown", onDown, true);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("pointerdown", onDown, true);
       window.removeEventListener("blur", onBlur);
     };
-  }, [cardPanel]);
+  }, [cardPanel, closeCardPanel]);
 
   useEffect(() => {
     if (!searchOpen) return undefined;
@@ -767,10 +825,10 @@ export function MechanicalReelStage({
       closePreviewTimerRef.current = window.setTimeout(() => {
         closePreviewTimerRef.current = null;
         if (previewModalOpenRef.current || isDeckContextMenuOpen()) return;
-        setHoverPreview(null);
+        clearHoverPreview();
       }, delay);
     },
-    [],
+    [clearHoverPreview],
   );
 
   // hover 完整卡预览：焦点切换/开始拖拽/卸载时立即收起并清理定时器，避免浮层残留或遮挡轮转
@@ -786,6 +844,16 @@ export function MechanicalReelStage({
         window.clearTimeout(closePreviewTimerRef.current);
         closePreviewTimerRef.current = null;
       }
+      if (previewExitTimerRef.current !== null) {
+        window.clearTimeout(previewExitTimerRef.current);
+        previewExitTimerRef.current = null;
+      }
+      if (panelCloseTimerRef.current !== null) {
+        window.clearTimeout(panelCloseTimerRef.current);
+        panelCloseTimerRef.current = null;
+      }
+      leavingTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+      leavingTimersRef.current.clear();
     },
     [],
   );
@@ -853,7 +921,15 @@ export function MechanicalReelStage({
         cancelClosePreview();
         return;
       }
-      const cardEl = target?.closest?.(".mr-slot-card, .mr-tray-text-card") as HTMLElement | null;
+      const candidateEl = target?.closest?.(
+        ".mr-slot-card, .mr-tray-text-card",
+      ) as HTMLElement | null;
+      // 右侧卡栈只允许焦点（中间）卡触发放大预览；相邻/远端模糊卡只参与点击换焦点
+      const cardEl =
+        candidateEl?.classList.contains("mr-slot-card") &&
+        !candidateEl.classList.contains("focus")
+          ? null
+          : candidateEl;
       const cardId = cardEl?.dataset?.cardId;
       if (cardEl && cardId && cardEl.closest(".mr-stage")) {
         cancelClosePreview();
@@ -910,7 +986,7 @@ export function MechanicalReelStage({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (cardPanelRef.current) {
-        if (event.key === "Escape") setCardPanel(null);
+        if (event.key === "Escape") closeCardPanel();
         return;
       }
       if (searchOpenRef.current) return;
@@ -939,16 +1015,23 @@ export function MechanicalReelStage({
     window.addEventListener("blur", onWindowBlur);
     document.addEventListener("pointerleave", onDocumentPointerLeave);
     document.addEventListener("mouseout", onMouseOut);
-    document.addEventListener("visibilitychange", clearHoverPreview);
+    const onVisibilityChange = () => clearHoverPreview();
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onWindowBlur);
       document.removeEventListener("pointerleave", onDocumentPointerLeave);
       document.removeEventListener("mouseout", onMouseOut);
-      document.removeEventListener("visibilitychange", clearHoverPreview);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [variant, cancelClosePreview, clearHoverPreview, scheduleClosePreview]);
+  }, [
+    variant,
+    cancelClosePreview,
+    clearHoverPreview,
+    scheduleClosePreview,
+    closeCardPanel,
+  ]);
 
   const layout = useMemo(() => resolveLayout(cards, storedLayout), [cards, storedLayout]);
   const queue = layout.queue;
@@ -1116,6 +1199,9 @@ export function MechanicalReelStage({
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (cardPanelRef.current || searchOpenRef.current) {
+        return;
+      }
+      if (previewModalOpenRef.current || isDeckContextMenuOpen()) {
         return;
       }
       if (
@@ -1391,23 +1477,42 @@ export function MechanicalReelStage({
     closeCardPanel();
   };
 
+  // 隐藏/删除先播放 150ms 退出淡出，再提交布局/卡片数据
+  const leaveCardThen = (cardId: string, done: () => void) => {
+    setLeavingCardIds((prev) => (prev.includes(cardId) ? prev : [...prev, cardId]));
+    const existing = leavingTimersRef.current.get(cardId);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+    }
+    const timer = window.setTimeout(() => {
+      leavingTimersRef.current.delete(cardId);
+      setLeavingCardIds((prev) => prev.filter((id) => id !== cardId));
+      done();
+    }, 150);
+    leavingTimersRef.current.set(cardId, timer);
+  };
+
   const handleHideCard = (cardId: string) => {
     const card = cards.find((item) => item.id === cardId);
     if (!card) return;
-    commitLayout(
-      layout.trayIds.filter((id) => id !== cardId),
-      layout.queueIds.filter((id) => id !== cardId),
-    );
-    onUpdateCard?.({ ...card, hidden: true });
+    leaveCardThen(cardId, () => {
+      commitLayout(
+        layout.trayIds.filter((id) => id !== cardId),
+        layout.queueIds.filter((id) => id !== cardId),
+      );
+      onUpdateCard?.({ ...card, hidden: true });
+    });
     closeCardPanel();
   };
 
   const handleDeleteCard = (cardId: string) => {
-    commitLayout(
-      layout.trayIds.filter((id) => id !== cardId),
-      layout.queueIds.filter((id) => id !== cardId),
-    );
-    onDeleteCard?.(cardId);
+    leaveCardThen(cardId, () => {
+      commitLayout(
+        layout.trayIds.filter((id) => id !== cardId),
+        layout.queueIds.filter((id) => id !== cardId),
+      );
+      onDeleteCard?.(cardId);
+    });
     closeCardPanel();
   };
 
@@ -1516,19 +1621,20 @@ export function MechanicalReelStage({
   );
 
   // hover 完整卡浮层：用宿主真实卡片组件按卡片类型尺寸渲染在金边瓷卡框中
-  const hoverPreviewModel = useMemo(() => {
-    if (variant !== "cardstack" || !hoverPreview || dragState) return null;
-    const card = layout.byId.get(hoverPreview.cardId);
+  const buildHoverPreviewModel = useCallback(
+    (preview: { cardId: string; source: "stack" | "tray" } | null) => {
+    if (variant !== "cardstack" || !preview) return null;
+    const card = layout.byId.get(preview.cardId);
     if (!card) return null;
     let centerX = STAGE_CENTER_X;
     let centerY = STAGE_CENTER_Y;
-    if (hoverPreview.source === "stack") {
-      if (!visibleEntries.some(({ entry }) => entry.card.id === hoverPreview.cardId)) return null;
+    if (preview.source === "stack") {
+      if (!visibleEntries.some(({ entry }) => entry.card.id === preview.cardId)) return null;
       // 右卡栈任意卡片的放大预览统一显示在舞台正中央（同一中心点，不随原槽位偏移）
       centerX = STAGE_CENTER_X;
       centerY = STAGE_CENTER_Y;
     } else {
-      const slotIndex = layout.trayCards.findIndex((item) => item.id === hoverPreview.cardId);
+      const slotIndex = layout.trayCards.findIndex((item) => item.id === preview.cardId);
       if (slotIndex < 0) return null;
       const slot = traySlotGeom[slotIndex] ?? CARDSTACK_SLOT_GEOM[0];
       centerX = slot.left + slot.width / 2;
@@ -1536,12 +1642,23 @@ export function MechanicalReelStage({
     }
     const { width, height } = hoverPreviewSize(card);
     // 托架卡预览靠近左侧（托架右缘）显示；右卡栈卡预览统一在舞台中央
-    let left = hoverPreview.source === "tray" ? 520 : centerX - width / 2;
+    let left = preview.source === "tray" ? 520 : centerX - width / 2;
     let top = centerY - height / 2;
     left = Math.max(10, Math.min(STAGE_WIDTH - 10 - width, left));
     top = Math.max(10, Math.min(STAGE_HEIGHT - 10 - height, top));
     return { card, width, height, left, top };
-  }, [variant, hoverPreview, dragState, layout, visibleEntries, traySlotGeom]);
+    },
+    [variant, layout, visibleEntries, traySlotGeom],
+  );
+  const hoverPreviewModel = useMemo(
+    () => (dragState ? null : buildHoverPreviewModel(hoverPreview)),
+    [buildHoverPreviewModel, hoverPreview, dragState],
+  );
+  // 关闭中的预览副本：不参与命中区/交互，只用于淡出动画
+  const closingPreviewModel = useMemo(
+    () => (hoverPreviewModel ? null : buildHoverPreviewModel(closingPreview)),
+    [buildHoverPreviewModel, closingPreview, hoverPreviewModel],
+  );
 
   // 预览打开时计算“源卡 ↔ 放大预览”包围盒（设计坐标），交给临时命中走廊上报给桌面层，
   // 让真实鼠标跨过右卡栈与居中预览之间的空白间隙时窗口不切换为穿透、WebView 能持续收到 pointermove。
@@ -1690,7 +1807,7 @@ export function MechanicalReelStage({
               return (
                 <article
                   key={entry.key}
-                  className={`mr-slot-card ${cls}${isMatch ? " is-search-match" : ""}${highlightKey === entry.key ? " is-highlight" : ""}${dragState?.cardId === entry.key ? " is-dragging" : ""}${dropTarget === entry.key ? " is-drop-target" : ""}`}
+                  className={`mr-slot-card ${cls}${isMatch ? " is-search-match" : ""}${highlightKey === entry.key ? " is-highlight" : ""}${dragState?.cardId === entry.key ? " is-dragging" : ""}${dropTarget === entry.key ? " is-drop-target" : ""}${leavingCardIds.includes(entry.card.id) ? " is-leaving" : ""}`}
                   data-card-id={entry.card.id}
                   data-rel={rel}
                   data-hit-region="card"
@@ -1700,10 +1817,14 @@ export function MechanicalReelStage({
                   aria-label={lite.title}
                   style={{ transform }}
                   onPointerEnter={() => {
-                    if (variant === "cardstack") showHoverPreview(entry.card.id, "stack");
+                    if (variant === "cardstack" && isFocus) {
+                      showHoverPreview(entry.card.id, "stack");
+                    }
                   }}
                   onPointerLeave={() => {
-                    if (variant === "cardstack") scheduleCloseForCard(entry.card.id, "stack");
+                    if (variant === "cardstack" && isFocus) {
+                      scheduleCloseForCard(entry.card.id, "stack");
+                    }
                   }}
                   onDragStart={(event) => handleWheelDragStart(entry.key, event, isFocus)}
                   onDragEnd={endDrag}
@@ -1891,7 +2012,7 @@ export function MechanicalReelStage({
                   onDrop={(event) => handleTraySlotDrop(slot, event)}
                 >
                   <article
-                    className={`mr-tray-text-card${trayMatch ? " is-search-match" : ""}${highlightKey === card.id ? " is-highlight" : ""}${dragState?.cardId === card.id ? " is-dragging" : ""}`}
+                    className={`mr-tray-text-card${trayMatch ? " is-search-match" : ""}${highlightKey === card.id ? " is-highlight" : ""}${dragState?.cardId === card.id ? " is-dragging" : ""}${leavingCardIds.includes(card.id) ? " is-leaving" : ""}`}
                     data-card-id={card.id}
                     data-hit-region="card"
                     role="button"
@@ -1975,13 +2096,17 @@ export function MechanicalReelStage({
           </div>
         </section>
 
-        {!searchOpen && (
-          <div className="mr-beam-controls" aria-label="横杆机械按钮">
+        <div
+          className={`mr-beam-controls${searchOpen ? " is-hidden" : ""}`}
+          aria-label="横杆机械按钮"
+          aria-hidden={searchOpen ? true : undefined}
+        >
             <button
               type="button"
               className="mr-mech-btn mr-mech-btn--beam"
               data-search-trigger="true"
-              data-hit-region="orb"
+              data-hit-region={searchOpen ? undefined : "orb"}
+              tabIndex={searchOpen ? -1 : undefined}
               aria-label="搜索卡片或内容"
               title="搜索卡片或内容"
               onPointerEnter={handleMechButtonPointerEnter}
@@ -1993,7 +2118,8 @@ export function MechanicalReelStage({
             <button
               type="button"
               className="mr-mech-btn mr-mech-btn--beam"
-              data-hit-region="orb"
+              data-hit-region={searchOpen ? undefined : "orb"}
+              tabIndex={searchOpen ? -1 : undefined}
               aria-label="切换主题外观"
               title="切换主题外观"
               disabled={!onCycleTheme}
@@ -2006,7 +2132,8 @@ export function MechanicalReelStage({
             <button
               type="button"
               className="mr-mech-btn mr-mech-btn--beam"
-              data-hit-region="orb"
+              data-hit-region={searchOpen ? undefined : "orb"}
+              tabIndex={searchOpen ? -1 : undefined}
               aria-label="设置与插件中心"
               title="设置与插件中心"
               disabled={!onOpenSettings}
@@ -2017,7 +2144,6 @@ export function MechanicalReelStage({
               <GearGlyph />
             </button>
           </div>
-        )}
 
         <button
           type="button"
@@ -2052,6 +2178,7 @@ export function MechanicalReelStage({
         {cardPanel && (
           <MechanicalCardPanel
             kind={cardPanel}
+            closing={panelClosing}
             trayCards={layout.trayCards}
             queueCards={layout.queue.map((entry) => entry.card)}
             hiddenCards={cards.filter((card) => card.hidden)}
@@ -2070,9 +2197,15 @@ export function MechanicalReelStage({
           />
         )}
 
-        {searchOpen && (
-        <div className="mr-search-wrap">
-          <label className="mr-search" aria-label="搜索卡片或内容" data-hit-region="orb">
+        <div
+          className={`mr-search-wrap${searchOpen ? " is-open" : ""}`}
+          aria-hidden={searchOpen ? undefined : true}
+        >
+          <label
+            className="mr-search"
+            aria-label="搜索卡片或内容"
+            data-hit-region={searchOpen ? "orb" : undefined}
+          >
             <svg viewBox="0 0 24 24" fill="none" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <circle cx="11" cy="11" r="6.5" />
               <path d="m16 16 4.5 4.5" />
@@ -2083,6 +2216,7 @@ export function MechanicalReelStage({
               placeholder="搜索卡片或内容"
               autoComplete="off"
               value={query}
+              tabIndex={searchOpen ? undefined : -1}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleSearchKeyDown}
             />
@@ -2092,7 +2226,7 @@ export function MechanicalReelStage({
               className="mr-search-results"
               role="listbox"
               aria-label="搜索结果"
-              data-hit-region="orb"
+              data-hit-region={searchOpen ? "orb" : undefined}
             >
               {searchMatches.length === 0 ? (
                 <div className="mr-search-empty">没有匹配的卡片</div>
@@ -2124,7 +2258,6 @@ export function MechanicalReelStage({
             </div>
           )}
         </div>
-        )}
 
         {hoverCorridorRect && (
           <div
@@ -2179,12 +2312,38 @@ export function MechanicalReelStage({
               onUpdateCard={onUpdateCard}
               onUpdateLayout={onUpdateLayout}
               onDeleteCard={onDeleteCard}
-              onSplitOrganizer={onSplitOrganizer}
               onModalOpenChange={(open) => {
                 previewModalOpenRef.current = open;
               }}
               width={hoverPreviewModel.width - 12}
               height={hoverPreviewModel.height - 12}
+            />
+          </div>
+        )}
+
+        {closingPreviewModel && (
+          <div
+            key={`closing-${closingPreviewModel.card.id}`}
+            className="mr-hover-preview is-closing"
+            aria-hidden="true"
+            style={{
+              left: `${closingPreviewModel.left}px`,
+              top: `${closingPreviewModel.top}px`,
+              width: `${closingPreviewModel.width}px`,
+              height: `${closingPreviewModel.height}px`,
+            }}
+          >
+            <CardStackRealCard
+              card={closingPreviewModel.card}
+              cards={cards}
+              plugins={plugins}
+              enabledPluginIds={enabledPluginIds}
+              dockEdge={dockEdge}
+              themeTokens={themeTokens}
+              layoutLocked={layoutLocked}
+              singleClickOpen={singleClickOpen}
+              width={closingPreviewModel.width - 12}
+              height={closingPreviewModel.height - 12}
             />
           </div>
         )}

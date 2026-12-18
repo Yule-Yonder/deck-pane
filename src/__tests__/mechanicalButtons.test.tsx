@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MechanicalReelStage } from "../components/MechanicalReelStage";
@@ -113,7 +113,9 @@ afterEach(() => {
 describe("机械卡栈机械按钮", () => {
   it("横杆默认只显示搜索/切换主题/设置三个机械按钮，点击搜索展开输入并可收起", () => {
     const { container, props } = renderStage();
-    expect(container.querySelector(".mr-search")).toBeNull();
+    expect(
+      container.querySelector(".mr-search-wrap")?.classList.contains("is-open"),
+    ).toBe(false);
     const controls = container.querySelector(".mr-beam-controls")!;
     const buttons = [...controls.querySelectorAll<HTMLButtonElement>("button")];
     expect(buttons).toHaveLength(3);
@@ -134,12 +136,19 @@ describe("机械卡栈机械按钮", () => {
     fireEvent.click(buttons[0]);
     const input = container.querySelector<HTMLInputElement>(".mr-search input")!;
     expect(input).toBeTruthy();
-    expect(container.querySelector(".mr-beam-controls")).toBeNull();
+    expect(
+      container.querySelector(".mr-beam-controls")?.classList.contains("is-hidden"),
+    ).toBe(true);
     expect(document.activeElement).toBe(input);
 
     // Esc 收起并恢复横杆三按钮
     fireEvent.keyDown(input, { key: "Escape" });
-    expect(container.querySelector(".mr-search")).toBeNull();
+    expect(
+      container.querySelector(".mr-search-wrap")?.classList.contains("is-open"),
+    ).toBe(false);
+    expect(
+      container.querySelector(".mr-beam-controls")?.classList.contains("is-hidden"),
+    ).toBe(false);
     expect(container.querySelectorAll(".mr-beam-controls button")).toHaveLength(3);
 
     // 再次展开，点外部收起
@@ -150,10 +159,12 @@ describe("机械卡栈机械按钮", () => {
     act(() => {
       document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     });
-    expect(container.querySelector(".mr-search")).toBeNull();
+    expect(
+      container.querySelector(".mr-search-wrap")?.classList.contains("is-open"),
+    ).toBe(false);
   });
 
-  it("四处机械按钮按路径/加卡减卡区分，并可开关对应管理浮层", () => {
+  it("四处机械按钮按路径/加卡减卡区分，并可开关对应管理浮层", async () => {
     const { container } = renderStage();
     const leftAdd = container.querySelector<HTMLButtonElement>(
       '[aria-label="向左侧托架加卡"]',
@@ -189,7 +200,7 @@ describe("机械卡栈机械按钮", () => {
     expect(panel.textContent).toContain("向左侧托架加卡");
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
 
     fireEvent.click(rightRemove);
     expect(container.querySelector(".mr-card-panel")?.getAttribute("data-kind")).toBe(
@@ -199,16 +210,16 @@ describe("机械卡栈机械按钮", () => {
     act(() => {
       document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     });
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
 
     // 再次点击同一按钮切换关闭
     fireEvent.click(leftAdd);
     expect(container.querySelector(".mr-card-panel")).toBeTruthy();
     fireEvent.click(leftAdd);
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
   });
 
-  it("左侧加卡浮层：可从右侧加入、满 3 槽选槽位替换、被替换卡移到右侧队尾", () => {
+  it("左侧加卡浮层：可从右侧加入、满 3 槽选槽位替换、被替换卡移到右侧队尾", async () => {
     const { container } = renderStage();
     expect(trayIds(container)).toEqual(["organizer", "todo", "commands"]);
     expect(stackIds(container)).toEqual(["notes", "mail"]);
@@ -231,7 +242,7 @@ describe("机械卡栈机械按钮", () => {
     fireEvent.click(within(notesRow).getByRole("button", { name: "＋ 加入左侧" }));
     expect(trayIds(container)).toEqual(["organizer", "notes", "commands"]);
     expect(stackIds(container)).toEqual(["mail", "todo"]);
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
   });
 
   it("右侧加卡浮层：把左侧卡片移到右侧队尾并成为焦点", () => {
@@ -248,7 +259,7 @@ describe("机械卡栈机械按钮", () => {
     expect(focusId(container)).toBe("organizer");
   });
 
-  it("左侧减卡：行内移到右侧、隐藏与删除均需行内二次确认", () => {
+  it("左侧减卡：行内移到右侧、隐藏与删除均需行内二次确认", async () => {
     const { container, props } = renderStage();
     fireEvent.click(container.querySelector('[aria-label="从左侧托架减卡"]')!);
     let panel = container.querySelector<HTMLElement>(".mr-card-panel")!;
@@ -257,7 +268,7 @@ describe("机械卡栈机械按钮", () => {
     fireEvent.click(within(todoRow as HTMLElement).getByRole("button", { name: "移到右侧" }));
     expect(trayIds(container)).toEqual(["organizer", "commands"]);
     expect(stackIds(container)).toContain("todo");
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
 
     // 隐藏二次确认
     fireEvent.click(container.querySelector('[aria-label="从左侧托架减卡"]')!);
@@ -266,12 +277,12 @@ describe("机械卡栈机械按钮", () => {
     fireEvent.click(within(orgRow).getByRole("button", { name: "隐藏" }));
     expect(props.onUpdateCard).not.toHaveBeenCalled();
     fireEvent.click(within(orgRow).getByRole("button", { name: "确认隐藏" }));
-    expect(props.onUpdateCard).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(props.onUpdateCard).toHaveBeenCalledTimes(1));
     expect((props.onUpdateCard as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({
       id: "organizer",
       hidden: true,
     });
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
 
     // 删除二次确认
     fireEvent.click(container.querySelector('[aria-label="从左侧托架减卡"]')!);
@@ -283,10 +294,10 @@ describe("机械卡栈机械按钮", () => {
     expect(within(cmdRow).queryByRole("button", { name: "确认删除" })).toBeNull();
     fireEvent.click(within(cmdRow).getByRole("button", { name: "删除" }));
     fireEvent.click(within(cmdRow).getByRole("button", { name: "确认删除" }));
-    expect(props.onDeleteCard).toHaveBeenCalledWith("commands");
+    await waitFor(() => expect(props.onDeleteCard).toHaveBeenCalledWith("commands"));
   });
 
-  it("右侧减卡：左托架满位时先选替换槽位再移入，空栈时按钮禁用", () => {
+  it("右侧减卡：左托架满位时先选替换槽位再移入，空栈时按钮禁用", async () => {
     const cards = BASE_CARDS.filter(
       (c) => c.id !== "notes" && c.id !== "mail",
     );
@@ -316,7 +327,7 @@ describe("机械卡栈机械按钮", () => {
     expect(trayIds(container)).toEqual(["organizer", "notes", "commands"]);
     expect(stackIds(container)).toContain("todo");
     expect(stackIds(container)).toContain("mail");
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
   });
 
   it("隐藏卡片在加卡浮层底部列出并可恢复到对应区域", () => {
@@ -355,13 +366,13 @@ describe("机械卡栈机械按钮", () => {
     expect(stackIds(container)).toContain("commands");
   });
 
-  it("新建卡片：浮层入口打开卡片库，新建成功后自动落入目标区域（右侧聚焦）", () => {
+  it("新建卡片：浮层入口打开卡片库，新建成功后自动落入目标区域（右侧聚焦）", async () => {
     const { container, rerender, props } = renderStage();
     fireEvent.click(container.querySelector('[aria-label="向右侧卡栈加卡"]')!);
     const panel = container.querySelector<HTMLElement>(".mr-card-panel")!;
     fireEvent.click(within(panel).getByRole("button", { name: /新建卡片/ }));
     expect(props.onOpenGallery).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".mr-card-panel")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
 
     const created = makeCard("new-card", "新卡片", "notes");
     const nextCards = [...BASE_CARDS, created];
@@ -416,7 +427,7 @@ describe("机械卡栈机械按钮", () => {
     const focusBefore = focusId(container);
     const card = container.querySelector<HTMLElement>(".mr-slot-card.focus")!;
     fireEvent.pointerEnter(card);
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     fireEvent.wheel(window, { deltaY: 120, clientX: 1000 });
     expect(focusId(container)).toBe(focusBefore);
   });
@@ -442,7 +453,7 @@ describe("机械卡栈机械按钮", () => {
     expect(slot2.style.clipPath).toBe("");
   });
 
-  it("悬停左侧机械按钮不抬起托架、不触发卡片预览，点击一次即可打开加卡浮层", () => {
+  it("悬停左侧机械按钮不抬起托架、不触发卡片预览，点击一次即可打开加卡浮层", async () => {
     const { container } = renderStage();
     const pedal = container.querySelector<HTMLElement>(".mr-pedal")!;
     const trayCard = container.querySelector<HTMLElement>(".mr-tray-text-card")!;
@@ -455,19 +466,20 @@ describe("机械卡栈机械按钮", () => {
     // 悬停“+”：托架不抬起、不出预览
     fireEvent.pointerEnter(leftAdd);
     expect(pedal.className).not.toContain("is-raised");
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     // 单击“+”直接打开加卡浮层
     fireEvent.click(leftAdd);
     expect(container.querySelector(".mr-card-panel")?.textContent).toContain("向左侧托架加卡");
     fireEvent.click(leftAdd);
     fireEvent.pointerLeave(leftAdd);
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
 
     // 悬停托架卡片仍抬起 + 出预览；从卡片移到按钮时保持抬起（按钮不随回落下移）
     fireEvent.pointerEnter(trayCard);
     expect(pedal.className).toContain("is-raised");
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
     fireEvent.pointerEnter(leftAdd);
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     expect(pedal.className).toContain("is-raised");
     // 离开托架区域才回落
     fireEvent.pointerLeave(pedal);
@@ -490,7 +502,7 @@ describe("机械卡栈机械按钮", () => {
     expect(leftAdd.getAttribute("data-hit-region")).toBe("orb");
 
     fireEvent.pointerEnter(focusCard);
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
     // 预览态下按钮仍保留命中区、不设 tabIndex=-1（可随时点击）
     expect(leftAdd.getAttribute("data-hit-region")).toBe("orb");
     expect(rightAdd.getAttribute("data-hit-region")).toBe("orb");
@@ -500,20 +512,23 @@ describe("机械卡栈机械按钮", () => {
 
     // 鼠标进入机械按钮：立即收起预览，按钮可直接点击
     fireEvent.pointerEnter(leftAdd);
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     fireEvent.click(leftAdd);
     expect(container.querySelector(".mr-card-panel")?.textContent).toContain("向左侧托架加卡");
     fireEvent.click(leftAdd);
     fireEvent.pointerLeave(leftAdd);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
 
     // 重新悬停卡片仍可打开预览，离开后延迟关闭
     fireEvent.pointerEnter(focusCard);
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
     fireEvent.pointerLeave(focusCard);
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     expect(leftAdd.getAttribute("data-hit-region")).toBe("orb");
     expect(rightAdd.getAttribute("data-hit-region")).toBe("orb");
     expect(beamSearch.getAttribute("data-hit-region")).toBe("orb");
@@ -540,5 +555,18 @@ describe("机械卡栈机械按钮", () => {
     } finally {
       window.removeEventListener("td:resync-hit-regions", onResync);
     }
+  });
+
+  it("浮层关闭先播放退出态：立即移除命中区，延时后卸载", async () => {
+    const { container } = renderStage();
+    fireEvent.click(container.querySelector('[aria-label="向左侧托架加卡"]')!);
+    expect(container.querySelector(".mr-card-panel")?.getAttribute("data-hit-region")).toBe("modal");
+    fireEvent.keyDown(window, { key: "Escape" });
+    const closing = container.querySelector<HTMLElement>(".mr-card-panel");
+    expect(closing).toBeTruthy();
+    expect(closing!.classList.contains("is-closing")).toBe(true);
+    expect(closing!.getAttribute("data-hit-region")).toBeNull();
+    expect(closing!.querySelector("[data-hit-region]")).toBeNull();
+    await waitFor(() => expect(container.querySelector(".mr-card-panel")).toBeNull());
   });
 });
