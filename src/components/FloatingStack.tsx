@@ -1,6 +1,20 @@
 // 桌面悬浮球 + 空间堆叠控制面板（消费 --td-* 主题令牌，支持自由拖拽、四象限防越界、悬浮展开、滚轮直翻与工作区命名）
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Layers,
+  LayoutGrid,
+  Minus,
+  Palette,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Settings,
+} from "lucide-react";
 import { MAX_DESKTOP_PAGES } from "../shared/pagination";
 import { createRafThrottle } from "../shared/rafScheduler";
 import type { PageThumb } from "../shared/pageThumbs";
@@ -43,8 +57,12 @@ type ActionId =
 
 interface Action {
   id: ActionId;
+  /** 按钮下方精简短标签（2~4 字，防止窄栏溢出） */
   label: string;
+  /** 悬停完整说明提示 */
+  tooltip: string;
   icon: ReactNode;
+  active?: boolean;
   run: () => void;
 }
 
@@ -204,26 +222,64 @@ export function FloatingStack({
 
   const actions: Action[] = useMemo(
     () => [
-      { id: "new-card", label: "新建卡片", icon: <span>＋</span>, run: onNewCard },
-      { id: "cycle-theme", label: "切换主题外观", icon: <span>◐</span>, run: onCycleTheme },
-      { id: "align-desktop", label: "整理布局", icon: <span>▦</span>, run: onAlignDesktop },
+      {
+        id: "new-card",
+        label: "新建卡片",
+        tooltip: "新建卡片",
+        icon: <Plus size={16} strokeWidth={2.2} aria-hidden="true" />,
+        run: onNewCard,
+      },
+      {
+        id: "cycle-theme",
+        label: "切换主题",
+        tooltip: "切换主题外观",
+        icon: <Palette size={15} strokeWidth={1.9} aria-hidden="true" />,
+        run: onCycleTheme,
+      },
+      {
+        id: "align-desktop",
+        label: "整理布局",
+        tooltip: "一键整理桌面布局",
+        icon: <LayoutGrid size={15} strokeWidth={1.9} aria-hidden="true" />,
+        run: onAlignDesktop,
+      },
       ...(onResetRecommendedSizes
-        ? [{ id: "reset-recommended-sizes" as const, label: "恢复推荐尺寸", icon: <span>◫</span>, run: onResetRecommendedSizes }]
+        ? [
+            {
+              id: "reset-recommended-sizes" as const,
+              label: "推荐尺寸",
+              tooltip: "恢复推荐尺寸与布局",
+              icon: <RotateCcw size={15} strokeWidth={1.9} aria-hidden="true" />,
+              run: onResetRecommendedSizes,
+            },
+          ]
         : []),
       {
         id: "toggle-hide-all",
-        label: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",
-        icon: <span>{allCardsHidden ? "◉" : "◌"}</span>,
+        label: allCardsHidden ? "显示卡片" : "隐藏卡片",
+        tooltip: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",
+        icon: allCardsHidden ? (
+          <Eye size={15} strokeWidth={1.9} aria-hidden="true" />
+        ) : (
+          <EyeOff size={15} strokeWidth={1.9} aria-hidden="true" />
+        ),
+        active: allCardsHidden,
         run: onToggleHideAllCards,
       },
-      { id: "open-settings", label: "设置与插件中心", icon: <span>•••</span>, run: onOpenSettings },
+      {
+        id: "open-settings",
+        label: "设置中心",
+        tooltip: "设置与插件中心",
+        icon: <Settings size={15} strokeWidth={1.9} aria-hidden="true" />,
+        run: onOpenSettings,
+      },
     ],
     [
       allCardsHidden,
       onNewCard,
       onCycleTheme,
       onAlignDesktop,
-  onResetRecommendedSizes,
+      onResetRecommendedSizes,
       onToggleHideAllCards,
       onOpenSettings,
     ],
@@ -369,10 +425,11 @@ export function FloatingStack({
               <button
                 key={action.id}
                 data-testid={`orb-action-${action.id}`}
-                className="fs-action"
+                className={`fs-action ${action.active ? "is-active" : ""}`}
                 type="button"
-                title={action.label}
+                title={action.tooltip}
                 aria-label={action.label}
+                aria-pressed={action.active ? true : undefined}
                 onClick={action.run}
               >
                 <span className="fs-action__icon">{action.icon}</span>
@@ -463,7 +520,7 @@ export function FloatingStack({
                   disabled={safePage === 0}
                   onClick={() => onPageChange(safePage - 1)}
                 >
-                  ‹
+                  <ChevronLeft size={13} strokeWidth={2.1} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -472,7 +529,7 @@ export function FloatingStack({
                   disabled={safePage >= pageCount - 1}
                   onClick={() => onPageChange(safePage + 1)}
                 >
-                  ›
+                  <ChevronRight size={13} strokeWidth={2.1} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -481,7 +538,7 @@ export function FloatingStack({
                   disabled={pageCount >= MAX_DESKTOP_PAGES}
                   onClick={onAddPage}
                 >
-                  ＋
+                  <Plus size={13} strokeWidth={2.1} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -490,7 +547,7 @@ export function FloatingStack({
                   disabled={!canRemoveCurrentPage}
                   onClick={onRemovePage}
                 >
-                  －
+                  <Minus size={13} strokeWidth={2.1} aria-hidden="true" />
                 </button>
               </div>
             </footer>
@@ -527,9 +584,10 @@ export function FloatingStack({
                       type="button"
                       className="fs-rename-button"
                       title="重命名页面"
+                      aria-label="重命名页面"
                       onClick={() => startRename(index)}
                     >
-                      ✎
+                      <Pencil size={12} strokeWidth={2} aria-hidden="true" />
                     </button>
                     {editingPage === index && (
                       <input
@@ -565,9 +623,10 @@ export function FloatingStack({
             : "展开 Deck Pane 控制器，拖动可移动"
         }
         aria-expanded={open}
-        title={`${currentName} · ${safePage + 1}/${pageCount}（悬停展开 / 滚轮切页 / 拖动移动）`}
       >
-        <span className="fs-orb__glyph">▦</span>
+        <span className="fs-orb__glyph">
+          <Layers size={21} strokeWidth={1.85} aria-hidden="true" />
+        </span>
         <span className="fs-orb__count">
           {safePage + 1}/{pageCount}
         </span>
