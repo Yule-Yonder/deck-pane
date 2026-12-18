@@ -275,10 +275,6 @@ export function DesktopApp() {
 
     handleAddStarterCards,
 
-    handleArrangeLayoutOnly,
-
-    handleApplyRecommendedLayout,
-
     handleSwitchThemeLayout,
 
     handleCreateCard,
@@ -1850,58 +1846,6 @@ export function DesktopApp() {
     ],
   );
 
-  // 一键整理布局：仅按统一节距栅格重新排列位置、收紧空页，绝不修改任何卡片大小
-  const handleAlignDesktopCompact = useCallback(() => {
-    setLeftPaneWidth(0);
-    const arrangedCount = handleArrangeLayoutOnly({
-      appearance: themeAppearance,
-      preset: themeAppearance.layoutPreset,
-      safeInsets: desktopSafeInsets,
-    });
-    if (arrangedCount !== null) {
-      setExplicitPages(arrangedCount);
-      if (currentPageRef.current >= arrangedCount) {
-        goToPage(arrangedCount - 1, arrangedCount);
-      }
-    }
-  }, [
-    desktopSafeInsets,
-    goToPage,
-    handleArrangeLayoutOnly,
-    themeAppearance,
-  ]);
-
-  // 主动恢复推荐尺寸与布局：按当前主题外观规格与固定栅格预设重置卡片大小并重排
-  const handleResetRecommendedSizes = useCallback(() => {
-    setLeftPaneWidth(0);
-    const hasClockTemplate = plugins.some(
-      (plugin) =>
-        settings.enabledPlugins.includes(plugin.manifest.id) &&
-        plugin.manifest.contributes.cardTypes?.some(
-          (ct) => ct.typeId === "desktop-clock",
-        ),
-    );
-    const arrangedCount = handleApplyRecommendedLayout({
-      appearance: themeAppearance,
-      preset: themeAppearance.layoutPreset,
-      safeInsets: desktopSafeInsets,
-      ensureClockCard: hasClockTemplate,
-    });
-    if (arrangedCount !== null) {
-      setExplicitPages(arrangedCount);
-      if (currentPageRef.current >= arrangedCount) {
-        goToPage(arrangedCount - 1, arrangedCount);
-      }
-    }
-  }, [
-    desktopSafeInsets,
-    goToPage,
-    handleApplyRecommendedLayout,
-    plugins,
-    settings.enabledPlugins,
-    themeAppearance,
-  ]);
-
   const hasArmedThemeSwitchRef = useRef(false);
   const prevThemeForSwitchRef = useRef<LoadedTheme | null>(null);
 
@@ -2002,86 +1946,6 @@ export function DesktopApp() {
     [activeTheme, settings.fontFamily, settings.fontScale],
   );
 
-  // 按分类拆分桌面整理卡：保留主卡为第一分类，其余非空分类就近纵向堆叠并写入撤销快照
-  const handleSplitOrganizer = useCallback(
-    (sourceCard: CardInstance, kinds: string[]) => {
-      const uniqueKinds = kinds.filter((k, idx) => kinds.indexOf(k) === idx);
-      if (uniqueKinds.length < 2) return;
-      const PARTITION_TITLES: Record<string, string> = {
-        app: "常用应用",
-        folder: "常用目录",
-        url: "常用网页",
-        file: "桌面文件",
-      };
-      const vpW = Math.max(320, viewportWidth);
-      const vpH = Math.max(240, viewportHeight);
-      const startX = Math.max(20, Math.round(sourceCard.desktopLayout.xPct * vpW));
-      const baseW = Math.min(380, Math.max(300, sourceCard.desktopLayout.width || 360));
-      const partH = 248;
-      let cursorY = sourceCard.desktopLayout.canvasY ?? Math.round(sourceCard.desktopLayout.yPct * vpH);
-      let cursorPage = sourceCard.desktopLayout.page ?? currentPageRef.current;
-
-      const nextCards = cards.map((item) => {
-        if (item.id !== sourceCard.id) return item;
-        const firstKind = uniqueKinds[0];
-        const nextLayout = {
-          ...item.desktopLayout,
-          width: baseW,
-          height: partH,
-          canvasY: cursorY,
-          yPct: Number((cursorY / vpH).toFixed(4)),
-        };
-        cursorY += partH + 14;
-        return {
-          ...item,
-          title: PARTITION_TITLES[firstKind] ?? item.title,
-          pluginConfig: {
-            ...(item.pluginConfig ?? {}),
-            categoryFilter: firstKind,
-          },
-          desktopLayout: nextLayout,
-        };
-      });
-
-      const created: CardInstance[] = uniqueKinds.slice(1).map((kind, i) => {
-        if (cursorY + partH > vpH - desktopSafeInsets.bottom) {
-          cursorPage = Math.min(MAX_DESKTOP_PAGES - 1, cursorPage + 1);
-          cursorY = desktopSafeInsets.top;
-        }
-        const y = cursorY;
-        cursorY += partH + 14;
-        return {
-          id: `organizer-${kind}-${Date.now().toString(36)}-${i}`,
-          kind: "plugin",
-          pluginTypeId: "desktop-organizer",
-          title: PARTITION_TITLES[kind] ?? "桌面分区",
-          items: [],
-          hidden: false,
-          hiddenInDrawer: sourceCard.hiddenInDrawer,
-          pinnedInDrawer: false,
-          appearanceVariant: sourceCard.appearanceVariant,
-          pluginConfig: {
-            ...(sourceCard.pluginConfig ?? {}),
-            categoryFilter: kind,
-          },
-          desktopLayout: {
-            xPct: Number((startX / vpW).toFixed(4)),
-            yPct: Number((y / vpH).toFixed(4)),
-            canvasY: y,
-            width: baseW,
-            height: partH,
-            page: cursorPage,
-          },
-          drawerOrder: cards.length + i,
-        };
-      });
-
-      handleBatchUpdateCards([...nextCards, ...created], "card_change");
-      setLeftPaneWidth(0);
-    },
-    [cards, desktopSafeInsets.bottom, desktopSafeInsets.top, handleBatchUpdateCards, setLeftPaneWidth, viewportHeight, viewportWidth],
-  );
-
   const renderDesktopCard = (card: CardInstance) => (
 
     <CardContent
@@ -2103,8 +1967,6 @@ export function DesktopApp() {
       layoutLocked={settings.layoutLocked}
 
       singleClickOpen={Boolean(settings.singleClickOpen)}
-
-      onSplitOrganizer={handleSplitOrganizer}
 
       onUpdateCard={(updated) => {
         const source = cards.find((item) => item.id === updated.id);
@@ -2255,12 +2117,6 @@ export function DesktopApp() {
         case "cycle-theme":
           handleCycleTheme();
           break;
-        case "align-desktop":
-          handleAlignDesktopCompact();
-          break;
-        case "reset-recommended-sizes":
-          handleResetRecommendedSizes();
-          break;
         case "toggle-hide-all":
           setAllCardsHidden((prev) => !prev);
           break;
@@ -2278,9 +2134,7 @@ export function DesktopApp() {
       }
     },
     [
-      handleAlignDesktopCompact,
       handleCycleTheme,
-      handleResetRecommendedSizes,
       handleToggleAmbientClock,
       handleToggleCollapseAll,
     ],
@@ -2334,7 +2188,6 @@ export function DesktopApp() {
             onCycleTheme={handleCycleTheme}
             onOpenGallery={() => setGalleryOpen(true)}
             newCardDialogOpen={galleryOpen}
-            onSplitOrganizer={handleSplitOrganizer}
             onUpdateCard={(updated) => {
               const source = cards.find((item) => item.id === updated.id);
               handleUpdateCard({
@@ -2484,9 +2337,7 @@ export function DesktopApp() {
 
           <span className="font-medium">
 
-            {layoutNotice.reason === "theme_switch"
-              ? `已自动切换至「${activeTheme.name}」对应布局（已备份「${layoutNotice.entry.label}」）`
-              : `已备份「${layoutNotice.entry.label}」，可在 设置 → 主题与外观 → 桌面布局记录 中恢复`}
+            {`已备份「${layoutNotice.entry.label}」，可在 设置 → 桌面布局 中恢复`}
 
           </span>
 
@@ -2514,7 +2365,7 @@ export function DesktopApp() {
 
                 dismissLayoutNotice();
 
-                void openSettingsWindow("themes");
+                void openSettingsWindow("layout");
 
               }}
 
@@ -2525,26 +2376,6 @@ export function DesktopApp() {
               查看记录
 
             </button>
-
-            {(layoutNotice.reason === "manual_drag" ||
-
-              layoutNotice.reason === "manual_resize") && (
-
-              <button
-
-                type="button"
-
-                onClick={() => dismissLayoutNotice(true)}
-
-                className="px-2 py-1 rounded-lg text-[0.625rem] text-[var(--td-text-muted)] hover:td-surface-hover"
-
-              >
-
-                微调不再提醒
-
-              </button>
-
-            )}
 
             <button
 
@@ -2596,8 +2427,6 @@ export function DesktopApp() {
           onToggleAmbientClock={handleToggleAmbientClock}
           onNewCard={() => setGalleryOpen(true)}
           onCycleTheme={handleCycleTheme}
-          onAlignDesktop={handleAlignDesktopCompact}
-          onResetRecommendedSizes={handleResetRecommendedSizes}
           onOpenSettings={() => void openSettingsWindow()}
         />
       ) : activeOrbSkin ? (
@@ -2647,8 +2476,6 @@ export function DesktopApp() {
           onRemovePage={handleRemoveCurrentEmptyPage}
           onNewCard={() => setGalleryOpen(true)}
           onCycleTheme={handleCycleTheme}
-          onAlignDesktop={handleAlignDesktopCompact}
-          onResetRecommendedSizes={handleResetRecommendedSizes}
           onToggleHideAllCards={() => setAllCardsHidden((prev) => !prev)}
           onOpenSettings={() => void openSettingsWindow()}
         />
@@ -2678,11 +2505,6 @@ export function DesktopApp() {
 
           setGalleryOpen(false);
 
-        }}
-
-        onApplyRecommendedLayout={() => {
-          handleResetRecommendedSizes();
-          setGalleryOpen(false);
         }}
 
         onCreateCard={handleCreateCardOnPage}

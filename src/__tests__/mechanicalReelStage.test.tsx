@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MechanicalReelStage } from "../components/MechanicalReelStage";
@@ -220,7 +220,12 @@ describe("MechanicalReelStage", () => {
     expect(container.querySelector(".mr-slot-card.focus")?.textContent).toContain("便签");
     expect(container.querySelector(".mr-slot-card.focus.is-highlight")).toBeTruthy();
     // 选中结果后搜索框收起、恢复横杆机械按钮
-    expect(container.querySelector(".mr-search")).toBeNull();
+    expect(
+      container.querySelector(".mr-search-wrap")?.classList.contains("is-open"),
+    ).toBe(false);
+    expect(
+      container.querySelector(".mr-beam-controls")?.classList.contains("is-hidden"),
+    ).toBe(false);
     expect(container.querySelectorAll(".mr-beam-controls button")).toHaveLength(3);
 
     // 再次按 / 展开搜索，输入框为空；Esc 收起搜索
@@ -230,7 +235,9 @@ describe("MechanicalReelStage", () => {
     fireEvent.change(input2, { target: { value: "邮箱" } });
     expect(container.querySelectorAll(".mr-search-result").length).toBe(1);
     fireEvent.keyDown(input2, { key: "Escape" });
-    expect(container.querySelector(".mr-search")).toBeNull();
+    expect(
+      container.querySelector(".mr-search-wrap")?.classList.contains("is-open"),
+    ).toBe(false);
   });
 
   it("左区卡槽拖拽重排、跨区拖入轮盘并持久化 zone/order", () => {
@@ -409,7 +416,7 @@ describe("MechanicalReelStage", () => {
         vi.advanceTimersByTime(ms);
       });
     };
-    const getPreview = () => container.querySelector<HTMLElement>(".mr-hover-preview");
+    const getPreview = () => container.querySelector<HTMLElement>(".mr-hover-preview:not(.is-closing)");
     const previewId = () => getPreview()?.getAttribute("data-preview-card-id") ?? null;
     const previewCenter = () => {
       const node = getPreview()!;
@@ -433,14 +440,12 @@ describe("MechanicalReelStage", () => {
     expect(preview.textContent).toContain("工具坞插件发布");
     expect(previewCenter()).toEqual([688, 384]);
 
-    // 右卡栈不同卡片/不同尺寸的预览都必须统一在舞台正中央
+    // 右卡栈只有焦点（中间）卡能触发预览；相邻模糊卡悬停不切换预览
     const toolsCard = container.querySelector<HTMLElement>('.mr-slot-card[data-card-id="tools"]')!;
     fireEvent.pointerEnter(toolsCard);
-    expect(container.querySelectorAll(".mr-hover-preview")).toHaveLength(1);
-    expect(previewId()).toBe("tools");
-    expect(previewCenter()).toEqual([688, 384]);
-    fireEvent.pointerEnter(focusCard);
+    expect(container.querySelectorAll(".mr-hover-preview:not(.is-closing)")).toHaveLength(1);
     expect(previewId()).toBe("commands2");
+    expect(previewCenter()).toEqual([688, 384]);
 
     // 离开卡片不立即关闭（hover-intent 宽限），无进入则延迟后关闭
     fireEvent.pointerLeave(focusCard);
@@ -506,16 +511,16 @@ describe("MechanicalReelStage", () => {
 
     // 4) 单浮层保证：卡栈卡→托架卡（含旧卡迟到 pointerleave）始终只有一个浮层且不误清
     fireEvent.pointerEnter(focusCard);
-    expect(container.querySelectorAll(".mr-hover-preview")).toHaveLength(1);
+    expect(container.querySelectorAll(".mr-hover-preview:not(.is-closing)")).toHaveLength(1);
     fireEvent.pointerEnter(trayCard);
-    expect(container.querySelectorAll(".mr-hover-preview")).toHaveLength(1);
+    expect(container.querySelectorAll(".mr-hover-preview:not(.is-closing)")).toHaveLength(1);
     expect(previewId()).toBe("organizer");
     fireEvent.pointerLeave(focusCard);
     advance(400); // 旧卡迟到 leave 因当前浮层已切换而被忽略
     expect(previewId()).toBe("organizer");
     // 反向：托架卡→卡栈卡
     fireEvent.pointerEnter(focusCard);
-    expect(container.querySelectorAll(".mr-hover-preview")).toHaveLength(1);
+    expect(container.querySelectorAll(".mr-hover-preview:not(.is-closing)")).toHaveLength(1);
     expect(previewId()).toBe("commands2");
     fireEvent.pointerLeave(trayCard);
     advance(400);
@@ -595,14 +600,16 @@ describe("MechanicalReelStage", () => {
     // 真实卡片与机械按钮/搜索控件保留命中区；搜索默认收起为横杆机械按钮
     expect(container.querySelectorAll('.mr-slot-card[data-hit-region="card"]').length).toBe(2);
     expect(container.querySelectorAll('.mr-tray-text-card[data-hit-region="card"]').length).toBe(3);
-    expect(container.querySelector(".mr-search")).toBeNull();
+    expect(
+      container.querySelector(".mr-search-wrap")?.classList.contains("is-open"),
+    ).toBe(false);
     const beamButtons = [...container.querySelectorAll<HTMLButtonElement>(".mr-beam-controls button")];
     expect(beamButtons).toHaveLength(3);
     expect(beamButtons.every((btn) => btn.getAttribute("data-hit-region") === "orb")).toBe(true);
 
     // 空白处指针移动不产生任何 hover 浮层
     fireEvent.pointerMove(container.querySelector(".mr-wheel-catcher")!);
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     expect(container.querySelector(".mr-stage")?.getAttribute("data-hover-preview")).toBe("false");
   });
 
@@ -645,7 +652,7 @@ describe("MechanicalReelStage", () => {
     // 未 hover 时不存在走廊命中区
     expect(container.querySelector(".mr-hover-corridor")).toBeNull();
     fireEvent.pointerEnter(focusCard);
-    const preview = container.querySelector<HTMLElement>(".mr-hover-preview")!;
+    const preview = container.querySelector<HTMLElement>(".mr-hover-preview:not(.is-closing)")!;
     expect(preview.getAttribute("data-preview-card-id")).toBe(focusId);
     const corridor = container.querySelector<HTMLElement>(".mr-hover-corridor")!;
     expect(corridor).toBeTruthy();
@@ -678,13 +685,13 @@ describe("MechanicalReelStage", () => {
         new MouseEvent("mouseout", { bubbles: true, clientX: 965, clientY: 384 }),
       );
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
     act(() => {
       document.body.dispatchEvent(
         new MouseEvent("mouseout", { bubbles: true, clientX: 20, clientY: 20 }),
       );
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     expect(container.querySelector(".mr-hover-corridor")).toBeNull();
 
     // 预览关闭后走廊命中区立即移除，不长期占用空白区
@@ -694,7 +701,7 @@ describe("MechanicalReelStage", () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
     expect(container.querySelector(".mr-hover-corridor")).toBeNull();
   });
 
@@ -733,7 +740,7 @@ describe("MechanicalReelStage", () => {
     expect(thumbScope.inert).toBe(true);
 
     // 放大预览为可交互实例：非 inert、可点击按钮/输入
-    const preview = container.querySelector<HTMLElement>(".mr-hover-preview")!;
+    const preview = container.querySelector<HTMLElement>(".mr-hover-preview:not(.is-closing)")!;
     const interactiveScope = preview.querySelector<HTMLElement>(
       ".mr-real-card-scope.is-interactive",
     )!;
@@ -758,7 +765,7 @@ describe("MechanicalReelStage", () => {
     expect(container.querySelector(".mr-slot-card.focus")?.getAttribute("data-card-id")).toBe(
       "todo-live",
     );
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
   });
 
   it("hover 放大预览恢复头部操作区：额外操作/折叠/卡片选项只在可交互层渲染，缩略层仍隐藏", () => {
@@ -785,7 +792,7 @@ describe("MechanicalReelStage", () => {
     expect(thumbScope.querySelector('button[title="卡片设置"]')).toBeNull();
 
     fireEvent.pointerEnter(focusCard);
-    const preview = container.querySelector<HTMLElement>(".mr-hover-preview")!;
+    const preview = container.querySelector<HTMLElement>(".mr-hover-preview:not(.is-closing)")!;
     const interactiveScope = preview.querySelector<HTMLElement>(
       ".mr-real-card-scope.is-interactive",
     )!;
@@ -813,6 +820,53 @@ describe("MechanicalReelStage", () => {
     // 头部齿轮可打开卡片设置弹窗（ModalPortal 挂载到 body）
     fireEvent.click(settingsButton!);
     expect(document.body.textContent).toContain("开发工具 & 入口 · 设置");
+  });
+
+  it("放大预览内二级弹窗打开期间，失焦/可见性变化/指针离开/方向键都不关闭预览", () => {
+    const cards = [
+      makeCard("organizer", "桌面整理", "desktop-organizer", []),
+      makeCard("todo", "待办清单", "todo-list", []),
+      makeCard("commands", "快捷命令", "quick-commands", []),
+      makeCard("notes", "便签", "notes", ["下午三点与产品组"]),
+    ];
+    const { container } = render(
+      <MechanicalReelStage
+        cards={cards}
+        viewportWidth={1376}
+        viewportHeight={768}
+        plugins={PLUGINS}
+      />,
+    );
+    const focusCard = container.querySelector<HTMLElement>(".mr-slot-card.focus")!;
+    expect(focusCard.dataset.cardId).toBe("notes");
+    fireEvent.pointerEnter(focusCard);
+    const preview = container.querySelector<HTMLElement>(
+      ".mr-hover-preview:not(.is-closing)",
+    )!;
+    expect(preview).toBeTruthy();
+
+    const newNoteButton = preview.querySelector<HTMLButtonElement>(
+      'button[title="新建长篇随笔"]',
+    )!;
+    fireEvent.click(newNoteButton);
+    const noteForm = screen
+      .getByText("编辑 Markdown 随笔")
+      .closest("form") as HTMLFormElement;
+    expect(noteForm).toBeTruthy();
+
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("pointerleave"));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
+    expect(screen.getByText("编辑 Markdown 随笔")).toBeTruthy();
+
+    // 用户手动关闭二级弹窗后，放大预览仍保留
+    fireEvent.click(within(noteForm).getByRole("button", { name: "取消" }));
+    expect(screen.queryByText("编辑 Markdown 随笔")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
   });
 
   it("点击放大卡内 iframe 触发 window blur 时，指针仍在预览/走廊内不关闭预览", () => {
@@ -848,7 +902,7 @@ describe("MechanicalReelStage", () => {
       value: () => fakeRect(1034, 274, 252, 222),
     });
     fireEvent.pointerEnter(focusCard);
-    const preview = container.querySelector<HTMLElement>(".mr-hover-preview")!;
+    const preview = container.querySelector<HTMLElement>(".mr-hover-preview:not(.is-closing)")!;
     Object.defineProperty(preview, "getBoundingClientRect", {
       configurable: true,
       value: () =>
@@ -869,7 +923,7 @@ describe("MechanicalReelStage", () => {
     act(() => {
       window.dispatchEvent(new Event("blur"));
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
 
     // 指针已不在预览/走廊内时，窗口失焦仍正常关闭预览
     act(() => {
@@ -880,7 +934,7 @@ describe("MechanicalReelStage", () => {
     act(() => {
       window.dispatchEvent(new Event("blur"));
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
   });
 
   it("放大预览内右键弹出菜单时保持预览，菜单关闭后再按指针离开关闭", () => {
@@ -890,7 +944,7 @@ describe("MechanicalReelStage", () => {
     );
     const focusCard = container.querySelector<HTMLElement>(".mr-slot-card.focus")!;
     fireEvent.pointerEnter(focusCard);
-    const preview = container.querySelector<HTMLElement>(".mr-hover-preview")!;
+    const preview = container.querySelector<HTMLElement>(".mr-hover-preview:not(.is-closing)")!;
     expect(preview).toBeTruthy();
 
     // 模拟放大卡内右键操作弹出 DeckContextMenuHost（fixed 遮罩会接管指针并触发预览 pointerleave）
@@ -901,13 +955,13 @@ describe("MechanicalReelStage", () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
 
     // 菜单打开时 Esc 交给菜单处理，不误清预览
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeTruthy();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
 
     // 菜单关闭后恢复既有逻辑：指针离开预览延迟关闭
     menu.remove();
@@ -915,6 +969,6 @@ describe("MechanicalReelStage", () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(container.querySelector(".mr-hover-preview")).toBeNull();
+    expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
   });
 });

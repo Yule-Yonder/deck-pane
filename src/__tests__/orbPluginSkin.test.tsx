@@ -172,8 +172,10 @@ describe("插件悬浮球渲染", () => {
     expect(root.innerHTML).toBe("");
   });
 
-  it("自动将旧悬浮球模板里的 align-desktop 紧凑文案统一纠偏为「重置布局」", () => {
+  it("已删除的 align-desktop 动作不再被宿主触发或纠偏", () => {
+    const onAction = vi.fn();
     renderSkin({
+      onAction,
       skin: {
         ...skin,
         html: `
@@ -187,7 +189,8 @@ describe("插件悬浮球渲染", () => {
     });
     const root = screen.getByTestId("orb-plugin-skin-root");
     const alignBtn = root.querySelector('[data-action="align-desktop"]');
-    expect(alignBtn?.getAttribute("title")).toBe("重置布局");
+    expect(alignBtn?.getAttribute("title")).toBe("重排紧凑布局");
+    fireEvent.click(alignBtn!);
+    expect(onAction).not.toHaveBeenCalled();
   });
 });
-

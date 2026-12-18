@@ -7,12 +7,10 @@ import {
   Eye,
   EyeOff,
   Layers,
-  LayoutGrid,
   Minus,
   Palette,
   Pencil,
   Plus,
-  RotateCcw,
   Settings,
 } from "lucide-react";
 import { MAX_DESKTOP_PAGES } from "../shared/pagination";
@@ -41,8 +39,6 @@ interface Props {
 
   onNewCard: () => void;
   onCycleTheme: () => void;
-  onAlignDesktop: () => void;
-  onResetRecommendedSizes?: () => void;
   onToggleHideAllCards: () => void;
   onOpenSettings: () => void;
 }
@@ -50,8 +46,6 @@ interface Props {
 type ActionId =
   | "new-card"
   | "cycle-theme"
-  | "align-desktop"
-  | "reset-recommended-sizes"
   | "toggle-hide-all"
   | "open-settings";
 
@@ -154,8 +148,6 @@ export function FloatingStack({
   onRemovePage,
   onNewCard,
   onCycleTheme,
-  onAlignDesktop,
-  onResetRecommendedSizes,
   onToggleHideAllCards,
   onOpenSettings,
 }: Props) {
@@ -237,24 +229,6 @@ export function FloatingStack({
         run: onCycleTheme,
       },
       {
-        id: "align-desktop",
-        label: "整理布局",
-        tooltip: "一键整理桌面布局",
-        icon: <LayoutGrid size={15} strokeWidth={1.9} aria-hidden="true" />,
-        run: onAlignDesktop,
-      },
-      ...(onResetRecommendedSizes
-        ? [
-            {
-              id: "reset-recommended-sizes" as const,
-              label: "推荐尺寸",
-              tooltip: "恢复推荐尺寸与布局",
-              icon: <RotateCcw size={15} strokeWidth={1.9} aria-hidden="true" />,
-              run: onResetRecommendedSizes,
-            },
-          ]
-        : []),
-      {
         id: "toggle-hide-all",
         label: allCardsHidden ? "显示卡片" : "隐藏卡片",
         tooltip: allCardsHidden ? "显示全部卡片" : "隐藏卡片显示桌面",
@@ -278,8 +252,6 @@ export function FloatingStack({
       allCardsHidden,
       onNewCard,
       onCycleTheme,
-      onAlignDesktop,
-      onResetRecommendedSizes,
       onToggleHideAllCards,
       onOpenSettings,
     ],

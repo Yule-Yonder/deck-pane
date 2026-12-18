@@ -269,6 +269,7 @@ pub fn fetch_recent_in_folder(
       <t:FieldURI FieldURI="message:InternetMessageId"/>
       <t:FieldURI FieldURI="message:From"/>
       <t:FieldURI FieldURI="message:ToRecipients"/>
+      <t:FieldURI FieldURI="message:CcRecipients"/>
       <t:FieldURI FieldURI="message:IsRead"/>
     </t:AdditionalProperties>
   </m:ItemShape>
@@ -1615,6 +1616,17 @@ fn parse_message_headers(doc: &XmlNode) -> Vec<EwsMessageRecord> {
                     .join(", ")
             })
             .unwrap_or_default();
+        let cc = msg
+            .find_descendant("CcRecipients")
+            .map(|node| {
+                node.descendants("Mailbox")
+                    .into_iter()
+                    .map(format_mailbox_node)
+                    .filter(|v| !v.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
         let body_text = msg
             .find_descendant("Body")
             .map(|node| node.full_text())
@@ -1637,6 +1649,7 @@ fn parse_message_headers(doc: &XmlNode) -> Vec<EwsMessageRecord> {
                 subject,
                 sender,
                 recipients,
+                cc,
                 snippet,
                 date_ts,
                 date_display,
@@ -2154,6 +2167,7 @@ mod tests {
               <t:InternetMessageId>&lt;msg1@example.com&gt;</t:InternetMessageId>
               <t:From><t:Mailbox><t:Name>张三</t:Name><t:EmailAddress>zs@example.com</t:EmailAddress></t:Mailbox></t:From>
               <t:ToRecipients><t:Mailbox><t:Name>李四</t:Name><t:EmailAddress>ls@example.com</t:EmailAddress></t:Mailbox></t:ToRecipients>
+              <t:CcRecipients><t:Mailbox><t:Name>王五</t:Name><t:EmailAddress>ww@example.com</t:EmailAddress></t:Mailbox></t:CcRecipients>
               <t:IsRead>false</t:IsRead>
             </t:Message>
           </m:Items>
@@ -2170,6 +2184,7 @@ mod tests {
         assert_eq!(records[0].header.subject, "周报 & 进度");
         assert_eq!(records[0].header.sender, "张三 <zs@example.com>");
         assert_eq!(records[0].header.recipients, "李四 <ls@example.com>");
+        assert_eq!(records[0].header.cc, "王五 <ww@example.com>");
         assert_eq!(records[0].header.snippet, "正文第一行");
         assert!(!records[0].header.seen);
         assert_eq!(

@@ -1,4 +1,4 @@
-// Task 9 审查修复回归测试：NotesCard 完整正文读取、DesktopApp 主题合并/DPI 命中矩形/Observer 稳定性、AddEntryPopover、CardShell 与 FloatingOrb
+// Task 9 审查修复回归测试：NotesCard 完整正文读取、DesktopApp 主题合并/DPI 命中矩形/Observer 稳定性、AddEntryPopover、CardShell
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -13,7 +13,6 @@ import { AddEntryPopover } from "../components/AddEntryPopover";
 import { CardContent } from "../components/CardContent";
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { CardShell } from "../components/CardShell";
-import { FloatingOrb } from "../components/FloatingOrb";
 import { NotesCard } from "../components/NotesCard";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
@@ -634,7 +633,8 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
       expect(todoOnB.desktopLayout.height).toBeGreaterThanOrEqual(240);
       expect(cmdOnB.desktopLayout.height).toBeGreaterThanOrEqual(240);
       expect(screen.queryByTestId("theme-layout-preset-toast")).toBeNull();
-      expect(await screen.findByTestId("layout-history-toast")).toBeInTheDocument();
+      // 静默备份：切换主题仍写布局快照，但不再弹出顶部提示条
+      expect(screen.queryByTestId("layout-history-toast")).toBeNull();
 
       // 继续切回 D 应从布局记录中自动命中 (minimal-frameless, 1920x1080) 快照并自动恢复时钟显示
       fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
@@ -770,7 +770,7 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
     vi.unstubAllGlobals();
   });
 
-  it("FloatingOrb 点击重置布局按钮会调用当前主题推荐布局而不打乱分组", async () => {
+  it("常用主题悬浮球菜单不再提供重置布局 / 恢复推荐尺寸入口", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
     const origWidth = window.innerWidth;
     const origHeight = window.innerHeight;
@@ -829,31 +829,15 @@ describe("DesktopApp 主题合并、DPI 命中矩形与 Observer 稳定性", () 
       await screen.findByText("桌面快捷整理");
 
       fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
-      const compactBtn = screen.getByTestId("orb-action-align-desktop");
-      expect(compactBtn).toHaveAttribute("aria-label", "整理布局");
-      fireEvent.click(compactBtn);
-
-      await waitFor(() => {
-        expect(ipcMocks.saveCards).toHaveBeenCalled();
-      });
-
-      const saved = ipcMocks.saveCards.mock.calls.at(-1)?.[0] as CardInstance[];
-      const organizer = saved.find((c) => c.id === "starter-organizer")!;
-      const tools = saved.find((c) => c.id === "starter-tools")!;
-      const mail = saved.find((c) => c.id === "extra-mail")!;
-
-      // 整理卡回左侧，开发工具回右侧，碰撞的邮箱聚合被自动移出左侧主区
-      expect(organizer.desktopLayout.xPct).toBeLessThan(0.05);
-      expect(tools.desktopLayout.xPct).toBeGreaterThan(0.45);
-      expect(mail.desktopLayout.xPct).toBeGreaterThan(0.45);
-
-      // 重排后应弹出布局记录提醒条，支持一键跳转设置页「主题与外观」或撤销到上次
-      const toast = await screen.findByTestId("layout-history-toast");
-      expect(toast).toHaveTextContent("主题与外观");
-      expect(ipcMocks.saveLayoutHistory).toHaveBeenCalled();
-
-      fireEvent.click(screen.getByRole("button", { name: "查看记录" }));
-      expect(ipcMocks.openSettingsWindow).toHaveBeenCalledWith("themes");
+      expect(screen.getByTestId("orb-action-new-card")).toBeInTheDocument();
+      expect(screen.getByTestId("orb-action-cycle-theme")).toBeInTheDocument();
+      expect(screen.getByTestId("orb-action-toggle-hide-all")).toBeInTheDocument();
+      expect(screen.getByTestId("orb-action-open-settings")).toBeInTheDocument();
+      expect(screen.queryByTestId("orb-action-align-desktop")).toBeNull();
+      expect(screen.queryByTestId("orb-action-reset-recommended-sizes")).toBeNull();
+      expect(screen.queryByText("整理布局")).toBeNull();
+      expect(screen.queryByText("重置布局")).toBeNull();
+      expect(screen.queryByText("恢复推荐尺寸")).toBeNull();
     } finally {
       Object.defineProperty(window, "innerWidth", { value: origWidth, configurable: true });
       Object.defineProperty(window, "innerHeight", { value: origHeight, configurable: true });
@@ -1057,7 +1041,7 @@ describe("AddEntryPopover 交互完善", () => {
   });
 });
 
-describe("CardShell 与 FloatingOrb 交互完善", () => {
+describe("CardShell 交互完善", () => {
   afterEach(() => {
     cleanup();
   });
@@ -1176,186 +1160,6 @@ describe("CardShell 与 FloatingOrb 交互完善", () => {
     expect(screen.queryByTitle("拖拽调整卡片尺寸")).not.toBeInTheDocument();
   });
 
-  it("FloatingOrb 移动距离 <= 3px 时不触发 onMoveEnd，超过 3px 才触发", () => {
-    const onMove = vi.fn();
-    const onMoveEnd = vi.fn();
-
-    render(
-      <FloatingOrb
-        xPct={0.8}
-        yPct={0.8}
-        onMove={onMove}
-        onMoveEnd={onMoveEnd}
-        onNewCard={vi.fn()}
-        onCycleTheme={vi.fn()}
-        onAlignDesktop={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    const orbHandle = screen.getByTestId("floating-orb-handle");
-
-    // 悬停悬浮球时应展示跟随主题的毛玻璃气泡提示，且不再依赖原生丑陋 title 属性
-    expect(orbHandle).not.toHaveAttribute("title");
-    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
-    expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-      "Deck Pane 控制球（拖拽可移动）",
-    );
-    expect(screen.getByTestId("orb-action-toggle-hide-all")).toBeInTheDocument();
-
-    // 微小抖动 (<= 3px) 不应触发 onMoveEnd
-    fireEvent.mouseDown(orbHandle, { clientX: 200, clientY: 200 });
-    fireEvent.mouseMove(window, { clientX: 202, clientY: 201 });
-    fireEvent.mouseUp(window);
-    expect(onMove).not.toHaveBeenCalled();
-    expect(onMoveEnd).not.toHaveBeenCalled();
-
-    // 实际拖拽 (> 3px) 应触发 onMove 与 onMoveEnd
-    fireEvent.mouseDown(orbHandle, { clientX: 200, clientY: 200 });
-    fireEvent.mouseMove(window, { clientX: 220, clientY: 215 });
-    fireEvent.mouseUp(window);
-    expect(onMove).toHaveBeenCalled();
-    expect(onMoveEnd).toHaveBeenCalledTimes(1);
-  });
-
-  it("FloatingOrb 支持一键隐藏全部卡片显示纯净桌面并切换提示文案", () => {
-    const onToggleHideAllCards = vi.fn();
-    const { rerender } = render(
-      <FloatingOrb
-        xPct={0.8}
-        yPct={0.8}
-        allCardsHidden={false}
-        onMove={vi.fn()}
-        onMoveEnd={vi.fn()}
-        onNewCard={vi.fn()}
-        onCycleTheme={vi.fn()}
-        onAlignDesktop={vi.fn()}
-        onToggleHideAllCards={onToggleHideAllCards}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
-    const hideBtn = screen.getByTestId("orb-action-toggle-hide-all");
-    fireEvent.mouseEnter(hideBtn);
-    expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-      "隐藏卡片显示桌面",
-    );
-    fireEvent.click(hideBtn);
-    expect(onToggleHideAllCards).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <FloatingOrb
-        xPct={0.8}
-        yPct={0.8}
-        allCardsHidden
-        onMove={vi.fn()}
-        onMoveEnd={vi.fn()}
-        onNewCard={vi.fn()}
-        onCycleTheme={vi.fn()}
-        onAlignDesktop={vi.fn()}
-        onToggleHideAllCards={onToggleHideAllCards}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    fireEvent.mouseEnter(screen.getByTestId("orb-action-toggle-hide-all"));
-    expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-      "显示全部卡片",
-    );
-  });
-
-  it("FloatingOrb 文字说明跟随当前悬停控制球或快捷按钮就近定位且贴边不溢出", () => {
-    const origHeight = window.innerHeight;
-    Object.defineProperty(window, "innerHeight", {
-      value: 1080,
-      configurable: true,
-    });
-
-    try {
-      const { rerender } = render(
-        <FloatingOrb
-          xPct={0.9}
-          yPct={0.8}
-          onMove={vi.fn()}
-          onMoveEnd={vi.fn()}
-          onNewCard={vi.fn()}
-          onCycleTheme={vi.fn()}
-          onAlignDesktop={vi.fn()}
-          onToggleHideAllCards={vi.fn()}
-          onOpenSettings={vi.fn()}
-        />,
-      );
-
-      fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
-      const orbTooltip = screen.getByTestId("floating-orb-tooltip");
-      expect(orbTooltip.style.top).toBe("calc(100% + 10px)");
-      expect(orbTooltip.style.right).toBe("0px");
-
-      fireEvent.mouseEnter(screen.getByTestId("orb-action-new-card"));
-      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent("新建卡片");
-      expect(screen.getByTestId("floating-orb-tooltip").style.right).toBe(
-        "calc(100% + 88px)",
-      );
-      expect(screen.getByTestId("floating-orb-tooltip").style.top).toBe("28px");
-
-      fireEvent.mouseEnter(screen.getByTestId("orb-action-cycle-theme"));
-      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-        "切换主题外观",
-      );
-      expect(screen.getByTestId("floating-orb-tooltip").style.top).toBe("-13px");
-
-      fireEvent.mouseEnter(screen.getByTestId("orb-action-align-desktop"));
-      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-        "重置布局",
-      );
-      expect(screen.getByTestId("floating-orb-tooltip").style.top).toBe("-48px");
-
-      fireEvent.mouseEnter(screen.getByTestId("orb-action-toggle-hide-all"));
-      expect(screen.getByTestId("floating-orb-tooltip").style.bottom).toBe(
-        "calc(100% + 88px)",
-      );
-
-      fireEvent.mouseEnter(screen.getByTestId("orb-action-open-settings"));
-      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-        "设置与插件中心",
-      );
-      expect(screen.getByTestId("floating-orb-tooltip").style.bottom).toBe(
-        "calc(100% + 82px)",
-      );
-
-      // 离开按钮回到控制球，并移至贴底且贴左边缘场景验证翻转保护
-      fireEvent.mouseLeave(screen.getByTestId("orb-action-open-settings"), {
-        relatedTarget: screen.getByTestId("floating-orb-handle"),
-      });
-      expect(screen.getByTestId("floating-orb-tooltip")).toHaveTextContent(
-        "Deck Pane 控制球（拖拽可移动）",
-      );
-
-      rerender(
-        <FloatingOrb
-          xPct={0.05}
-          yPct={0.94}
-          onMove={vi.fn()}
-          onMoveEnd={vi.fn()}
-          onNewCard={vi.fn()}
-          onCycleTheme={vi.fn()}
-          onAlignDesktop={vi.fn()}
-          onToggleHideAllCards={vi.fn()}
-          onOpenSettings={vi.fn()}
-        />,
-      );
-
-      const edgeTooltip = screen.getByTestId("floating-orb-tooltip");
-      expect(edgeTooltip.style.bottom).toBe("calc(100% + 90px)");
-      expect(edgeTooltip.style.left).toBe("0px");
-    } finally {
-      Object.defineProperty(window, "innerHeight", {
-        value: origHeight,
-        configurable: true,
-      });
-    }
-  });
 });
 
 describe("CardGalleryModal 与 CardContent 隐藏恢复及插件开关守卫", () => {

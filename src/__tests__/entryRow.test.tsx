@@ -1,10 +1,9 @@
-// EntryRow 异构条目样式、CardGalleryModal、PluginCardHost 沙箱与 FloatingOrb 单元测试
+// EntryRow 异构条目样式、CardGalleryModal、PluginCardHost 沙箱单元测试
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { EntryRow } from "../components/EntryRow";
-import { FloatingOrb } from "../components/FloatingOrb";
 import { PluginCardHost } from "../components/PluginCardHost";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
@@ -263,48 +262,5 @@ describe("PluginCardHost", () => {
 
     expect(screen.getByText(/插件卡片渲染异常/)).toBeInTheDocument();
     spy.mockRestore();
-  });
-});
-
-describe("FloatingOrb", () => {
-  it("shows 4 radial action buttons on hover with data-hit-region=orb", () => {
-    render(
-      <FloatingOrb
-        xPct={0.9}
-        yPct={0.8}
-        onMove={vi.fn()}
-        onMoveEnd={vi.fn()}
-        onNewCard={vi.fn()}
-        onCycleTheme={vi.fn()}
-        onAlignDesktop={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    const orb = screen.getByTestId("floating-orb");
-    expect(orb).toHaveAttribute("data-hit-region", "orb");
-
-    fireEvent.mouseEnter(orb);
-    expect(screen.getByTestId("floating-orb-tooltip")).toBeInTheDocument();
-    expect(screen.getByTestId("orb-action-new-card")).toHaveAttribute(
-      "aria-label",
-      "新建卡片",
-    );
-    expect(screen.getByTestId("orb-action-cycle-theme")).toHaveAttribute(
-      "aria-label",
-      "切换主题外观",
-    );
-    expect(screen.getByTestId("orb-action-align-desktop")).toHaveAttribute(
-      "aria-label",
-      "重置布局",
-    );
-    expect(screen.getByTestId("orb-action-toggle-hide-all")).toHaveAttribute(
-      "aria-label",
-      "隐藏卡片显示桌面",
-    );
-    expect(screen.getByTestId("orb-action-open-settings")).toHaveAttribute(
-      "aria-label",
-      "设置与插件中心",
-    );
   });
 });

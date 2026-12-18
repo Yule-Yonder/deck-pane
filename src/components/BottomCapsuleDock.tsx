@@ -6,7 +6,6 @@ import {
   Eye,
   EyeOff,
   FoldVertical,
-  Grid,
   Palette,
   Plus,
   Settings,
@@ -34,8 +33,6 @@ interface BottomCapsuleDockProps {
   onToggleAmbientClock: () => void;
   onNewCard: () => void;
   onCycleTheme: () => void;
-  onAlignDesktop: () => void;
-  onResetRecommendedSizes?: () => void;
   onOpenSettings: () => void;
 }
 
@@ -57,8 +54,6 @@ export function BottomCapsuleDock({
   onToggleAmbientClock,
   onNewCard,
   onCycleTheme,
-  onAlignDesktop,
-  onResetRecommendedSizes,
   onOpenSettings,
 }: BottomCapsuleDockProps) {
   const [minimized, setMinimized] = useState(false);
@@ -195,32 +190,6 @@ export function BottomCapsuleDock({
             <Plus size={13} />
             <span>新建卡片</span>
           </button>
-          <button
-            type="button"
-            data-testid="dock-action-align"
-            onClick={() => {
-              setMoreOpen(false);
-              onAlignDesktop();
-            }}
-            className="px-2.5 py-1.5 rounded-xl hover:td-surface-hover flex items-center gap-1 cursor-pointer"
-          >
-            <Grid size={13} />
-            <span>整理布局</span>
-          </button>
-          {onResetRecommendedSizes && (
-            <button
-              type="button"
-              data-testid="dock-action-reset-sizes"
-              onClick={() => {
-                setMoreOpen(false);
-                onResetRecommendedSizes();
-              }}
-              className="px-2.5 py-1.5 rounded-xl hover:td-surface-hover flex items-center gap-1 cursor-pointer"
-            >
-              <Grid size={13} />
-              <span>恢复推荐尺寸</span>
-            </button>
-          )}
           <button
             type="button"
             data-testid="dock-action-cycle-theme"

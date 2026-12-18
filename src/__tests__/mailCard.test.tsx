@@ -434,6 +434,7 @@ describe("邮箱卡片详情、已读同步、回复与网页端打开", () => {
       sender: "财务 <finance@yunda-tec.com>",
       recipients:
         "ops@yunda-tec.com, 同事 <colleague@yunda-tec.com>, finance@yunda-tec.com",
+      cc: "抄送人 <cc@yunda-tec.com>",
       dateTs: 1700000300,
       dateDisplay: "12-02 11:00",
       seen: false,
@@ -453,6 +454,7 @@ describe("邮箱卡片详情、已读同步、回复与网页端打开", () => {
     const compose = await screen.findByTestId("mail-compose");
     expect(within(compose).getByText("finance@yunda-tec.com")).toBeInTheDocument();
     expect(within(compose).getByText("colleague@yunda-tec.com")).toBeInTheDocument();
+    expect(within(compose).getByText("cc@yunda-tec.com")).toBeInTheDocument();
     expect(
       (screen.getByTestId("mail-compose-subject") as HTMLInputElement).value,
     ).toBe("Re: 项目结算通知");
@@ -724,6 +726,40 @@ describe("sanitizeMailHtml 安全清洗", () => {  it("移除 script/style/ifram
     expect(srcDoc).not.toContain("onerror");
     expect(srcDoc).toContain("HTML 正文");
     expect(srcDoc).toContain("https://cdn.example.com/mail.png");
+  });
+
+  it("详情头部收件人/抄送超过阈值默认折叠可展开，iframe 底色不再写死纯白", async () => {
+    ipcMocks.readMailDetail.mockResolvedValue(
+      buildDetail(QQ_UNREAD, {
+        recipients: "a@example.com, b@example.com, c@example.com",
+        cc: "d@example.com, e@example.com, f@example.com",
+        bodyText: null,
+        bodyHtml: "<p>主题正文</p>",
+      }),
+    );
+    renderMailCard();
+    fireEvent.click(await screen.findByTestId("mail-item-acc-qq-101"));
+
+    const recipientsToggle = await screen.findByTestId(
+      "mail-detail-recipients-toggle",
+    );
+    const ccToggle = screen.getByTestId("mail-detail-cc-toggle");
+    expect(recipientsToggle).toHaveTextContent("展开（3 人）");
+    expect(ccToggle).toHaveTextContent("展开（3 人）");
+    expect(screen.getByText("抄送")).toBeInTheDocument();
+
+    fireEvent.click(recipientsToggle);
+    expect(screen.getByTestId("mail-detail-recipients-toggle")).toHaveTextContent("收起");
+    expect(screen.getByText(/c@example\.com/)).toBeInTheDocument();
+    fireEvent.click(ccToggle);
+    expect(screen.getByTestId("mail-detail-cc-toggle")).toHaveTextContent("收起");
+    expect(screen.getByText(/f@example\.com/)).toBeInTheDocument();
+
+    const frame = screen.getByTestId("mail-detail-html-frame");
+    expect(frame.className).not.toContain("bg-white");
+    expect(frame.getAttribute("style") ?? "").toContain("var(--td-item-bg)");
+    const srcDoc = frame.getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain("background:transparent");
   });
 });
 

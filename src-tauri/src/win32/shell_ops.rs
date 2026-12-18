@@ -333,9 +333,9 @@ pub fn extract_shell_clsid(path: &str) -> Option<String> {
     let trimmed = path.trim();
     let lower = trimmed.to_ascii_lowercase();
     let clsid_slice = if lower.starts_with("shell:::") {
-        &trimmed["shell:::".len()..]
+        trimmed.get("shell:::".len()..).unwrap_or("")
     } else if trimmed.starts_with("::") {
-        &trimmed["::".len()..]
+        trimmed.get(2..).unwrap_or("")
     } else {
         return None;
     };
@@ -1776,7 +1776,11 @@ pub const RECYCLE_BIN_CLSID: &str = "{645FF040-5081-101B-9F08-00AA002F954E}";
 /// 同时作为 `extract_shell_clsid` 的受信任白名单，避免任意 CLSID 透传到 ShellExecuteW
 const WINDOWS_DESKTOP_SYSTEM_ICONS: &[(&str, &str, bool)] = &[
     ("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "此电脑", false),
-    ("{59031A47-3F72-44A7-89C5-5595FE6B30EE}", "用户的文件", false),
+    (
+        "{59031A47-3F72-44A7-89C5-5595FE6B30EE}",
+        "用户的文件",
+        false,
+    ),
     (RECYCLE_BIN_CLSID, "回收站", true),
     ("{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", "控制面板", false),
     ("{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "网络", false),
@@ -1846,7 +1850,8 @@ fn reg_query_dword_in_subkey(
 fn is_desktop_system_icon_visible(clsid: &str, default_visible: bool) -> bool {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-    const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
+    const SUBKEY: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
     if let Some(hidden_flag) = reg_query_dword_in_subkey(HKEY_CURRENT_USER, SUBKEY, clsid) {
         return hidden_flag == 0;
     }
@@ -1904,7 +1909,8 @@ fn resolve_shell_namespace_entry(
         "static"
     };
     let fingerprint = format!("shell-system|{}|{state_tag}", clsid.to_ascii_lowercase());
-    let cache_file_name = icon_cache_dir.map(|_| icon_cache_file_name_for_fingerprint(&fingerprint));
+    let cache_file_name =
+        icon_cache_dir.map(|_| icon_cache_file_name_for_fingerprint(&fingerprint));
     let cache_hit = match (icon_cache_dir, cache_file_name.as_deref()) {
         (Some(cache_dir), Some(file_name)) => cache_dir.join(file_name).is_file(),
         _ => false,
@@ -3547,7 +3553,9 @@ mod tests {
             Some(RECYCLE_BIN_CLSID)
         );
         assert!(extract_shell_clsid(r"shell:::not-a-guid").is_none());
-        assert!(extract_shell_clsid(r"shell:::{645FF040-5081-101B-9F08-00AA002F954E} & calc").is_none());
+        assert!(
+            extract_shell_clsid(r"shell:::{645FF040-5081-101B-9F08-00AA002F954E} & calc").is_none()
+        );
         // 格式合法但不在桌面系统应用白名单内的 CLSID 应被拒绝（如上帝模式）
         assert!(extract_shell_clsid(r"shell:::{ED7BA470-8E54-465E-825C-99712043E01C}").is_none());
 

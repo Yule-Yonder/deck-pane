@@ -4,9 +4,9 @@ import type { CSSProperties } from "react";
 import {
   Box,
   Check,
-  Columns2,
   FilePlus,
   FolderPlus,
+  Image as ImageIcon,
   Layers,
   LayoutDashboard,
   LayoutGrid,
@@ -33,12 +33,16 @@ import {
 import { MetroTileIcon } from "./MetroTileIcon";
 import { OrganizerBoard } from "./OrganizerBoard";
 import { OrganizerOrbit } from "./OrganizerOrbit";
+import { OrbitBackground, WallpaperEditor } from "./OrganizerWallpaper";
 import {
   MIN_WIDTH,
+  ORBIT_SCENES,
   ORBIT_STYLES,
   classifyShortcuts,
+  isOrbitScene,
   readOrbitStyle,
   readOrganizerLayout,
+  readWallpaper,
   renameOrganizerLayoutPath,
 } from "../shared/organizerLayout";
 import type { OrbitStyle, ShortcutSize } from "../shared/organizerLayout";
@@ -166,8 +170,6 @@ interface BuiltinCardProps {
   onMoveInDrawer?: (direction: -1 | 1) => void;
   onModalOpenChange?: (open: boolean) => void;
   onUpdateCard: (next: CardInstance) => void;
-  /** 按用途分类将桌面整理卡拆分为独立可折叠分区卡 */
-  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
   onUpdateLayout: (cardId: string, layout: DesktopRect, persist: boolean) => void;
   onDeleteCard: (cardId: string) => void;
 }
@@ -219,13 +221,11 @@ export function DesktopOrganizerNativeCard({
   settingsSchema,
   createMenuRequest,
   refreshSeq = 0,
-  onNonEmptyKindsChange,
   onModalOpenChange,
 }: {
   card: CardInstance;
   singleClickOpen?: boolean;
   onUpdateCard: (next: CardInstance) => void;
-  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
   compactVariant?: boolean;
   settingsOpen?: boolean;
   onCloseSettings?: () => void;
@@ -234,8 +234,6 @@ export function DesktopOrganizerNativeCard({
   createMenuRequest?: { seq: number; x: number; y: number } | null;
   /** 外部「⋯」菜单触发的手工刷新序号 */
   refreshSeq?: number;
-  /** 向上报告当前非空分类列表，供标题栏「⋯」菜单决定是否显示「按分类拆分为独立卡片」 */
-  onNonEmptyKindsChange?: (kinds: string[]) => void;
   onModalOpenChange?: (open: boolean) => void;
 }) {
   const launching = useRef(false);
@@ -248,6 +246,7 @@ export function DesktopOrganizerNativeCard({
         : true;
   const tileView: OrganizerTileView = cfg.tileView === "grid" ? "grid" : "flow";
   const [recommending, setRecommending] = useState(false);
+  const [editingBackground, setEditingBackground] = useState(false);
   const lastRefreshSeqRef = useRef(refreshSeq);
   const container = useRef<HTMLDivElement>(null);
   const mode = cfg.organizerMode === "custom" || cfg.organizerMode === "orbit"
@@ -255,6 +254,12 @@ export function DesktopOrganizerNativeCard({
   const custom = mode === "custom";
   const orbit = mode === "orbit";
   const orbitStyle = readOrbitStyle(cfg.orbitStyle);
+  const orbitBackground = readWallpaper(cfg.orbitBackground, true);
+  const orbitBackgroundLabel = orbitBackground
+    ? isOrbitScene(orbitBackground.id)
+      ? ORBIT_SCENES[orbitBackground.id]
+      : "自定义图片"
+    : "跟随主题";
   const layout = useMemo(() => readOrganizerLayout(cfg.organizerLayout), [cfg.organizerLayout]);
   const [boardEditing, setBoardEditing] = useState(
     () => custom && !layout.areas.length && !layout.loose.length,
@@ -307,8 +312,8 @@ export function DesktopOrganizerNativeCard({
   const syncedMissingPrefRef = useRef(false);
 
   useEffect(() => {
-    onModalOpenChange?.(Boolean(createDialog));
-  }, [createDialog, onModalOpenChange]);
+    onModalOpenChange?.(Boolean(createDialog) || editingBackground || recommending);
+  }, [createDialog, editingBackground, recommending, onModalOpenChange]);
 
   // 命名弹窗打开后自动聚焦并按 Windows 规则仅选中文件名主干（保留扩展名）
   useEffect(() => {
@@ -1130,18 +1135,6 @@ export function DesktopOrganizerNativeCard({
     );
   };
 
-  const nonEmptyGroupKinds = useMemo(
-    () =>
-      (["app", "folder", "url", "file"] as const).filter(
-        (k) => grouped[k].length > 0,
-      ),
-    [grouped],
-  );
-
-  useEffect(() => {
-    onNonEmptyKindsChange?.([...nonEmptyGroupKinds]);
-  }, [nonEmptyGroupKinds, onNonEmptyKindsChange]);
-
   // 隐藏系统桌面图标已统一收敛进第三区「桌面接管」，从 schema 中过滤避免出现重复盒子
   const filteredSettingsSchema = useMemo(() => {
     if (!settingsSchema) return undefined;
@@ -1179,7 +1172,7 @@ export function DesktopOrganizerNativeCard({
     });
   };
 
-  // 精简卡片设置：保留 3D 切换与核心样式，移除背景图、连续滑杆与冗余提示
+  // 卡片设置：展示模式（含 3D 形态与场景背景）、排列样式与尺寸、桌面接管
   const settingsExtraContent = (
     <div className="space-y-2.5 text-xs">
       {/* 第一区：展示模式（3 选 1 即时切换 + 极简模式联动） */}
@@ -1275,6 +1268,28 @@ export function DesktopOrganizerNativeCard({
                   </button>
                 );
               })}
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t td-border-subtle">
+              <div className="min-w-0">
+                <div className="text-[0.625rem] text-[var(--td-text-muted)]">
+                  场景背景
+                </div>
+                <div className="text-[0.6875rem] font-medium text-[var(--td-text-primary)] truncate">
+                  {orbitBackgroundLabel}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="organizer-background-open"
+                onClick={() => {
+                  onCloseSettings?.();
+                  setEditingBackground(true);
+                }}
+                className="td-surface-tab inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[0.6875rem] font-medium shrink-0 cursor-pointer"
+              >
+                <ImageIcon size={13} />
+                <span>设置背景</span>
+              </button>
             </div>
           </div>
         )}
@@ -1513,6 +1528,16 @@ export function DesktopOrganizerNativeCard({
           onClose={onCloseSettings}
           onChange={(patch) => {
             onUpdateCard({ ...cardRef.current, ...patch });
+          }}
+        />
+      )}
+      {orbit && editingBackground && (
+        <WallpaperEditor
+          background={orbitBackground}
+          onClose={() => setEditingBackground(false)}
+          onApply={(nextBackground) => {
+            updateOrganizer({ orbitBackground: nextBackground });
+            setEditingBackground(false);
           }}
         />
       )}
@@ -3371,7 +3396,6 @@ export function BuiltinPluginCard({
   onMoveInDrawer,
   onModalOpenChange,
   onUpdateCard,
-  onSplitOrganizer,
   onUpdateLayout,
   onDeleteCard,
 }: BuiltinCardProps) {
@@ -3383,14 +3407,6 @@ export function BuiltinPluginCard({
     y: number;
   } | null>(null);
   const [organizerRefreshSeq, setOrganizerRefreshSeq] = useState(0);
-  const [organizerNonEmptyKinds, setOrganizerNonEmptyKinds] = useState<string[]>([]);
-  const handleOrganizerNonEmptyKindsChange = useCallback((next: string[]) => {
-    setOrganizerNonEmptyKinds((prev) =>
-      prev.length === next.length && prev.every((item, idx) => item === next[idx])
-        ? prev
-        : next,
-    );
-  }, []);
 
   const cardType = plugin.manifest.contributes.cardTypes?.find(
     (ct) => ct.typeId === card.pluginTypeId,
@@ -3409,6 +3425,10 @@ export function BuiltinPluginCard({
   const themeAppearance = useThemeAppearance();
   const presentation = resolveCardPresentation(card, themeAppearance, variant, cardType);
   const isCompact = presentation.variant === "compact";
+  const organizerBackground =
+    supportsTileSize && card.pluginConfig?.organizerMode === "orbit"
+      ? readWallpaper(card.pluginConfig.orbitBackground, true)
+      : undefined;
 
   const renderBody = () => {
     switch (card.pluginTypeId) {
@@ -3418,14 +3438,12 @@ export function BuiltinPluginCard({
             card={card}
             singleClickOpen={singleClickOpen}
             onUpdateCard={onUpdateCard}
-            onSplitOrganizer={variant === "desktop" ? onSplitOrganizer : undefined}
             compactVariant={isCompact}
             settingsOpen={configOpen}
             onCloseSettings={() => setConfigOpen(false)}
             settingsSchema={hasSchema ? cardType?.configSchema : undefined}
             createMenuRequest={organizerCreateMenuReq}
             refreshSeq={organizerRefreshSeq}
-            onNonEmptyKindsChange={handleOrganizerNonEmptyKindsChange}
             onModalOpenChange={setOrganizerCreateModalOpen}
           />
         );
@@ -3475,34 +3493,18 @@ export function BuiltinPluginCard({
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
+        background={
+          organizerBackground && <OrbitBackground wallpaper={organizerBackground} />
+        }
         extraMenuActions={
           supportsTileSize
             ? (closeMenu) => {
                 const locked =
                   typeof card.pluginConfig?.categoryFilter === "string" &&
                   card.pluginConfig.categoryFilter.length > 0;
-                const canSplit =
-                  variant === "desktop" &&
-                  Boolean(onSplitOrganizer) &&
-                  !locked &&
-                  organizerNonEmptyKinds.length >= 2;
                 return (
                   <>
                     <div className="my-1 border-t td-border-subtle" />
-                    {canSplit && onSplitOrganizer && (
-                      <button
-                        type="button"
-                        data-testid="organizer-split-partitions"
-                        onClick={() => {
-                          closeMenu();
-                          onSplitOrganizer(card, [...organizerNonEmptyKinds]);
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover flex items-center gap-1.5 text-[var(--td-accent)] font-medium"
-                      >
-                        <Columns2 size={13} />
-                        <span>按分类拆分为独立卡片</span>
-                      </button>
-                    )}
                     {locked && (
                       <button
                         type="button"

@@ -9,7 +9,6 @@ import type { PageThumb } from "./pageThumbs";
 export const ORB_ACTION_IDS = [
   "new-card",
   "cycle-theme",
-  "align-desktop",
   "toggle-hide-all",
   "toggle-collapse-all",
   "toggle-ambient",

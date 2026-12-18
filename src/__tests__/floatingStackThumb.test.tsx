@@ -18,7 +18,6 @@ const baseProps = {
   onRemovePage: () => {},
   onNewCard: () => {},
   onCycleTheme: () => {},
-  onAlignDesktop: () => {},
   onToggleHideAllCards: () => {},
   onOpenSettings: () => {},
 };

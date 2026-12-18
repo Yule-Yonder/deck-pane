@@ -230,11 +230,6 @@ export function OrbPluginSkin({
       if (binding === "actions") {
         node.querySelectorAll<HTMLElement>("[data-action]").forEach((button) => {
           const action = button.getAttribute("data-action") ?? "";
-          // 兼容旧版悬浮球插件模板中残留的「重排紧凑布局」提示文案，统一纠偏为当前标准动作名
-          const rawTitle = button.getAttribute("title") ?? "";
-          if (action === "align-desktop" && (!rawTitle || rawTitle.includes("紧凑"))) {
-            button.setAttribute("title", ACTION_LABELS["align-desktop"]);
-          }
           if (button.dataset.orbWired === "1") return;
           button.dataset.orbWired = "1";
           button.addEventListener("click", (event) => {
@@ -490,8 +485,6 @@ export function OrbPluginSkin({
 const ACTION_LABELS: Record<string, string> = {
   "new-card": "新建卡片",
   "cycle-theme": "切换主题外观",
-  "align-desktop": "重置布局",
-  "reset-recommended-sizes": "恢复推荐尺寸",
   "toggle-hide-all": "隐藏卡片显示桌面",
   "toggle-collapse-all": "一键折叠/展开全卡",
   "toggle-ambient": "切换桌面时钟",

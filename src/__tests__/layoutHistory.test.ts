@@ -377,4 +377,176 @@ describe("layoutHistory", () => {
       else window.localStorage.setItem("td_mechanical_reel_variant", previousVariant);
     }
   });
+
+  it("位移不超过 2 格、缩放不超过 1 格且不挤动他卡时不写快照", () => {
+    const base = [makeCard("c1", 0.1, 0.1, 320, 280)];
+    // 位移 2 格 = 64px
+    const moved2 = [makeCard("c1", 0.1 + 64 / 1920, 0.1 + 64 / 1080, 320, 280)];
+    const rMove2 = appendLayoutHistorySnapshot({
+      history: [],
+      beforeCards: base,
+      afterCards: moved2,
+      reason: "manual_drag",
+      viewport: VP,
+      nowMs: 1000,
+    });
+    expect(rMove2.recorded).toBe(false);
+
+    // 缩放 1 格 = 32px
+    const resized1 = [makeCard("c1", 0.1, 0.1, 352, 280)];
+    const rResize1 = appendLayoutHistorySnapshot({
+      history: [],
+      beforeCards: base,
+      afterCards: resized1,
+      reason: "manual_resize",
+      viewport: VP,
+      nowMs: 2000,
+    });
+    expect(rResize1.recorded).toBe(false);
+
+    // 位移 3 格 = 96px -> 需要备份
+    const moved3 = [makeCard("c1", 0.1 + 96 / 1920, 0.1, 320, 280)];
+    const rMove3 = appendLayoutHistorySnapshot({
+      history: [],
+      beforeCards: base,
+      afterCards: moved3,
+      reason: "manual_drag",
+      viewport: VP,
+      nowMs: 3000,
+    });
+    expect(rMove3.recorded).toBe(true);
+
+    // 缩放 2 格 = 64px -> 需要备份
+    const resized2 = [makeCard("c1", 0.1, 0.1, 384, 280)];
+    const rResize2 = appendLayoutHistorySnapshot({
+      history: [],
+      beforeCards: base,
+      afterCards: resized2,
+      reason: "manual_resize",
+      viewport: VP,
+      nowMs: 4000,
+    });
+    expect(rResize2.recorded).toBe(true);
+  });
+
+  it("挤动其他卡片、跨页或改变显隐/折叠时即使位移很小也会备份", () => {
+    const cardA = makeCard("c1", 0.1, 0.1);
+    const cardB = makeCard("c2", 0.5, 0.5);
+    const bothMoved = [
+      makeCard("c1", 0.1 + 32 / 1920, 0.1),
+      makeCard("c2", 0.5 + 32 / 1920, 0.5),
+    ];
+    expect(
+      appendLayoutHistorySnapshot({
+        history: [],
+        beforeCards: [cardA, cardB],
+        afterCards: bothMoved,
+        reason: "manual_drag",
+        viewport: VP,
+        nowMs: 1000,
+      }).recorded,
+    ).toBe(true);
+
+    const crossPage = [{ ...cardA, desktopLayout: { ...cardA.desktopLayout, page: 1 } }];
+    expect(
+      appendLayoutHistorySnapshot({
+        history: [],
+        beforeCards: [{ ...cardA, desktopLayout: { ...cardA.desktopLayout, page: 0 } }],
+        afterCards: crossPage,
+        reason: "manual_drag",
+        viewport: VP,
+        nowMs: 2000,
+      }).recorded,
+    ).toBe(true);
+
+    const collapsed = [{ ...cardA, collapsed: true }];
+    expect(
+      appendLayoutHistorySnapshot({
+        history: [],
+        beforeCards: [cardA],
+        afterCards: collapsed,
+        reason: "manual_drag",
+        viewport: VP,
+        nowMs: 3000,
+      }).recorded,
+    ).toBe(true);
+  });
+
+  it("30 秒会话窗口内合并连续有效调整，返回同一引用且不刷新时间", () => {
+    const start = [makeCard("c1", 0.1, 0.1)];
+    const moved1 = [makeCard("c1", 0.3, 0.2)];
+    const moved2 = [makeCard("c1", 0.5, 0.4)];
+    const r1 = appendLayoutHistorySnapshot({
+      history: [],
+      beforeCards: start,
+      afterCards: moved1,
+      reason: "manual_drag",
+      viewport: VP,
+      nowMs: 10_000,
+    });
+    expect(r1.recorded).toBe(true);
+    const firstUpdatedAt = r1.history[0].updatedAt;
+
+    const r2 = appendLayoutHistorySnapshot({
+      history: r1.history,
+      beforeCards: moved1,
+      afterCards: moved2,
+      reason: "manual_drag",
+      viewport: VP,
+      nowMs: 10_000 + MANUAL_MERGE_WINDOW_MS - 1000,
+      lastManualSessionAtMs: r1.nextManualSessionAtMs,
+    });
+    expect(r2.recorded).toBe(false);
+    expect(r2.history).toBe(r1.history);
+    expect(r2.history[0].updatedAt).toBe(firstUpdatedAt);
+    expect(r2.nextManualSessionAtMs).toBe(10_000 + MANUAL_MERGE_WINDOW_MS - 1000);
+
+    const r3 = appendLayoutHistorySnapshot({
+      history: r2.history,
+      beforeCards: moved2,
+      afterCards: [makeCard("c1", 0.7, 0.6)],
+      reason: "manual_drag",
+      viewport: VP,
+      nowMs: (r2.nextManualSessionAtMs ?? 0) + MANUAL_MERGE_WINDOW_MS + 500,
+      lastManualSessionAtMs: r2.nextManualSessionAtMs,
+    });
+    expect(r3.recorded).toBe(true);
+    expect(r3.history).toHaveLength(2);
+  });
+
+  it("同主题 + 同视口最近快照内容一致时自动跳过重复记录", () => {
+    const cards = [makeCard("c1", 0.2, 0.2)];
+    const first = appendLayoutHistorySnapshot({
+      history: [],
+      beforeCards: cards,
+      afterCards: [makeCard("c1", 0.4, 0.3)],
+      reason: "theme_switch",
+      viewport: VP,
+      theme: { id: "classic-b", name: "经典 B" },
+      nowMs: 1000,
+    });
+    const dup = appendLayoutHistorySnapshot({
+      history: first.history,
+      beforeCards: cards,
+      afterCards: [makeCard("c1", 0.4, 0.3)],
+      reason: "theme_switch",
+      viewport: VP,
+      theme: { id: "classic-b", name: "经典 B" },
+      nowMs: 2000,
+    });
+    expect(dup.recorded).toBe(false);
+    expect(dup.history).toBe(first.history);
+
+    // 手动保存始终留档
+    const manualSave = appendLayoutHistorySnapshot({
+      history: first.history,
+      beforeCards: cards,
+      afterCards: [makeCard("c1", 0.4, 0.3)],
+      reason: "manual_save",
+      viewport: VP,
+      theme: { id: "classic-b", name: "经典 B" },
+      nowMs: 3000,
+    });
+    expect(manualSave.recorded).toBe(true);
+  });
 });

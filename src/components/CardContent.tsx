@@ -35,7 +35,6 @@ interface CardContentProps {
   ) => void;
   onDeleteCard: (cardId: string) => void;
   /** 按用途分类将整理卡拆分为独立可折叠分区卡 */
-  onSplitOrganizer?: (card: CardInstance, kinds: string[]) => void;
 }
 
 /**
@@ -72,7 +71,6 @@ export function CardContent({
   onUpdateCard,
   onUpdateLayout,
   onDeleteCard,
-  onSplitOrganizer,
 }: CardContentProps) {
   if (card.kind === "container") {
     return (
@@ -228,7 +226,6 @@ export function CardContent({
       <BuiltinPluginCard
         card={card}
         plugin={plugin}
-        onSplitOrganizer={onSplitOrganizer}
         layoutLocked={layoutLocked}
         singleClickOpen={singleClickOpen}
         variant={variant}

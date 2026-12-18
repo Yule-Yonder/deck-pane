@@ -6,6 +6,8 @@ export type MechanicalPanelKind = "add-left" | "add-right" | "remove-left" | "re
 
 export interface MechanicalCardPanelProps {
   kind: MechanicalPanelKind;
+  /** 正在播放关闭淡出：移除命中区/交互，仅保留视觉 */
+  closing?: boolean;
   /** 左侧托架卡片（按槽位 上/中/下 顺序） */
   trayCards: CardInstance[];
   /** 右侧卡栈卡片（队列顺序） */
@@ -125,6 +127,7 @@ function CardGlyph({ card }: { card: CardInstance }) {
 
 export function MechanicalCardPanel({
   kind,
+  closing = false,
   trayCards,
   queueCards,
   hiddenCards,
@@ -141,6 +144,7 @@ export function MechanicalCardPanel({
   onRequestNewCard,
   onClose,
 }: MechanicalCardPanelProps) {
+  const hitRegion = closing ? undefined : "orb";
   const isAdd = kind === "add-left" || kind === "add-right";
   const isLeft = kind === "add-left" || kind === "remove-left";
   const [query, setQuery] = useState("");
@@ -194,7 +198,7 @@ export function MechanicalCardPanel({
           <button
             type="button"
             className={`mr-panel-btn mr-panel-btn--${confirming.action === "delete" ? "danger" : "gold"}`}
-            data-hit-region="orb"
+            data-hit-region={hitRegion}
             onClick={() => {
               const action = confirming.action;
               setConfirming(null);
@@ -207,7 +211,7 @@ export function MechanicalCardPanel({
           <button
             type="button"
             className="mr-panel-btn mr-panel-btn--ghost"
-            data-hit-region="orb"
+            data-hit-region={hitRegion}
             onClick={() => setConfirming(null)}
           >
             取消
@@ -220,7 +224,7 @@ export function MechanicalCardPanel({
         <button
           type="button"
           className="mr-panel-btn mr-panel-btn--gold"
-          data-hit-region="orb"
+          data-hit-region={hitRegion}
           onClick={() => {
             if (kind === "remove-left") {
               onRemoveToRight(card.id);
@@ -236,7 +240,7 @@ export function MechanicalCardPanel({
         <button
           type="button"
           className="mr-panel-btn mr-panel-btn--ghost"
-          data-hit-region="orb"
+          data-hit-region={hitRegion}
           onClick={() => setConfirming({ cardId: card.id, action: "hide" })}
         >
           隐藏
@@ -244,7 +248,7 @@ export function MechanicalCardPanel({
         <button
           type="button"
           className="mr-panel-btn mr-panel-btn--danger"
-          data-hit-region="orb"
+          data-hit-region={hitRegion}
           onClick={() => setConfirming({ cardId: card.id, action: "delete" })}
         >
           删除
@@ -255,11 +259,12 @@ export function MechanicalCardPanel({
 
   return (
     <section
-      className="mr-card-panel"
+      className={`mr-card-panel${closing ? " is-closing" : ""}`}
       data-kind={kind}
-      data-hit-region="modal"
+      data-hit-region={closing ? undefined : "modal"}
       role="dialog"
       aria-label={title}
+      aria-hidden={closing ? true : undefined}
       style={{ left: `${panelLeft}px` }}
       onWheel={(event) => event.stopPropagation()}
     >
@@ -273,7 +278,7 @@ export function MechanicalCardPanel({
           className="mr-panel-close"
           aria-label="关闭"
           title="关闭"
-          data-hit-region="orb"
+          data-hit-region={hitRegion}
           onClick={onClose}
         >
           ×
@@ -285,7 +290,7 @@ export function MechanicalCardPanel({
           <button
             type="button"
             className="mr-panel-new"
-            data-hit-region="orb"
+            data-hit-region={hitRegion}
             onClick={() =>
               onRequestNewCard(
                 isLeft ? "left" : "right",
@@ -304,7 +309,7 @@ export function MechanicalCardPanel({
             </span>
           </button>
 
-          <label className="mr-panel-search" data-hit-region="orb">
+          <label className="mr-panel-search" data-hit-region={hitRegion}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <circle cx="11" cy="11" r="6.5" />
               <path d="m16 16 4.5 4.5" />
@@ -340,7 +345,7 @@ export function MechanicalCardPanel({
                     <button
                       type="button"
                       className="mr-panel-btn mr-panel-btn--gold"
-                      data-hit-region="orb"
+                      data-hit-region={hitRegion}
                       onClick={() =>
                         isLeft
                           ? onAddToLeft(card.id, trayFull ? replacementSlot : undefined)
@@ -363,7 +368,7 @@ export function MechanicalCardPanel({
                   key={name}
                   type="button"
                   className={`mr-panel-slot${replacementSlot === index ? " is-selected" : ""}`}
-                  data-hit-region="orb"
+                  data-hit-region={hitRegion}
                   aria-pressed={replacementSlot === index}
                   onClick={() => onReplacementSlotChange(index)}
                 >
@@ -394,7 +399,7 @@ export function MechanicalCardPanel({
                       <button
                         type="button"
                         className="mr-panel-btn mr-panel-btn--gold"
-                        data-hit-region="orb"
+                        data-hit-region={hitRegion}
                         onClick={() =>
                           isLeft
                             ? onRestoreHiddenToLeft(
@@ -428,7 +433,7 @@ export function MechanicalCardPanel({
                   key={name}
                   type="button"
                   className="mr-panel-slot"
-                  data-hit-region="orb"
+                  data-hit-region={hitRegion}
                   onClick={() => {
                     const cardId = pendingLeftCardId;
                     setPendingLeftCardId(null);
@@ -441,7 +446,7 @@ export function MechanicalCardPanel({
               <button
                 type="button"
                 className="mr-panel-btn mr-panel-btn--ghost"
-                data-hit-region="orb"
+                data-hit-region={hitRegion}
                 onClick={() => setPendingLeftCardId(null)}
               >
                 取消

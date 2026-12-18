@@ -2,6 +2,7 @@
 import { readOrganizerLayout, readOrbitStyle, readWallpaper } from "./organizerLayout";
 import { clampOrganizerTileSize } from "./metroTileStyle";
 import { desktopRectsOverlap, findEmptyDesktopSlot } from "./layoutEngine";
+import { PITCH } from "./layoutTokens";
 import { migrateLegacyRect } from "./viewportMigration";
 import { placeWithVerticalExpansion } from "./smartSlot";
 import type {
@@ -15,9 +16,12 @@ export const MAX_LAYOUT_HISTORY = 20;
 /** 经典 Bento 比例/装箱修复后的布局版本；主题切换自动恢复只接受该版本及以上的快照。 */
 export const LAYOUT_HISTORY_LAYOUT_VERSION = 2;
 /** 连续手拖/缩放合并窗口（ms）：窗口期内的连贯调整仅保留进入本轮调整前的那一次快照 */
-export const MANUAL_MERGE_WINDOW_MS = 8000;
+export const MANUAL_MERGE_WINDOW_MS = 30_000;
 /** 认定布局发生有效变化的最小像素位移/尺寸变化阈值 */
 const MIN_PIXEL_CHANGE = 8;
+/** 微调阈值：位移不超过 2 个节距（64px），尺寸每边不超过 1 个节距（32px） */
+export const MICRO_MOVE_PX = 2 * PITCH;
+export const MICRO_RESIZE_PX = PITCH;
 
 const MECHANICAL_REEL_LAYOUT_KEY = "td_mechanical_reel_layout_v1";
 const MECHANICAL_REEL_FOCUS_KEY = "td_mechanical_reel_focus";
@@ -217,6 +221,82 @@ export function isLayoutMeaningfullyDifferent(
 }
 
 /**
+ * 判断一次手动拖拽/缩放是否属于「微调」（含无变化），微调不写入布局历史：
+ * - 卡片集合、显隐/折叠状态与整理卡配置均未变化；
+ * - 仅 1 张卡片发生几何变化（未挤动其他卡片）；
+ * - 未跨页，位移每轴 ≤ 2 个节距，宽高每边变化 ≤ 1 个节距。
+ */
+export function isMicroManualAdjustment(
+  beforeCards: CardInstance[],
+  afterCards: CardInstance[],
+  vp: { width: number; height: number },
+): boolean {
+  if (beforeCards.length !== afterCards.length) {
+    return false;
+  }
+  const afterMap = new Map(afterCards.map((c) => [c.id, c]));
+  const vpW = Math.max(vp.width, 960);
+  const vpH = Math.max(vp.height, 640);
+  let changedCount = 0;
+  for (const prev of beforeCards) {
+    const next = afterMap.get(prev.id);
+    if (!next) {
+      return false;
+    }
+    if (
+      Boolean(prev.hidden) !== Boolean(next.hidden) ||
+      Boolean(prev.collapsed) !== Boolean(next.collapsed)
+    ) {
+      return false;
+    }
+    if (JSON.stringify(organizerDetails(prev)) !== JSON.stringify(organizerDetails(next))) {
+      return false;
+    }
+    if ((prev.desktopLayout.page ?? 0) !== (next.desktopLayout.page ?? 0)) {
+      return false;
+    }
+    const dx = Math.abs(
+      Math.round(prev.desktopLayout.xPct * vpW) -
+        Math.round(next.desktopLayout.xPct * vpW),
+    );
+    const dy = Math.abs(
+      Math.round(prev.desktopLayout.canvasY ?? prev.desktopLayout.yPct * vpH) -
+        Math.round(next.desktopLayout.canvasY ?? next.desktopLayout.yPct * vpH),
+    );
+    const dw = Math.abs(prev.desktopLayout.width - next.desktopLayout.width);
+    const dh = Math.abs(prev.desktopLayout.height - next.desktopLayout.height);
+    if (dx === 0 && dy === 0 && dw === 0 && dh === 0) {
+      continue;
+    }
+    changedCount += 1;
+    if (changedCount > 1) {
+      return false;
+    }
+    if (dx > MICRO_MOVE_PX || dy > MICRO_MOVE_PX || dw > MICRO_RESIZE_PX || dh > MICRO_RESIZE_PX) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 比较两条快照的显示内容是否一致（忽略 id、时间与来源原因） */
+export function isSameSnapshotContent(
+  a: LayoutHistoryEntry,
+  b: LayoutHistoryEntry,
+): boolean {
+  return (
+    a.themeId === b.themeId &&
+    a.themeLayoutId === b.themeLayoutId &&
+    Math.round(a.viewport?.width ?? 0) === Math.round(b.viewport?.width ?? 0) &&
+    Math.round(a.viewport?.height ?? 0) === Math.round(b.viewport?.height ?? 0) &&
+    Math.round((a.paneLeftPct ?? 0) * 10000) === Math.round((b.paneLeftPct ?? 0) * 10000) &&
+    (a.pageCount ?? 1) === (b.pageCount ?? 1) &&
+    JSON.stringify(a.mechanicalReel ?? null) === JSON.stringify(b.mechanicalReel ?? null) &&
+    buildSnapshotSignature(a.cards) === buildSnapshotSignature(b.cards)
+  );
+}
+
+/**
  * 读取桌面布局元信息（左栏宽度、显式页数）。
  *
  * 注意：桌面窗口与设置窗口是两个独立 webview，模块级变量不共享，
@@ -312,9 +392,10 @@ export function trimLayoutHistory(
 
 /**
  * 尝试向历史栈写入一条布局快照，内置防刷屏机制：
- * 1. 无实质几何变化不记录；
- * 2. manual_drag / manual_resize 在合并窗口内连续微调仅延续同一会话，不生成碎片记录；
- * 3. 与栈顶最近一条几何签名完全相同时不重复写入。
+ * 1. 手动拖拽/缩放的微调（小范围位移/缩放）不记录；
+ * 2. manual_drag / manual_resize 在合并窗口内连续调整仅延续同一会话，不生成碎片记录；
+ * 3. 与「同主题 + 同视口」最近一条快照内容完全相同时不重复写入；
+ * 4. 没有新记录时返回原 history 引用，避免调用方误触发写盘。
  */
 export function appendLayoutHistorySnapshot({
   history,
@@ -336,7 +417,29 @@ export function appendLayoutHistorySnapshot({
   }
 
   const isManual = reason === "manual_drag" || reason === "manual_resize";
-  if (
+  const vpW = Math.max(Math.round(viewport.width), 1);
+  const vpH = Math.max(Math.round(viewport.height), 1);
+  const canMergeManualSession =
+    isManual &&
+    lastManualSessionAtMs !== null &&
+    nowMs - lastManualSessionAtMs < MANUAL_MERGE_WINDOW_MS &&
+    history.length > 0 &&
+    (history[0].reason === "manual_drag" || history[0].reason === "manual_resize") &&
+    history[0].themeId === theme?.id &&
+    history[0].viewport?.width === vpW &&
+    history[0].viewport?.height === vpH;
+
+  if (isManual) {
+    // 微调不新增记录；若正处于调整会话内，仅续期会话时间窗
+    if (isMicroManualAdjustment(beforeCards, afterCards, viewport)) {
+      return {
+        history,
+        recorded: false,
+        entry: null,
+        nextManualSessionAtMs: canMergeManualSession ? nowMs : lastManualSessionAtMs,
+      };
+    }
+  } else if (
     reason !== "manual_save" &&
     reason !== "theme_switch" &&
     !isLayoutMeaningfullyDifferent(beforeCards, afterCards, viewport)
@@ -349,20 +452,10 @@ export function appendLayoutHistorySnapshot({
     };
   }
 
-  // 连续手拖/缩放合并窗口：8 秒内连续调卡片位置或尺寸时，保留进入该调整会话前的旧快照并刷新会话时间戳，不刷屏
-  if (
-    isManual &&
-    lastManualSessionAtMs !== null &&
-    nowMs - lastManualSessionAtMs < MANUAL_MERGE_WINDOW_MS &&
-    history.length > 0 &&
-    (history[0].reason === "manual_drag" || history[0].reason === "manual_resize")
-  ) {
-    const updatedHead: LayoutHistoryEntry = {
-      ...history[0],
-      updatedAt: new Date(nowMs).toISOString(),
-    };
+  // 连续手拖/缩放合并窗口：窗口内连续调整保留进入会话前的旧快照，不刷新 updatedAt、不写盘
+  if (canMergeManualSession) {
     return {
-      history: [updatedHead, ...history.slice(1)],
+      history,
       recorded: false,
       entry: null,
       nextManualSessionAtMs: nowMs,
@@ -376,21 +469,22 @@ export function appendLayoutHistorySnapshot({
     nowMs,
     theme,
   );
-  const candidateSig = buildSnapshotSignature(candidate.cards);
-  if (
-    history.length > 0 &&
-    history[0].themeId === candidate.themeId &&
-    history[0].viewport.width === candidate.viewport.width &&
-    history[0].viewport.height === candidate.viewport.height &&
-    buildSnapshotSignature(history[0].cards) === candidateSig &&
-    reason !== "manual_save"
-  ) {
-    return {
-      history,
-      recorded: false,
-      entry: null,
-      nextManualSessionAtMs: isManual ? nowMs : lastManualSessionAtMs,
-    };
+  if (reason !== "manual_save") {
+    const latestSameScope = history.find(
+      (entry) =>
+        entry.themeId === candidate.themeId &&
+        (entry.layoutVersion ?? 1) >= LAYOUT_HISTORY_LAYOUT_VERSION &&
+        entry.viewport?.width === candidate.viewport.width &&
+        entry.viewport?.height === candidate.viewport.height,
+    );
+    if (latestSameScope && isSameSnapshotContent(latestSameScope, candidate)) {
+      return {
+        history,
+        recorded: false,
+        entry: null,
+        nextManualSessionAtMs: isManual ? nowMs : lastManualSessionAtMs,
+      };
+    }
   }
 
   const nextHistory = trimLayoutHistory([candidate, ...history]);

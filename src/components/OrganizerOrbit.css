@@ -3,11 +3,11 @@
   position: absolute;
   inset: 0;
   background: linear-gradient(
-    rgb(var(--td-card-rgb) / 0.94),
-    rgb(var(--td-card-rgb) / 0.65) 56px,
+    rgb(var(--td-card-rgb) / calc(var(--td-alpha, 0.8) * 0.94)),
+    rgb(var(--td-card-rgb) / calc(var(--td-alpha, 0.8) * 0.65)) 56px,
     transparent 38%,
     transparent 86%,
-    rgb(var(--td-card-rgb) / 0.35)
+    rgb(var(--td-card-rgb) / calc(var(--td-alpha, 0.8) * 0.35))
   );
 }
 
@@ -23,7 +23,7 @@
   outline-offset: 1px;
 }
 .organizer-wall-editor .td-surface-item > button {
-  background-color: rgb(var(--td-card-rgb) / 0.92);
+  background-color: var(--td-card-bg);
 }
 .organizer-3d {
   container-type: inline-size;
@@ -41,14 +41,11 @@
 }
 .orbit-background ~ div .orbit-footer,
 .orbit-background ~ div .organizer-tools {
-  background-color: rgb(var(--td-card-rgb) / 0.85);
+  background-color: var(--td-card-bg);
   border-radius: 10px;
 }
 .orbit-background ~ div .orbit-stage {
   background: transparent;
-}
-.orbit-background ~ div .orbit-card {
-  background-color: rgb(var(--td-card-rgb) / 0.95);
 }
 .orbit-card[data-front="false"] .orbit-items {
   opacity: 0.56;
@@ -99,25 +96,23 @@
   display: flex;
   flex-direction: column;
   padding: 12px;
-  background:
-    linear-gradient(
-      150deg,
-      color-mix(in srgb, var(--orbit-tone) 20%, transparent),
-      transparent 76%
-    ),
-    rgb(var(--td-card-rgb));
+  background-color: var(--td-card-bg);
+  background-image: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--orbit-tone) 20%, transparent),
+    transparent 76%
+  );
   border: 1px solid color-mix(in srgb, var(--orbit-tone) 34%, transparent);
   box-shadow: 0 8px 22px rgb(var(--td-scrim-rgb) / 0.16);
 }
 .orbit-card[data-front="false"] {
   cursor: pointer;
-  background:
-    linear-gradient(
-      160deg,
-      color-mix(in srgb, var(--orbit-tone) 36%, transparent),
-      transparent 90%
-    ),
-    rgb(var(--td-card-rgb));
+  background-color: var(--td-card-bg);
+  background-image: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--orbit-tone) 36%, transparent),
+    transparent 90%
+  );
 }
 .orbit-card[data-front="false"] .orbit-items {
   pointer-events: none;

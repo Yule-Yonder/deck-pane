@@ -131,6 +131,7 @@ pub struct FetchedMessage {
     pub subject: String,
     pub sender: String,
     pub recipients: String,
+    pub cc: String,
     pub snippet: String,
     pub date_ts: i64,
     pub date_display: String,
@@ -1049,6 +1050,7 @@ pub fn parse_raw_message_with_internal_date(
             subject: EMPTY_SUBJECT.to_string(),
             sender: String::new(),
             recipients: String::new(),
+            cc: String::new(),
             snippet: String::new(),
             date_ts,
             date_display,
@@ -1080,6 +1082,7 @@ pub fn parse_raw_message_with_internal_date(
         subject,
         sender: format_address_list(message.from()),
         recipients: format_address_list(message.to()),
+        cc: format_address_list(message.cc()),
         snippet: build_snippet(&message),
         date_ts,
         date_display,
@@ -1439,6 +1442,7 @@ mod tests {
     fn multipart_fixture() -> Vec<u8> {
         let raw = "From: =?UTF-8?B?5byg5LiJ?= <zhangsan@example.com>\r\n\
 To: 李四 <lisi@example.com>\r\n\
+Cc: 王五 <ww@example.com>\r\n\
 Subject: =?UTF-8?B?5rWL6K+V6YKu5Lu2?=\r\n\
 Date: Tue, 02 Dec 2026 16:45:00 +0800\r\n\
 Message-ID: <abc123@example.com>\r\n\
@@ -1545,6 +1549,7 @@ PGh0bWw+PGJvZHk+PHA+SFRNTCDmraPmlofmrrXokL08L3A+PC9ib2R5PjwvaHRtbD4=\r\n\
         assert_eq!(parsed.subject, "测试邮件");
         assert_eq!(parsed.sender, "张三 <zhangsan@example.com>");
         assert_eq!(parsed.recipients, "李四 <lisi@example.com>");
+        assert_eq!(parsed.cc, "王五 <ww@example.com>");
         // mail-parser 返回的 Message-ID 已剥离尖括号
         assert_eq!(parsed.message_id.as_deref(), Some("abc123@example.com"));
         assert!(parsed.seen);

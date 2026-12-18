@@ -348,6 +348,7 @@ function buildQuotedBody(params: {
   label: string;
   sender: string;
   recipients: string;
+  cc?: string;
   subject: string;
   dateDisplay: string;
   bodyHtml?: string | null;
@@ -362,6 +363,7 @@ function buildQuotedBody(params: {
     `发件人：${escapeQuoteHtml(params.sender || "（未知）")}`,
     params.dateDisplay ? `时间：${escapeQuoteHtml(params.dateDisplay)}` : "",
     params.recipients ? `收件人：${escapeQuoteHtml(params.recipients)}` : "",
+    params.cc ? `抄送：${escapeQuoteHtml(params.cc)}` : "",
     `主题：${escapeQuoteHtml(params.subject || "（无主题）")}`,
   ]
     .filter(Boolean)
@@ -379,7 +381,7 @@ function buildQuotedBody(params: {
     params.dateDisplay ? `时间：${params.dateDisplay}\n` : ""
   }${params.recipients ? `收件人：${params.recipients}\n` : ""}主题：${
     params.subject
-  }\n\n${plainSource}`;
+  }${params.cc ? `\n抄送：${params.cc}` : ""}\n\n${plainSource}`;
   return { bodyHtml, bodyText };
 }
 
@@ -389,6 +391,7 @@ export function buildReplyDraft(params: {
   selfEmail: string;
   sender: string;
   recipients: string;
+  cc?: string;
   subject: string;
   dateDisplay: string;
   bodyHtml?: string | null;
@@ -398,6 +401,7 @@ export function buildReplyDraft(params: {
   const selfLower = params.selfEmail.trim().toLowerCase();
   const senderAddrs = extractEmailAddresses(params.sender);
   const recipientAddrs = extractEmailAddresses(params.recipients);
+  const ccSourceAddrs = extractEmailAddresses(params.cc ?? "");
 
   let toAddrs = senderAddrs.filter((addr) => addr.toLowerCase() !== selfLower);
   if (toAddrs.length === 0) {
@@ -409,16 +413,24 @@ export function buildReplyDraft(params: {
 
   const toLowerSet = new Set(toAddrs.map((addr) => addr.toLowerCase()));
   const ccAddrs = params.replyAll
-    ? recipientAddrs.filter((addr) => {
-        const key = addr.toLowerCase();
-        return key !== selfLower && !toLowerSet.has(key);
-      })
+    ? (() => {
+        const seen = new Set<string>();
+        return [...recipientAddrs, ...ccSourceAddrs].filter((addr) => {
+          const key = addr.toLowerCase();
+          if (key === selfLower || toLowerSet.has(key) || seen.has(key)) {
+            return false;
+          }
+          seen.add(key);
+          return true;
+        });
+      })()
     : [];
 
   const { bodyHtml, bodyText } = buildQuotedBody({
     label: "原始邮件",
     sender: params.sender,
     recipients: params.recipients,
+    cc: params.cc,
     subject: params.subject,
     dateDisplay: params.dateDisplay,
     bodyHtml: params.bodyHtml,
@@ -444,6 +456,7 @@ export function buildForwardDraft(params: {
   accountId: string;
   sender: string;
   recipients: string;
+  cc?: string;
   subject: string;
   dateDisplay: string;
   bodyHtml?: string | null;
@@ -453,6 +466,7 @@ export function buildForwardDraft(params: {
     label: "转发邮件",
     sender: params.sender,
     recipients: params.recipients,
+    cc: params.cc,
     subject: params.subject,
     dateDisplay: params.dateDisplay,
     bodyHtml: params.bodyHtml,

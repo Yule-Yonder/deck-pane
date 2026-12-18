@@ -336,7 +336,7 @@ export function LayoutHistoryPanel({
 
       {history.length === 0 ? (
         <div className="py-8 text-center rounded-xl border border-dashed border-slate-200 bg-white text-[0.6875rem] text-slate-400">
-          暂无布局记录。在桌面上拖动卡片、调整大小、切换主题或点击「重置布局」时会自动保留当前主题布局快照，也可点击右上角「保存当前布局」。
+          暂无布局记录。在桌面上拖动卡片、调整大小或切换主题时会自动保留当前主题布局快照，也可点击右上角「保存当前布局」。
         </div>
       ) : (
         <div className="grid grid-cols-12 gap-3 items-stretch">
