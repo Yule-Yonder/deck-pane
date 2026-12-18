@@ -1617,9 +1617,10 @@ pub fn pick_directory(
                 if let Some(ref init_dir) = initial_path {
                     let init_str = init_dir.to_string_lossy();
                     let wide_init = to_wide_null(&init_str);
-                    if let Ok(folder_item) =
-                        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide_init.as_ptr()), None)
-                    {
+                    if let Ok(folder_item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                        PCWSTR(wide_init.as_ptr()),
+                        None,
+                    ) {
                         let _ = dialog.SetFolder(&folder_item);
                     }
                 }
@@ -1858,9 +1859,14 @@ fn builtin_desktop_new_templates() -> Vec<ResolvedNewTemplate> {
 }
 
 #[cfg(windows)]
-fn reg_query_string(hkey: windows::Win32::System::Registry::HKEY, value_name: Option<&str>) -> Option<String> {
+fn reg_query_string(
+    hkey: windows::Win32::System::Registry::HKEY,
+    value_name: Option<&str>,
+) -> Option<String> {
     use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{RegQueryValueExW, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
+    use windows::Win32::System::Registry::{
+        RegQueryValueExW, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    };
 
     let wide_name = value_name.map(to_wide_null);
     let name_ptr = wide_name
@@ -1871,8 +1877,15 @@ fn reg_query_string(hkey: windows::Win32::System::Registry::HKEY, value_name: Op
     let mut reg_type = REG_VALUE_TYPE(0);
     let mut byte_len: u32 = 0;
     unsafe {
-        if RegQueryValueExW(hkey, name_ptr, None, Some(&mut reg_type), None, Some(&mut byte_len))
-            .is_err()
+        if RegQueryValueExW(
+            hkey,
+            name_ptr,
+            None,
+            Some(&mut reg_type),
+            None,
+            Some(&mut byte_len),
+        )
+        .is_err()
         {
             return None;
         }
@@ -1896,8 +1909,10 @@ fn reg_query_string(hkey: windows::Win32::System::Registry::HKEY, value_name: Op
             return None;
         }
         let u16s: Vec<u16> = buf[..(byte_len as usize)]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         let raw_text = String::from_utf16_lossy(&u16s)
             .trim_end_matches('\0')
@@ -1934,7 +1949,10 @@ fn expand_env_string(input: &str) -> String {
 }
 
 #[cfg(windows)]
-fn reg_query_binary(hkey: windows::Win32::System::Registry::HKEY, value_name: &str) -> Option<Vec<u8>> {
+fn reg_query_binary(
+    hkey: windows::Win32::System::Registry::HKEY,
+    value_name: &str,
+) -> Option<Vec<u8>> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{RegQueryValueExW, REG_BINARY, REG_VALUE_TYPE};
 
@@ -2111,7 +2129,13 @@ fn resolved_desktop_new_templates() -> &'static [ResolvedNewTemplate] {
             // 按常见桌面右键「新建」体验精选探测，不遍历整个 HKCR，保证低开销与高相关性
             let candidates: &[(&str, &str, &str, &str, &str)] = &[
                 ("docx", ".docx", "Word 文档", "新建 Word 文档.docx", "doc"),
-                ("xlsx", ".xlsx", "Excel 工作表", "新建 Excel 工作表.xlsx", "sheet"),
+                (
+                    "xlsx",
+                    ".xlsx",
+                    "Excel 工作表",
+                    "新建 Excel 工作表.xlsx",
+                    "sheet",
+                ),
                 (
                     "pptx",
                     ".pptx",
@@ -2119,9 +2143,21 @@ fn resolved_desktop_new_templates() -> &'static [ResolvedNewTemplate] {
                     "新建 PowerPoint 演示文稿.pptx",
                     "slide",
                 ),
-                ("wps", ".wps", "WPS 文字文档", "新建 WPS 文字文档.wps", "doc"),
+                (
+                    "wps",
+                    ".wps",
+                    "WPS 文字文档",
+                    "新建 WPS 文字文档.wps",
+                    "doc",
+                ),
                 ("et", ".et", "WPS 表格", "新建 WPS 表格.et", "sheet"),
-                ("dps", ".dps", "WPS 演示文稿", "新建 WPS 演示文稿.dps", "slide"),
+                (
+                    "dps",
+                    ".dps",
+                    "WPS 演示文稿",
+                    "新建 WPS 演示文稿.dps",
+                    "slide",
+                ),
                 ("rtf", ".rtf", "RTF 文档", "新建 RTF 文档.rtf", "doc"),
                 ("bmp", ".bmp", "位图图像", "新建位图图像.bmp", "image"),
             ];
@@ -2170,7 +2206,10 @@ fn unique_new_item_name(base_name: &str, is_dir: bool, idx: usize) -> String {
 }
 
 /// 将指定载荷原子写入目标路径（`create_new(true)` 防并发覆盖，写失败自动清理半成品）
-fn write_shell_new_file_atomic(target: &Path, payload: &ShellNewPayload) -> Result<(), std::io::Error> {
+fn write_shell_new_file_atomic(
+    target: &Path,
+    payload: &ShellNewPayload,
+) -> Result<(), std::io::Error> {
     use std::io::Write;
 
     let mut file = fs::OpenOptions::new()
@@ -2182,9 +2221,8 @@ fn write_shell_new_file_atomic(target: &Path, payload: &ShellNewPayload) -> Resu
         ShellNewPayload::Empty | ShellNewPayload::Directory => Ok(()),
         ShellNewPayload::Bytes(bytes) => file.write_all(bytes),
         #[cfg(windows)]
-        ShellNewPayload::TemplateFile(src_path) => {
-            fs::File::open(src_path).and_then(|mut src| std::io::copy(&mut src, &mut file).map(|_| ()))
-        }
+        ShellNewPayload::TemplateFile(src_path) => fs::File::open(src_path)
+            .and_then(|mut src| std::io::copy(&mut src, &mut file).map(|_| ())),
     };
     drop(file);
     if let Err(err) = write_res {
@@ -2317,16 +2355,14 @@ pub fn create_desktop_item(
     custom_name: Option<&str>,
 ) -> Result<CreatedDesktopItem, String> {
     let (user_desktop, _) = resolve_desktop_dirs();
-    let desktop_dir = user_desktop
-        .ok_or_else(|| "未能定位当前用户桌面目录".to_string())?;
+    let desktop_dir = user_desktop.ok_or_else(|| "未能定位当前用户桌面目录".to_string())?;
     create_desktop_item_in_dir(&desktop_dir, template_id, custom_name)
 }
 
 /// 在系统资源管理器中打开当前用户真实桌面目录
 pub fn open_user_desktop_folder() -> Result<(), String> {
     let (user_desktop, _) = resolve_desktop_dirs();
-    let desktop_dir = user_desktop
-        .ok_or_else(|| "未能定位当前用户桌面目录".to_string())?;
+    let desktop_dir = user_desktop.ok_or_else(|| "未能定位当前用户桌面目录".to_string())?;
     open_folder_or_terminal(&desktop_dir.to_string_lossy(), false)
 }
 
@@ -3045,8 +3081,12 @@ mod tests {
 
         let templates = list_desktop_new_templates();
         assert!(templates.iter().any(|t| t.id == "folder" && t.is_dir));
-        assert!(templates.iter().any(|t| t.id == "txt" && t.extension == ".txt"));
-        assert!(templates.iter().any(|t| t.id == "zip" && t.extension == ".zip"));
+        assert!(templates
+            .iter()
+            .any(|t| t.id == "txt" && t.extension == ".txt"));
+        assert!(templates
+            .iter()
+            .any(|t| t.id == "zip" && t.extension == ".zip"));
 
         // 1. 默认一键新建文件夹，连续两次自动防重名：新建文件夹 -> 新建文件夹 (2)
         let f1 = create_desktop_item_in_dir(&dir, "folder", None).unwrap();

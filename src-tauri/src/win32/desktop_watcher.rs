@@ -49,7 +49,11 @@ struct ParsedNotifyBatch {
 }
 
 /// 合并同一防抖批次内的连续重命名链（如 `A -> B` 后紧接 `B -> C` 折叠为 `A -> C`；`A -> B -> A` 直接抵消）
-fn append_rename_coalesced(renames: &mut Vec<DesktopPathRename>, old_path: String, new_path: String) {
+fn append_rename_coalesced(
+    renames: &mut Vec<DesktopPathRename>,
+    old_path: String,
+    new_path: String,
+) {
     if old_path.eq_ignore_ascii_case(&new_path) {
         return;
     }
@@ -110,8 +114,10 @@ fn parse_file_notify_buffer(dir: &Path, bytes: &[u8]) -> ParsedNotifyBatch {
         let name_end = name_start.saturating_add(name_byte_len);
         if name_end <= bytes.len() && name_byte_len >= 2 {
             let utf16_units: Vec<u16> = bytes[name_start..name_end]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .collect();
             let rel_name = String::from_utf16_lossy(&utf16_units);
             let trimmed_name = rel_name.trim_matches('\0');
@@ -124,7 +130,8 @@ fn parse_file_notify_buffer(dir: &Path, bytes: &[u8]) -> ParsedNotifyBatch {
                     }
                     ACTION_RENAMED_OLD_NAME => {
                         batch.has_relevant_change = true;
-                        pending_old_name = Some(dir.join(trimmed_name).to_string_lossy().into_owned());
+                        pending_old_name =
+                            Some(dir.join(trimmed_name).to_string_lossy().into_owned());
                     }
                     ACTION_RENAMED_NEW_NAME => {
                         batch.has_relevant_change = true;
@@ -308,10 +315,10 @@ where
         FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         OPEN_EXISTING,
     };
-    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows::Win32::System::Threading::{
         CreateEventW, ResetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
     };
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
     /// 单个被监控目录的内核句柄与固定地址 Overlapped I/O 上下文
     struct WatchedDir {
@@ -410,7 +417,10 @@ where
         /// 在退出或剔除前取消未完成 I/O 并等待内核归还缓冲区所有权，彻底杜绝悬垂指针与句柄泄漏
         fn close_inner(&mut self) {
             unsafe {
-                if self.pending && !self.dir_handle.0.is_null() && self.dir_handle != INVALID_HANDLE_VALUE {
+                if self.pending
+                    && !self.dir_handle.0.is_null()
+                    && self.dir_handle != INVALID_HANDLE_VALUE
+                {
                     let _ = CancelIoEx(self.dir_handle, Some(&*self.overlapped));
                     let mut transferred: u32 = 0;
                     let _ = GetOverlappedResult(
@@ -501,24 +511,25 @@ where
             let mut pending_renames: Vec<DesktopPathRename> = Vec::new();
             let mut last_snapshot: Option<Vec<DesktopShortcut>> = None;
 
-            let flush_dirty = |first: &mut Option<Instant>,
-                                   last: &mut Option<Instant>,
-                                   renames_buf: &mut Vec<DesktopPathRename>,
-                                   snapshot: &mut Option<Vec<DesktopShortcut>>| {
-                let renames = std::mem::take(renames_buf);
-                *first = None;
-                *last = None;
+            let flush_dirty =
+                |first: &mut Option<Instant>,
+                 last: &mut Option<Instant>,
+                 renames_buf: &mut Vec<DesktopPathRename>,
+                 snapshot: &mut Option<Vec<DesktopShortcut>>| {
+                    let renames = std::mem::take(renames_buf);
+                    *first = None;
+                    *last = None;
 
-                let shortcuts = shell_ops::scan_desktop_shortcuts_with_icon_cache(
-                    user_desktop.as_deref(),
-                    public_desktop.as_deref(),
-                    &icon_cache_dir,
-                );
-                if should_emit_snapshot(snapshot.as_deref(), &shortcuts, &renames) {
-                    *snapshot = Some(shortcuts.clone());
-                    on_change(DesktopShortcutsChangedPayload { shortcuts, renames });
-                }
-            };
+                    let shortcuts = shell_ops::scan_desktop_shortcuts_with_icon_cache(
+                        user_desktop.as_deref(),
+                        public_desktop.as_deref(),
+                        &icon_cache_dir,
+                    );
+                    if should_emit_snapshot(snapshot.as_deref(), &shortcuts, &renames) {
+                        *snapshot = Some(shortcuts.clone());
+                        on_change(DesktopShortcutsChangedPayload { shortcuts, renames });
+                    }
+                };
 
             loop {
                 let timeout_ms = match compute_debounce_wait(
@@ -546,8 +557,7 @@ where
                     Some(dur) => dur.as_millis().min(u32::MAX as u128).max(1) as u32,
                 };
 
-                let wait_res =
-                    unsafe { WaitForMultipleObjects(&wait_handles, false, timeout_ms) };
+                let wait_res = unsafe { WaitForMultipleObjects(&wait_handles, false, timeout_ms) };
 
                 if wait_res == WAIT_OBJECT_0 {
                     // 收到退出信号
@@ -753,13 +763,28 @@ mod tests {
         let debounce = Duration::from_millis(280);
         let max_wait = Duration::from_millis(1200);
 
-        assert_eq!(compute_debounce_wait(None, None, t0, debounce, max_wait), None);
         assert_eq!(
-            compute_debounce_wait(Some(t0), Some(t0), t0 + Duration::from_millis(100), debounce, max_wait),
+            compute_debounce_wait(None, None, t0, debounce, max_wait),
+            None
+        );
+        assert_eq!(
+            compute_debounce_wait(
+                Some(t0),
+                Some(t0),
+                t0 + Duration::from_millis(100),
+                debounce,
+                max_wait
+            ),
             Some(Duration::from_millis(180))
         );
         assert_eq!(
-            compute_debounce_wait(Some(t0), Some(t0), t0 + Duration::from_millis(300), debounce, max_wait),
+            compute_debounce_wait(
+                Some(t0),
+                Some(t0),
+                t0 + Duration::from_millis(300),
+                debounce,
+                max_wait
+            ),
             Some(Duration::ZERO)
         );
         // 持续写入直到超过上限时立即刷新
@@ -780,10 +805,8 @@ mod tests {
     fn watches_real_temp_desktop_for_add_rename_and_delete() {
         use std::sync::mpsc;
 
-        let root = std::env::temp_dir().join(format!(
-            "deck_pane_watcher_test_{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("deck_pane_watcher_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let user_dir = root.join("desktop");
         let cache_dir = root.join("icons");
@@ -814,9 +837,18 @@ mod tests {
         let added_payload = rx
             .recv_timeout(Duration::from_secs(3))
             .expect("新增桌面文件/文件夹/快捷方式后应收到自发现事件");
-        assert!(added_payload.shortcuts.iter().any(|s| s.name == "新建文档.txt" && s.kind == "file"));
-        assert!(added_payload.shortcuts.iter().any(|s| s.name == "新建项目夹" && s.kind == "folder"));
-        assert!(added_payload.shortcuts.iter().any(|s| s.name == "快捷应用" && s.kind == "app"));
+        assert!(added_payload
+            .shortcuts
+            .iter()
+            .any(|s| s.name == "新建文档.txt" && s.kind == "file"));
+        assert!(added_payload
+            .shortcuts
+            .iter()
+            .any(|s| s.name == "新建项目夹" && s.kind == "folder"));
+        assert!(added_payload
+            .shortcuts
+            .iter()
+            .any(|s| s.name == "快捷应用" && s.kind == "app"));
 
         // 2. 重命名文件
         let renamed_path = user_dir.join("已改名文档.txt");
@@ -824,7 +856,10 @@ mod tests {
         let renamed_payload = rx
             .recv_timeout(Duration::from_secs(3))
             .expect("外部重命名后应收到更新事件");
-        assert!(renamed_payload.shortcuts.iter().any(|s| s.name == "已改名文档.txt"));
+        assert!(renamed_payload
+            .shortcuts
+            .iter()
+            .any(|s| s.name == "已改名文档.txt"));
         assert!(renamed_payload.renames.iter().any(|r| {
             r.old_path.ends_with("新建文档.txt") && r.new_path.ends_with("已改名文档.txt")
         }));
@@ -834,7 +869,10 @@ mod tests {
         let deleted_payload = rx
             .recv_timeout(Duration::from_secs(3))
             .expect("删除文件后应收到更新事件");
-        assert!(!deleted_payload.shortcuts.iter().any(|s| s.name == "已改名文档.txt"));
+        assert!(!deleted_payload
+            .shortcuts
+            .iter()
+            .any(|s| s.name == "已改名文档.txt"));
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&root);

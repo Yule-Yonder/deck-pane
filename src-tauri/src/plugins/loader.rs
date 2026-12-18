@@ -855,7 +855,10 @@ mod tests {
             .expect("应加载 builtin.themes 官方主题插件");
         assert_eq!(builtin.themes.len(), 3);
         let ids: Vec<&str> = builtin.themes.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["adaptive-clear", "minimal-frameless", "mechanical-reel"]);
+        assert_eq!(
+            ids,
+            vec!["adaptive-clear", "minimal-frameless", "mechanical-reel"]
+        );
         assert_eq!(
             builtin.themes[1]
                 .tokens
@@ -896,7 +899,9 @@ mod tests {
         );
         assert_eq!(builtin.manifest.contributes.workspace_layouts.len(), 1);
         assert_eq!(
-            builtin.manifest.contributes.workspace_layouts[0].variants.len(),
+            builtin.manifest.contributes.workspace_layouts[0]
+                .variants
+                .len(),
             4
         );
         assert!(builtin.themes[1]

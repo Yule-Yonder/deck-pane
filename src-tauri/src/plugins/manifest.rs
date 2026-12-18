@@ -397,7 +397,10 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
             }
             if let Some(layout) = &workspace.layout {
                 if layout.layout_id.trim().is_empty() {
-                    return Err(format!("主题 {} 的 workspace.layout.layoutId 不能为空", theme.id));
+                    return Err(format!(
+                        "主题 {} 的 workspace.layout.layoutId 不能为空",
+                        theme.id
+                    ));
                 }
             }
         }
@@ -469,7 +472,10 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
         }
         if let Some(default_variant) = layout.default_variant.as_deref() {
             if !layout.variants.is_empty()
-                && !layout.variants.iter().any(|variant| variant.id == default_variant)
+                && !layout
+                    .variants
+                    .iter()
+                    .any(|variant| variant.id == default_variant)
             {
                 return Err(format!(
                     "布局 {} 的 defaultVariant 不在 variants 中: {}",

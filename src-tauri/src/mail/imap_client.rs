@@ -1247,7 +1247,11 @@ pub fn extract_single_attachment(
                     .position(|(name, _, bytes)| name == attachment_name && bytes.len() == size)
             })
         })
-        .or_else(|| items.iter().position(|(name, _, _)| name == attachment_name))
+        .or_else(|| {
+            items
+                .iter()
+                .position(|(name, _, _)| name == attachment_name)
+        })
         .ok_or_else(|| format!("未找到附件「{attachment_name}」"))?;
 
     let (name, mime, data) = items.swap_remove(matched_idx);

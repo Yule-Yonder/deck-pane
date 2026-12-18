@@ -732,7 +732,11 @@ pub fn fetch_single_attachment(
         (!raw_html.trim().is_empty()).then_some(raw_html.as_str()),
     );
     let target_meta = attachment_size
-        .and_then(|size| metas.iter().find(|m| m.name == attachment_name && m.size == size))
+        .and_then(|size| {
+            metas
+                .iter()
+                .find(|m| m.name == attachment_name && m.size == size)
+        })
         .or_else(|| metas.iter().find(|m| m.name == attachment_name))
         .ok_or_else(|| format!("未找到附件「{attachment_name}」"))?;
     if target_meta.size > crate::mail::mime::MAX_DOWNLOAD_ATTACHMENT_BYTES {

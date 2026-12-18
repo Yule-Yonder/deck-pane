@@ -2395,6 +2395,7 @@ pub fn write_attachment_unique(
 
 /// 直接从邮箱服务端拉取单个附件并落盘到指定目录（免 Base64 回传前端、原子防重名）
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn download_mail_attachment(
     state: State<'_, AppState>,
     account_id: String,
