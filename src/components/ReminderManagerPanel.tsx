@@ -3,6 +3,7 @@
 // 胶囊只负责「到点的那一条」；看未来、改规则、停用来源、查状态都要回到这张面板。
 // 数据全部来自 reminder_query，写操作全部走 reminder_act / reminder_delete。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Settings } from "lucide-react";
 import {
   listenRemindersUpdated,
   openReminderTarget,
@@ -174,7 +175,7 @@ export function ReminderManagerPanel({
             onClick={onOpenSettings}
             className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-[var(--td-text-muted)] hover:opacity-70"
           >
-            ⚙
+            <Settings size={13} strokeWidth={2} aria-hidden="true" />
           </button>
         )}
       </div>

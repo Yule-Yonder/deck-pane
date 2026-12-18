@@ -12,7 +12,7 @@ interface Props {
  */
 export function SchemaForm({ schema, value, onChange }: Props) {
   return (
-    <div className="space-y-3 text-xs">
+    <div className="space-y-2.5 text-xs">
       {Object.entries(schema).map(([key, field]) => {
         const fallbackValue =
           field.type === "select"
@@ -21,9 +21,24 @@ export function SchemaForm({ schema, value, onChange }: Props) {
         const val = value[key] ?? fallbackValue;
         const id = `schema-${key}`;
 
+        if (field.type === "boolean") {
+          return (
+            <label
+              key={key}
+              htmlFor={id}
+              className="flex items-center justify-between gap-3 py-0.5 cursor-pointer select-none"
+            >
+              <span className="font-medium text-[var(--td-text-primary)]">
+                {field.title}
+              </span>
+              {renderSchemaInput(id, key, field, val, value, onChange)}
+            </label>
+          );
+        }
+
         return (
-          <label key={key} htmlFor={id} className="block space-y-1">
-            <span className="font-medium text-[var(--td-text-primary)]">
+          <label key={key} htmlFor={id} className="block space-y-1.5">
+            <span className="block text-[0.6875rem] font-medium text-[var(--td-text-muted)]">
               {field.title}
             </span>
             {renderSchemaInput(id, key, field, val, value, onChange)}
@@ -55,7 +70,7 @@ function renderSchemaInput(
             [key]: e.target.checked,
           })
         }
-        className="td-switch ml-2 align-middle"
+        className="td-switch"
       />
     );
   }
@@ -73,7 +88,7 @@ function renderSchemaInput(
             [key]: e.target.value,
           })
         }
-        className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/70"
+        className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>
@@ -105,7 +120,7 @@ function renderSchemaInput(
           [key]: e.target.value,
         });
       }}
-      className="w-full rounded-lg px-2.5 py-1.5 border border-black/10 bg-white/70"
+      className="w-full rounded-xl px-2.5 py-1.5 text-xs border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none focus:ring-2 focus:ring-[var(--td-accent)]"
     />
   );
 }

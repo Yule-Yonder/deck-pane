@@ -1,5 +1,6 @@
 // 通用容器卡片：承载异构条目，支持拖拽文件/目录/URL 自动生成条目与 + 弹窗添加
 import { useEffect, useRef, useState } from "react";
+import { Settings } from "lucide-react";
 import { copyVaultSecretAndScheduleClear } from "../shared/ipc";
 import { fetchUrlMetadata } from "../shared/ipc";
 import { launchTool } from "../shared/ipc";
@@ -287,7 +288,7 @@ export function ContainerCard({
             }}
             className="w-6 h-6 rounded-lg flex items-center justify-center text-xs td-surface-hover hover:td-surface-hover text-[var(--td-text-primary)]"
           >
-            ⚙
+            <Settings size={13} strokeWidth={2} aria-hidden="true" />
           </button>
         }
       >
