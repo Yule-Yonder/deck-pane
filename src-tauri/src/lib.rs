@@ -1246,6 +1246,7 @@ pub fn run() {
             commands::hide_drawer,
             commands::set_desktop_overlay,
             commands::toggle_desktop_overlay,
+            commands::check_local_paths_exist,
             commands::get_adjacent_edges,
             commands::open_settings_window,
             commands::read_wallpaper_info,

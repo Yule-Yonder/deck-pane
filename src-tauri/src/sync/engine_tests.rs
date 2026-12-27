@@ -440,7 +440,8 @@ fn first_sync_initializes_remote_and_pushes_enabled_domains() {
                 .any(|r| r.method == "PUT" && r.path == "manifest.json"));
             assert!(guard.files.contains_key("manifest.json"));
             assert!(guard.files.contains_key("cards/unique__todo-list.json"));
-            assert!(guard.files.contains_key("cards/card__c-container.json"));
+            // 通用容器卡默认不勾选同步（常含本机路径）
+            assert!(!guard.files.contains_key("cards/card__c-container.json"));
             assert!(guard.files.contains_key("notes/n1.md"));
             assert!(guard.files.contains_key("reminders/state.json"));
             assert!(guard.files.contains_key("settings/shared.json"));
@@ -587,6 +588,13 @@ fn precondition_failed_retries_pull_merge_and_commit() {
             json!([empty_card("c-retry", "container", "重试容器")]),
             bundled_plugins(),
         );
+        // 通用容器卡默认不同步；此处显式开启覆写以同时验证手动勾选后的同步与 412 重试
+        let mut settings = crate::commands::load_settings_from_paths(&state.paths).unwrap();
+        settings
+            .sync
+            .card_overrides
+            .insert("container".to_string(), true);
+        crate::commands::save_settings_to_paths(&state.paths, &settings).unwrap();
         state
             .sync
             .run_with_state(&state, None)

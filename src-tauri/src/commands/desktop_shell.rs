@@ -163,6 +163,27 @@ pub fn toggle_desktop_overlay(app: AppHandle) -> Result<bool, String> {
     crate::toggle_desktop_overlay_mode(&app)
 }
 
+/// 轻量批量检测一组本机路径是否存在（供通用容器卡片标记失效条目，不做递归扫描）
+#[tauri::command]
+pub fn check_local_paths_exist(paths: Vec<String>) -> std::collections::HashMap<String, bool> {
+    let mut result = std::collections::HashMap::with_capacity(paths.len());
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || result.contains_key(&raw) {
+            continue;
+        }
+        // 仅检查本地常规路径；UNC 网络共享路径避免在同步命令中长时间阻塞，默认视为存在
+        let is_unc = trimmed.starts_with(r"\\") || trimmed.starts_with("//");
+        let exists = if is_unc {
+            true
+        } else {
+            std::path::Path::new(trimmed).exists()
+        };
+        result.insert(raw, exists);
+    }
+    result
+}
+
 /// 查询主显示器四个方向上是否存在相邻显示器（用于设置页跨屏冲突提示）
 #[tauri::command]
 pub fn get_adjacent_edges(app: AppHandle) -> Vec<DockEdge> {

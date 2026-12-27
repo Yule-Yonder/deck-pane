@@ -5,6 +5,7 @@ use crate::sync::types::SyncManifest;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 
+const REASON_CONTAINER_LOCAL_PATHS: &str = "常含本机软件与目录路径，默认不同步，可按需手动开启";
 const REASON_NOTES_CONTENT: &str = "仅控制卡片实例；随笔正文由随笔开关控制";
 const REASON_VAULT_EXCLUDED: &str = "高敏凭据卡片，一期暂不支持同步";
 const REASON_FOLDER_MIRROR_DEPRECATED: &str = "已废弃卡片，仅保留历史兼容";
@@ -75,7 +76,14 @@ pub fn build_sync_checklist(
 
     // 1. 核心卡片
     let core_specs = [
-        ("container", "通用容器", false, true, true, None),
+        (
+            "container",
+            "通用容器",
+            false,
+            true,
+            false,
+            Some(REASON_CONTAINER_LOCAL_PATHS),
+        ),
         (
             "notes",
             "随笔速记",
@@ -388,7 +396,7 @@ mod tests {
         let plugins = make_bundled_like_plugins();
         let checklist = build_sync_checklist(&plugins, None, &BTreeMap::new());
 
-        for id in ["container", "notes", "todo-list", "reminder-board"] {
+        for id in ["notes", "todo-list", "reminder-board"] {
             let item = checklist
                 .iter()
                 .find(|entry| entry.type_id == id)
@@ -399,6 +407,18 @@ mod tests {
             assert!(!item.overridden);
             assert!(is_card_type_sync_enabled(id, &checklist));
         }
+
+        let container = checklist
+            .iter()
+            .find(|e| e.type_id == "container")
+            .expect("清单应包含通用容器");
+        assert!(container.syncable);
+        assert!(!container.default_enabled);
+        assert!(!container.effective_enabled);
+        assert_eq!(
+            container.reason.as_deref(),
+            Some(REASON_CONTAINER_LOCAL_PATHS)
+        );
 
         let notes = checklist.iter().find(|e| e.type_id == "notes").unwrap();
         assert_eq!(
@@ -569,12 +589,18 @@ mod tests {
         let plugins = crate::plugins::loader::scan_plugin_dirs(&[root]);
         let checklist = build_sync_checklist(&plugins, None, &BTreeMap::new());
 
-        for id in ["container", "notes", "todo-list", "reminder-board"] {
+        for id in ["notes", "todo-list", "reminder-board"] {
             assert!(
                 is_card_type_sync_enabled(id, &checklist),
                 "{id} 在真实 bundled-plugins 中应默认启用"
             );
         }
+        let container = checklist
+            .iter()
+            .find(|e| e.type_id == "container")
+            .expect("清单应包含通用容器");
+        assert!(container.syncable);
+        assert!(!container.default_enabled);
         let organizer = checklist
             .iter()
             .find(|e| e.type_id == "desktop-organizer")
