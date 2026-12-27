@@ -15,6 +15,16 @@ interface TileGridProps {
   tileView?: TileView;
   tileSize?: OrganizerTileSize;
   singleClickOpen?: boolean;
+  /** 本机路径失效的条目 ID 集合 */
+  invalidItemIds?: Set<string>;
+  /** 当前多选的条目 ID 集合 */
+  selectedItemIds?: Set<string>;
+  /** 是否处于多选模式 */
+  selectionMode?: boolean;
+  /** 是否允许拖起条目用于跨通用卡片批量移动 */
+  draggableItems?: boolean;
+  onSelectToggle?: (itemId: string, event: { shiftKey: boolean; ctrlOrMeta: boolean }) => void;
+  onItemDragStart?: (itemId: string, event: React.DragEvent<HTMLDivElement>) => void;
   onLaunch: (item: CardItem) => void;
   onOpenTerminal: (path: string) => void;
   onCopyVault: (vaultId: string) => void;
@@ -31,6 +41,12 @@ export function TileGrid({
   tileView = "flow",
   tileSize,
   singleClickOpen = false,
+  invalidItemIds,
+  selectedItemIds,
+  selectionMode = false,
+  draggableItems = false,
+  onSelectToggle,
+  onItemDragStart,
   onLaunch,
   onOpenTerminal,
   onCopyVault,
@@ -61,6 +77,12 @@ export function TileGrid({
           tileView={tileView}
           tileSize={size}
           singleClickOpen={singleClickOpen}
+          invalid={invalidItemIds?.has(item.id) ?? false}
+          selected={selectedItemIds?.has(item.id) ?? false}
+          selectionMode={selectionMode}
+          draggable={draggableItems}
+          onSelectToggle={onSelectToggle}
+          onItemDragStart={onItemDragStart}
           onLaunch={onLaunch}
           onOpenTerminal={onOpenTerminal}
           onCopyVault={onCopyVault}

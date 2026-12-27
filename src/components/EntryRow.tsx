@@ -22,6 +22,16 @@ interface Props {
   tileView?: "flow" | "grid";
   /** 卡片级磁贴尺寸，控制条目高度与图标字号缩放 */
   tileSize?: OrganizerTileSize;
+  /** 本机路径是否已检测失效（仅降权并显示角标，不删除数据） */
+  invalid?: boolean;
+  /** 多选状态 */
+  selected?: boolean;
+  /** 是否处于显式多选模式（单击切换选中而非打开） */
+  selectionMode?: boolean;
+  /** 是否允许拖起用于跨通用卡片批量移动 */
+  draggable?: boolean;
+  onSelectToggle?: (itemId: string, event: { shiftKey: boolean; ctrlOrMeta: boolean }) => void;
+  onItemDragStart?: (itemId: string, event: React.DragEvent<HTMLDivElement>) => void;
   onLaunch: (item: CardItem) => void;
   onOpenTerminal: (path: string) => void;
   onCopyVault: (vaultId: string) => void;
@@ -38,6 +48,12 @@ export function EntryRow({
   singleClickOpen = false,
   tileView = "flow",
   tileSize,
+  invalid = false,
+  selected = false,
+  selectionMode = false,
+  draggable = false,
+  onSelectToggle,
+  onItemDragStart,
   onLaunch,
   onOpenTerminal,
   onCopyVault,
@@ -187,14 +203,17 @@ export function EntryRow({
         item.toolConfig?.path ??
         visual.metaText;
 
-  const actionTitle =
-    item.type === "vault"
-      ? singleClickOpen
-        ? "单击复制凭据"
-        : "双击复制凭据"
-      : singleClickOpen
-        ? "单击打开"
-        : "双击打开";
+  const actionTitle = invalid
+    ? `本机未找到路径：${item.toolConfig?.path ?? item.targetPath ?? ""}`
+    : selectionMode
+      ? "点击选中/取消选中"
+      : item.type === "vault"
+        ? singleClickOpen
+          ? "单击复制凭据"
+          : "双击复制凭据"
+        : singleClickOpen
+          ? "单击打开"
+          : "双击打开";
 
   const resolvedSize = clampOrganizerTileSize(tileSize);
   // 磁贴字号不能靠 rem 自动缩放（字号是内联 px），这里订阅全局缩放再交给度量函数封顶
@@ -243,7 +262,11 @@ export function EntryRow({
     <div
       tabIndex={0}
       title={actionTitle}
+      draggable={draggable}
       data-selectable-tile="true"
+      data-item-id={item.id}
+      data-invalid-path={invalid ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
       data-metro-tone={visual.tone}
       data-metro-view={tileView}
       data-metro-size={String(isGrid ? gridMetrics.minWidth : flowMetrics.minWidth)}
@@ -257,17 +280,35 @@ export function EntryRow({
           gap: isGrid ? undefined : `${flowMetrics.innerGap}px`,
         } as CSSProperties
       }
+      onDragStart={
+        draggable && onItemDragStart
+          ? (e) => onItemDragStart(item.id, e)
+          : undefined
+      }
       onClick={(e) => {
+        const ctrlOrMeta = e.ctrlKey || e.metaKey;
+        if (onSelectToggle && (selectionMode || ctrlOrMeta || e.shiftKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          onSelectToggle(item.id, { shiftKey: e.shiftKey, ctrlOrMeta });
+          return;
+        }
         selectTileElement(e.currentTarget);
         if (singleClickOpen) {
           handleActivate();
         }
       }}
-      onDoubleClick={!singleClickOpen ? handleActivate : undefined}
+      onDoubleClick={
+        !singleClickOpen && !selectionMode ? handleActivate : undefined
+      }
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          handleActivate();
+          if (selectionMode && onSelectToggle) {
+            onSelectToggle(item.id, { shiftKey: e.shiftKey, ctrlOrMeta: false });
+          } else {
+            handleActivate();
+          }
         }
       }}
       onContextMenu={handleContextMenu}
@@ -275,6 +316,8 @@ export function EntryRow({
         isGrid
           ? "flex flex-col justify-between"
           : "flex items-center justify-between gap-1.5"
+      } ${invalid ? "opacity-60" : ""} ${
+        selected ? "ring-2 ring-[var(--td-accent)]" : ""
       }`}
     >
       {isGrid ? (
@@ -292,9 +335,11 @@ export function EntryRow({
             <span
               data-td-tile-badge="true"
               style={{ fontSize: `${gridMetrics.badgeSize}px` }}
-              className="px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge"
+              className={`px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge ${
+                invalid ? "text-amber-700" : ""
+              }`}
             >
-              {visual.badge}
+              {invalid ? "失效" : visual.badge}
             </span>
           </div>
           <span
@@ -334,9 +379,11 @@ export function EntryRow({
                 <span
                   data-td-tile-badge="true"
                   style={{ fontSize: `${flowMetrics.badgeSize}px` }}
-                  className="px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge"
+                  className={`px-1.5 py-[1px] font-mono font-bold leading-none shrink-0 td-metro-entry-badge ${
+                    invalid ? "text-amber-700" : ""
+                  }`}
                 >
-                  {visual.badge}
+                  {invalid ? "失效" : visual.badge}
                 </span>
               </div>
               <div

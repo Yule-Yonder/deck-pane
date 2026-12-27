@@ -29,6 +29,8 @@ import type { PageThumb } from "../shared/pageThumbs";
 import type { PageSummary } from "../components/PageDots";
 
 import { TodoSourcesProvider } from "../shared/todoSources";
+import { ContainerCardActionsProvider } from "../shared/containerCardContext";
+import { useContainerCardActionsValue } from "../shared/useContainerCardActions";
 import { listenAiOpenSession, setPendingAiSessionId } from "../shared/aiIpc";
 
 
@@ -2252,7 +2254,14 @@ export function DesktopApp() {
     ],
   );
 
+  const containerCardActions = useContainerCardActionsValue({
+    cards,
+    onBatchUpdateCards: handleBatchUpdateCards,
+    getViewportSize: getDesktopViewport,
+  });
+
   return (
+    <ContainerCardActionsProvider value={containerCardActions}>
     <main
       ref={canvasRef}
       data-window="desktop"
@@ -2632,6 +2641,7 @@ export function DesktopApp() {
       <DeckTooltipHost />
 
     </main>
+    </ContainerCardActionsProvider>
 
   );
 

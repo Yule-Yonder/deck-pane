@@ -6,6 +6,7 @@ import { useCardLayer } from "../shared/cardLayer";
 import { resolveCardBusTypeId } from "../shared/cardBus";
 import { busDescribeCard } from "../shared/ipc";
 import { useCardPreview } from "../shared/cardPreview";
+import { createCardMergeDragTracker } from "../shared/containerCardDragMerge";
 import { CardApiModal } from "./CardApiModal";
 import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 import {
@@ -288,6 +289,8 @@ export function CardShell({
     let lastClientX = startX;
     let movedHorizontally = false;
     let pointerMoved = false;
+    const mergeTracker =
+      card.kind === "container" ? createCardMergeDragTracker(card.id) : null;
     let lastCommittedLayout = card.desktopLayout;
     const layoutSame = (a: DesktopRect, b: DesktopRect) =>
       a.xPct === b.xPct &&
@@ -310,6 +313,7 @@ export function CardShell({
       }
       latestLayout = computeSnappedLayout(mv.clientX, mv.clientY);
       throttledCommit.schedule(latestLayout);
+      mergeTracker?.update(mv.clientX, mv.clientY);
       if (inPagedSlot) {
         const inPrevEdge = activePage > 0 && mv.clientX <= paneLeftPx + DRAG_EDGE_ZONE_PX;
         const inNextEdge = activePage + 1 < maxPages && mv.clientX >= vpW - DRAG_EDGE_ZONE_PX;
@@ -325,6 +329,7 @@ export function CardShell({
     const cleanupDrag = () => {
       clearEdgeTimer();
       throttledCommit.cancel();
+      mergeTracker?.cancel();
       edgeHint = null;
       onDragEdgeHintRef.current?.(null);
       window.removeEventListener("mousemove", onMouseMove);
@@ -346,7 +351,12 @@ export function CardShell({
 
     const onMouseUp = () => {
       const releaseEdge = edgeHint;
+      const mergedTargetId = mergeTracker?.finish() ?? null;
       cleanupDrag();
+      // 命中另一张通用卡中央合并热区：仅弹出合并确认弹窗，不提交重叠位置
+      if (mergedTargetId) {
+        return;
+      }
       // 仅点击标题栏未发生拖动时，不触发冗余避让或写盘
       if (!pointerMoved && !flippedByHold) {
         return;

@@ -982,6 +982,16 @@ export function toggleDesktopOverlay(): Promise<boolean> {
   return safeInvoke("toggle_desktop_overlay", undefined, () => false);
 }
 
+/** 轻量批量检测一组本机路径是否存在（供通用容器卡片标记失效条目） */
+export function checkLocalPathsExist(
+  paths: string[],
+): Promise<Record<string, boolean>> {
+  if (paths.length === 0) {
+    return Promise.resolve({});
+  }
+  return safeInvoke("check_local_paths_exist", { paths }, () => ({}));
+}
+
 /** 查询当前是否处于内部系统弹窗租约期（如 Windows Hello 解锁中，暂停失焦自动收起） */
 export function isAutoHideSuspended(): Promise<boolean> {
   return safeInvoke("is_auto_hide_suspended", undefined, () => false);

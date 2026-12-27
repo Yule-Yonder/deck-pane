@@ -19,6 +19,8 @@ import { paginateItems } from "../shared/pagination";
 import type { CardInstance } from "../shared/types";
 import type { DockSettings } from "../shared/types";
 import { TodoSourcesProvider } from "../shared/todoSources";
+import { ContainerCardActionsProvider } from "../shared/containerCardContext";
+import { useContainerCardActionsValue } from "../shared/useContainerCardActions";
 import { buildRuntimeFontTokens } from "../shared/themeEngine";
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 import {
@@ -86,6 +88,7 @@ export function DrawerApp({
     galleryOpen,
     setGalleryOpen,
     handleUpdateCard,
+    handleBatchUpdateCards,
     handleUpdateLayout,
     handleDeleteCard,
     handleRestoreCard,
@@ -326,6 +329,11 @@ export function DrawerApp({
     [cards],
   );
 
+  const containerCardActions = useContainerCardActionsValue({
+    cards,
+    onBatchUpdateCards: handleBatchUpdateCards,
+  });
+
   return (
     <main
       data-window="drawer"
@@ -338,6 +346,7 @@ export function DrawerApp({
       onScrollCapture={clearHideTimer}
       className="h-screen w-screen p-3 rounded-2xl border shadow-2xl flex flex-col gap-2.5 overflow-hidden"
     >
+      <ContainerCardActionsProvider value={containerCardActions}>
       <TodoSourcesProvider cards={cards}>
       <EdgeDrawerBar
         search={search}
@@ -524,6 +533,7 @@ export function DrawerApp({
       <DeckContextMenuHost />
       <DeckTooltipHost />
       </TodoSourcesProvider>
+      </ContainerCardActionsProvider>
     </main>
   );
 }
