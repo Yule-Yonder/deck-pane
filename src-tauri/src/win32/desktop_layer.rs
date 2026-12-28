@@ -24,6 +24,33 @@ const WM_APP_ENSURE_DESKTOP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_A
 /// 自定义消息：在 UI 线程安全切换桌面画布顶层覆盖态（wparam=1 置顶覆盖，wparam=0 回到桌面层）
 #[cfg(windows)]
 const WM_APP_SET_OVERLAY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 22;
+#[cfg(windows)]
+const WM_APP_SET_CLICK_THROUGH: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 23;
+
+/// 点击穿透异步消息合并冷却时间（毫秒）：避免鼠标高频移动向 UI 线程堆叠重复 PostMessageW
+#[cfg(any(windows, test))]
+const CLICK_THROUGH_REPOST_COOLDOWN_MS: u64 = 120;
+
+/// 判断后台穿透线程是否需要向 UI 线程投递新的 WM_APP_SET_CLICK_THROUGH 消息
+#[cfg(any(windows, test))]
+fn should_post_click_through(
+    last_sent: Option<(bool, u64)>,
+    desired: bool,
+    actual: bool,
+    now_ms: u64,
+) -> bool {
+    if actual == desired {
+        return false;
+    }
+    if let Some((prev_desired, prev_ms)) = last_sent {
+        if prev_desired == desired
+            && now_ms.saturating_sub(prev_ms) < CLICK_THROUGH_REPOST_COOLDOWN_MS
+        {
+            return false;
+        }
+    }
+    true
+}
 
 /// 判别 WM_SYSCOMMAND 是否属于最小化请求（在禁止隐藏时应拦截）
 pub fn should_block_desktop_syscommand(allow_hide: bool, wparam: usize) -> bool {
@@ -402,7 +429,7 @@ impl DesktopLayerHandle {
     }
 }
 
-/// 切换桌面窗口的鼠标穿透属性（WS_EX_TRANSPARENT）
+/// 切换桌面窗口的鼠标穿透属性（WS_EX_TRANSPARENT）；仅建议在窗口所属 UI 线程或启动初始化时调用
 #[cfg(windows)]
 pub fn apply_click_through(hwnd_raw: isize, click_through: bool) {
     use windows::Win32::Foundation::HWND;
@@ -416,14 +443,18 @@ pub fn apply_click_through(hwnd_raw: isize, click_through: bool) {
         return;
     }
 
+    // SAFETY: hwnd_raw 为有效的桌面画布句柄；仅在状态实际变化时才触发 SetWindowPos(SWP_FRAMECHANGED)
     unsafe {
         let hwnd = HWND(hwnd_raw as _);
-        let mut style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        style |= WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0;
+        let current_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut style = current_style | WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0;
         if click_through {
             style |= WS_EX_TRANSPARENT.0;
         } else {
             style &= !WS_EX_TRANSPARENT.0;
+        }
+        if style == current_style {
+            return;
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
         let _ = SetWindowPos(
@@ -434,6 +465,26 @@ pub fn apply_click_through(hwnd_raw: isize, click_through: bool) {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+/// 异步请求 UI 线程切换桌面窗口穿透属性（消除后台线程跨线程调用 SetWindowPos 导致的竞态与卡顿）
+#[cfg(windows)]
+fn request_click_through(hwnd_raw: isize, click_through: bool) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+    if hwnd_raw == 0 {
+        return;
+    }
+    // SAFETY: 向有效桌面窗口句柄异步投递自定义消息，所有样式/Z 序修改统一收敛到 UI 线程串行执行
+    unsafe {
+        let _ = PostMessageW(
+            HWND(hwnd_raw as _),
+            WM_APP_SET_CLICK_THROUGH,
+            WPARAM(if click_through { 1 } else { 0 }),
+            LPARAM(0),
         );
     }
 }
@@ -609,10 +660,10 @@ fn apply_overlay_z_order(
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindow, GetWindowLongPtrW, IsWindow, IsWindowVisible,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT,
-        GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SW_SHOW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWL_EXSTYLE,
+        GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     // SAFETY: 仅在窗口所属 UI 线程执行 Z 序与样式切换，hwnd 为有效桌面画布句柄
@@ -630,11 +681,6 @@ fn apply_overlay_z_order(
             if matches!(kind, DesktopOverlayKind::Manual) {
                 style &= !WS_EX_TRANSPARENT.0;
             }
-            // 幂等保护：若已处于置顶、无 Owner 且样式已一致，不重复拆绑 Owner 或重刷 Z 序导致闪屏
-            if is_topmost && !has_owner && style == current_style && IsWindowVisible(hwnd).as_bool()
-            {
-                return;
-            }
             // 进入覆盖态前记录上一个非桌面应用窗口，退出时（Esc / 点空白 / 热键）把焦点还给它
             if let Some(slot) = prev_fg_slot {
                 let fg = GetForegroundWindow();
@@ -650,18 +696,26 @@ fn apply_overlay_z_order(
             if style != current_style {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
             }
-            if !IsWindowVisible(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-            }
-            if !is_topmost {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            }
+            // 必须同时携带 SWP_FRAMECHANGED + SWP_SHOWWINDOW + SWP_NOACTIVATE 并无条件重申 HWND_TOPMOST：
+            // 1. SWP_FRAMECHANGED 确保拆绑 Owner 与修改 WS_EX_TRANSPARENT 后 DWM 立即刷新窗口框架与 Z 序；
+            // 2. SWP_NOACTIVATE 保证即使前台是管理员权限窗口（如 elevated Terminal），置顶视觉层级也能立刻生效；
+            // 3. 随后再尽力调用 SetForegroundWindow 获取键盘焦点（失败也不影响画面已置于所有普通窗口之上）。
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+            );
             let _ = SetForegroundWindow(hwnd);
         } else {
-            if style != current_style {
+            let style_changed = style != current_style;
+            if style_changed {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
             }
-            if is_topmost {
+            if is_topmost || style_changed {
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_NOTOPMOST,
@@ -669,7 +723,7 @@ fn apply_overlay_z_order(
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
             ensure_desktop_above_shell(hwnd);
@@ -692,19 +746,25 @@ fn apply_overlay_z_order(
     }
 }
 
-/// 查询桌面窗口当前在 Win32 层是否确实处于 WS_EX_TOPMOST（供覆盖态防脱节自愈核验真实状态）
+/// 查询桌面窗口当前在 Win32 层是否确实处于有效的覆盖置顶态（WS_EX_TOPMOST、可见且未绑定桌面壳层 Owner）
 #[cfg(windows)]
 pub fn is_window_topmost(hwnd_raw: isize) -> bool {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOPMOST};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOPMOST,
+    };
 
     if hwnd_raw == 0 {
         return false;
     }
-    // SAFETY: 只读查询窗口扩展样式，不修改窗口状态
+    // SAFETY: 只读查询窗口扩展样式、可见性与 Owner 关系，不修改窗口状态
     unsafe {
-        let style = GetWindowLongPtrW(HWND(hwnd_raw as _), GWL_EXSTYLE) as u32;
-        (style & WS_EX_TOPMOST.0) != 0
+        let hwnd = HWND(hwnd_raw as _);
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let has_owner = GetWindow(hwnd, GW_OWNER)
+            .map(|o| !o.0.is_null())
+            .unwrap_or(false);
+        (style & WS_EX_TOPMOST.0) != 0 && !has_owner && IsWindowVisible(hwnd).as_bool()
     }
 }
 
@@ -861,6 +921,9 @@ unsafe extern "system" fn desktop_subclass_proc(
             (None, None)
         };
         apply_overlay_z_order(hwnd, kind, restore_focus, prev_fg_slot, edge_hwnd_slot);
+        return LRESULT(0);
+    } else if msg == WM_APP_SET_CLICK_THROUGH {
+        apply_click_through(hwnd.0 as isize, wparam.0 != 0);
         return LRESULT(0);
     } else if msg == WM_NCDESTROY && dw_ref_data != 0 {
         SetWindowLongPtrW(
@@ -1365,9 +1428,21 @@ where
     let worker_handle = std::thread::Builder::new()
         .name("deck-pane-hit-test-apply".to_string())
         .spawn(move || {
-            let mut last_wheel_emit = std::time::Instant::now()
+            let start_instant = std::time::Instant::now();
+            let mut last_wheel_emit = start_instant
                 .checked_sub(std::time::Duration::from_secs(1))
-                .unwrap_or_else(std::time::Instant::now);
+                .unwrap_or(start_instant);
+            let mut last_click_through_post: Option<(bool, u64)> = None;
+            let mut sync_click_through = |desired: bool| {
+                let now_ms = start_instant.elapsed().as_millis() as u64;
+                let actual = is_window_click_through(hwnd_raw);
+                if should_post_click_through(last_click_through_post, desired, actual, now_ms) {
+                    last_click_through_post = Some((desired, now_ms));
+                    request_click_through(hwnd_raw, desired);
+                } else if actual == desired {
+                    last_click_through_post = None;
+                }
+            };
             while sync_rx.recv().is_ok() {
                 while sync_rx.try_recv().is_ok() {}
                 let pending_wheel = worker_cursor.wheel_delta.swap(0, Ordering::AcqRel);
@@ -1381,9 +1456,7 @@ where
                 let mode = DesktopOverlayKind::from_u8(overlay_kind.load(Ordering::Acquire));
                 // 手动覆盖态全程保持非穿透，确保半透明幕布能接收点击退出；同时保留弹出层外部点击广播
                 if matches!(mode, DesktopOverlayKind::Manual) {
-                    if is_window_click_through(hwnd_raw) {
-                        apply_click_through(hwnd_raw, false);
-                    }
+                    sync_click_through(false);
                     if let Some((cx, cy)) = click_pos {
                         if worker_tracker.is_outside_click_armed() {
                             on_outside_click(cx, cy, false);
@@ -1398,9 +1471,7 @@ where
                 // 一旦点击非工具区（且非原生右键菜单）立即通知宿主沉回桌面层；弹出层外部点击仍正常广播
                 if matches!(mode, DesktopOverlayKind::CardPeek) {
                     let desired = !worker_tracker.contains_point(px, py);
-                    if is_window_click_through(hwnd_raw) != desired {
-                        apply_click_through(hwnd_raw, desired);
-                    }
+                    sync_click_through(desired);
                     if let Some((cx, cy)) = click_pos {
                         let outside = !worker_tracker.contains_point(cx, cy);
                         let is_menu = crate::win32::foreground_hook::is_popup_menu_foreground();
@@ -1436,9 +1507,7 @@ where
                     px,
                     py,
                 );
-                if is_window_click_through(hwnd_raw) != desired {
-                    apply_click_through(hwnd_raw, desired);
-                }
+                sync_click_through(desired);
                 // 仅当存在已展开的桌面弹出层时，统一广播全局点击（含裸露空白桌面、含第三方 iframe 的插件卡片及其他应用窗口），由前端排除当前弹出层自身内部点击
                 if let Some((cx, cy)) = click_pos {
                     if worker_tracker.is_outside_click_armed() {
@@ -1602,6 +1671,45 @@ mod tests {
         assert!(is_display_change_message(0x001a, 0x002f));
         assert!(!is_display_change_message(0x001a, 0));
         assert!(!is_display_change_message(0x0100, 0));
+    }
+
+    #[test]
+    fn should_post_click_through_coalesces_and_skips_matching_state() {
+        // 状态已一致：零投递
+        assert!(!should_post_click_through(None, true, true, 1000));
+        assert!(!should_post_click_through(
+            Some((false, 950)),
+            true,
+            true,
+            1000
+        ));
+
+        // 首次需要切换：立即投递
+        assert!(should_post_click_through(None, false, true, 1000));
+
+        // 冷却期内相同目标：合并丢弃，避免高频鼠标移动压垮 UI 线程
+        assert!(!should_post_click_through(
+            Some((false, 1000)),
+            false,
+            true,
+            1050
+        ));
+
+        // 目标反转：立即投递
+        assert!(should_post_click_through(
+            Some((false, 1000)),
+            true,
+            false,
+            1050
+        ));
+
+        // 超过冷却期仍不一致：允许补发自愈
+        assert!(should_post_click_through(
+            Some((false, 1000)),
+            false,
+            true,
+            1000 + CLICK_THROUGH_REPOST_COOLDOWN_MS
+        ));
     }
 
     #[test]
