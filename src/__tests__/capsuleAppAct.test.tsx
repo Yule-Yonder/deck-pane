@@ -316,7 +316,7 @@ describe("CapsuleApp 动作接线", () => {
     expect(screen.getByText("站会")).toBeInTheDocument();
     expect(ipcMocks.capsuleShow).not.toHaveBeenCalled();
     expect(windowMocks.setSize).toHaveBeenCalledWith(
-      expect.objectContaining({ width: 380, height: 96 }),
+      expect.objectContaining({ width: 380, height: 108 }),
     );
   });
 

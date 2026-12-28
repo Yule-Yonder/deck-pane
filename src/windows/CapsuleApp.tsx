@@ -33,6 +33,7 @@ import {
   CapsuleCard,
   capsuleExpandedHeight,
   capsuleReducer,
+  countCapsuleGroupHeaders,
   initialCapsuleState,
 } from "../components/CapsuleCard";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
@@ -209,7 +210,7 @@ export function CapsuleApp() {
           await syncEmptyWindow(pinnedRef.current);
           return;
         }
-        const height = capsuleExpandedHeight(pending.length);
+        const height = capsuleExpandedHeight(pending.length, countCapsuleGroupHeaders(pending));
         await capsuleShow(CAPSULE_EXPANDED_WIDTH, height);
         scheduleCollapse();
       }),
@@ -227,7 +228,7 @@ export function CapsuleApp() {
     if (items.length === 0) {
       return;
     }
-    const height = capsuleExpandedHeight(items.length);
+    const height = capsuleExpandedHeight(items.length, countCapsuleGroupHeaders(items));
     if (prev === 0) {
       dispatch({ type: "expand" });
       void capsuleShow(CAPSULE_EXPANDED_WIDTH, height);
@@ -240,7 +241,7 @@ export function CapsuleApp() {
 
   const expand = useCallback(async () => {
     dispatch({ type: "expand" });
-    const height = capsuleExpandedHeight(items.length);
+    const height = capsuleExpandedHeight(items.length, countCapsuleGroupHeaders(items));
     await capsuleShow(CAPSULE_EXPANDED_WIDTH, height);
     scheduleCollapse();
   }, [items.length, scheduleCollapse]);
@@ -279,7 +280,7 @@ export function CapsuleApp() {
         if (pending.length > 0) {
           // 还有待处理项：保持展开并把窗口尺寸校正回展开态，不依赖上一帧状态
           dispatch({ type: "expand" });
-          const height = capsuleExpandedHeight(pending.length);
+          const height = capsuleExpandedHeight(pending.length, countCapsuleGroupHeaders(pending));
           await applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
         }
       } catch {
