@@ -66,3 +66,69 @@ export function activeSnoozeUntil(
   if (!Number.isFinite(at) || at <= nowMs) return null;
   return latest.snoozeUntil;
 }
+
+/** 计算本地自然日差值（target 早于 now 返回正整数天：昨天=1，前天=2） */
+export function localDayDiffFromNow(target: Date, now: Date = new Date()): number {
+  const targetDay = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return Math.round((nowDay - targetDay) / 86_400_000);
+}
+
+/** 判断一条提醒在胶囊中是否属于「已逾期」（仅对已触发未处理且早于今天的条目成立） */
+export function isReminderOverdue(
+  item: ReminderView,
+  now: Date = new Date(),
+): boolean {
+  if (activeSnoozeUntil(item, now.getTime())) {
+    return false;
+  }
+  const fired = unhandledFiredOccurrences(item);
+  if (fired.length === 0) {
+    return false;
+  }
+  const at = new Date(fired[fired.length - 1].at);
+  if (Number.isNaN(at.getTime())) {
+    return false;
+  }
+  return localDayDiffFromNow(at, now) >= 1;
+}
+
+/** 格式化提醒时间文案：保留日期与逾期天数，避免把昨天未处理的提醒误看成今天 */
+export function formatReminderTimeLabel(
+  item: ReminderView,
+  now: Date = new Date(),
+): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  // 稍后提醒：先给出"已稍后 → HH:MM"的可见反馈，否则用户会以为按钮没生效
+  const snoozeUntil = activeSnoozeUntil(item, now.getTime());
+  if (snoozeUntil) {
+    const at = new Date(snoozeUntil);
+    if (!Number.isNaN(at.getTime())) {
+      const diff = localDayDiffFromNow(at, now);
+      if (diff === 0) {
+        return `已稍后 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+      }
+      return `已稍后 ${at.getMonth() + 1}/${at.getDate()} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    }
+  }
+  const fired = unhandledFiredOccurrences(item);
+  if (fired.length > 0) {
+    const at = new Date(fired[fired.length - 1].at);
+    if (!Number.isNaN(at.getTime())) {
+      const hhmm = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+      const diff = localDayDiffFromNow(at, now);
+      if (diff <= 0) {
+        return `已到点 ${hhmm}`;
+      }
+      if (diff === 1) {
+        return `昨天 ${hhmm} · 已逾期`;
+      }
+      return `${at.getMonth() + 1}/${at.getDate()} ${hhmm} · 逾期 ${diff} 天`;
+    }
+  }
+  const next = item.nextFireAt ? new Date(item.nextFireAt) : null;
+  if (!next || Number.isNaN(next.getTime())) {
+    return item.kind === "recurring" ? "周期提醒" : "待提醒";
+  }
+  return `${next.getMonth() + 1}/${next.getDate()} ${pad(next.getHours())}:${pad(next.getMinutes())}`;
+}

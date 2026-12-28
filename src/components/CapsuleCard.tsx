@@ -2,7 +2,10 @@
 // 状态机抽成纯函数，便于单测
 import { useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { activeSnoozeUntil, unhandledFiredOccurrences } from "../shared/reminderOccurrence";
+import {
+  formatReminderTimeLabel,
+  isReminderOverdue,
+} from "../shared/reminderOccurrence";
 import type { ReminderView } from "../shared/ipc";
 import { getReminderSourceInfo, reminderSourceColor } from "../shared/reminderSource";
 import { ReminderSourceIcon } from "./ReminderSourceIcon";
@@ -285,85 +288,117 @@ export function CapsuleCard({
         className="flex flex-col gap-1 overflow-y-auto"
         style={{ maxHeight: CAPSULE_MAX_ROWS * CAPSULE_ROW_HEIGHT }}
       >
-        {items.map((item) => {
-          const source = getReminderSourceInfo(item);
+        {(() => {
+          const todayItems = items.filter((item) => !isReminderOverdue(item));
+          const overdueItems = items.filter((item) => isReminderOverdue(item));
+          const renderRow = (item: ReminderView, overdue: boolean) => {
+            const source = getReminderSourceInfo(item);
+            return (
+              <div
+                key={item.id}
+                data-busy={busyId === item.id || undefined}
+                data-overdue={overdue || undefined}
+                className="flex items-center gap-2 rounded-[10px] px-2 py-1"
+                style={{
+                  // 行底用主题前景色的 8% 叠色，深浅主题都能读出层次，且不会透出背后的窗口
+                  background: "color-mix(in srgb, var(--td-text-primary) 8%, transparent)",
+                }}
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${overdue ? "bg-amber-500" : ""}`}
+                  style={overdue ? undefined : { background: "var(--td-accent)" }}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[0.6875rem]" style={{ color: "var(--td-text-primary)" }}>
+                    {item.title}
+                  </span>
+                  <span
+                    className={`flex min-w-0 items-center gap-1 text-[0.59375rem] ${
+                      overdue ? "text-amber-700 dark:text-amber-400" : ""
+                    }`}
+                    style={overdue ? undefined : { color: "var(--td-text-muted)" }}
+                  >
+                    {source && (
+                      <>
+                        <span
+                          data-testid="capsule-reminder-source"
+                          data-source-kind={source.tone}
+                          title={source.detail}
+                          className="inline-flex min-w-0 items-center gap-0.5 font-medium"
+                          style={{ color: reminderSourceColor(source.tone) }}
+                        >
+                          <ReminderSourceIcon tone={source.tone} />
+                          <span className="truncate">{source.label}</span>
+                        </span>
+                        <span className="shrink-0">·</span>
+                      </>
+                    )}
+                    <span className="shrink-0">{formatOccurrence(item)}</span>
+                  </span>
+                </span>
+                <span className="flex shrink-0 gap-px">
+                  <IconAction
+                    title="完成"
+                    disabled={busyId === item.id}
+                    onClick={() => onAct(item, "done")}
+                  >
+                    <path d="M20 6L9 17l-5-5" strokeWidth="2.2" />
+                  </IconAction>
+                  <IconAction
+                    title="稍后 10 分钟"
+                    disabled={busyId === item.id}
+                    onClick={() => onAct(item, "snooze", 10)}
+                  >
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 7v5l3 2" />
+                  </IconAction>
+                  <IconAction
+                    title="跳过本次"
+                    disabled={busyId === item.id}
+                    onClick={() => onAct(item, "skip")}
+                  >
+                    <path d="M5 4l10 8-10 8V4z" />
+                    <path d="M19 5v14" />
+                  </IconAction>
+                  <IconAction
+                    title="打开来源"
+                    disabled={busyId === item.id}
+                    onClick={() => onOpenSource(item)}
+                  >
+                    <path d="M14 4h6v6" />
+                    <path d="M20 4l-9 9" />
+                    <path d="M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5" />
+                  </IconAction>
+                </span>
+              </div>
+            );
+          };
+
+          if (overdueItems.length === 0) {
+            return todayItems.map((item) => renderRow(item, false));
+          }
           return (
-          <div
-            key={item.id}
-            data-busy={busyId === item.id || undefined}
-            className="flex items-center gap-2 rounded-[10px] px-2 py-1"
-            style={{
-              // 行底用主题前景色的 8% 叠色，深浅主题都能读出层次，且不会透出背后的窗口
-              background: "color-mix(in srgb, var(--td-text-primary) 8%, transparent)",
-            }}
-          >
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ background: "var(--td-accent)" }}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[0.6875rem]" style={{ color: "var(--td-text-primary)" }}>
-                {item.title}
-              </span>
-              <span
-                className="flex min-w-0 items-center gap-1 text-[0.59375rem]"
-                style={{ color: "var(--td-text-muted)" }}
+            <>
+              {todayItems.length > 0 && (
+                <div
+                  data-testid="capsule-group-today"
+                  className="px-1 pt-0.5 text-[0.59375rem] font-medium"
+                  style={{ color: "var(--td-text-muted)" }}
+                >
+                  今日待提醒 · {todayItems.length}
+                </div>
+              )}
+              {todayItems.map((item) => renderRow(item, false))}
+              <div
+                data-testid="capsule-group-overdue"
+                className="px-1 pt-1 text-[0.59375rem] font-medium text-amber-700 dark:text-amber-400"
               >
-                {source && (
-                  <>
-                    <span
-                      data-testid="capsule-reminder-source"
-                      data-source-kind={source.tone}
-                      title={source.detail}
-                      className="inline-flex min-w-0 items-center gap-0.5 font-medium"
-                      style={{ color: reminderSourceColor(source.tone) }}
-                    >
-                      <ReminderSourceIcon tone={source.tone} />
-                      <span className="truncate">{source.label}</span>
-                    </span>
-                    <span className="shrink-0">·</span>
-                  </>
-                )}
-                <span className="shrink-0">{formatOccurrence(item)}</span>
-              </span>
-            </span>
-            <span className="flex shrink-0 gap-px">
-              <IconAction
-                title="完成"
-                disabled={busyId === item.id}
-                onClick={() => onAct(item, "done")}
-              >
-                <path d="M20 6L9 17l-5-5" strokeWidth="2.2" />
-              </IconAction>
-              <IconAction
-                title="稍后 10 分钟"
-                disabled={busyId === item.id}
-                onClick={() => onAct(item, "snooze", 10)}
-              >
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 7v5l3 2" />
-              </IconAction>
-              <IconAction
-                title="跳过本次"
-                disabled={busyId === item.id}
-                onClick={() => onAct(item, "skip")}
-              >
-                <path d="M5 4l10 8-10 8V4z" />
-                <path d="M19 5v14" />
-              </IconAction>
-              <IconAction
-                title="打开来源"
-                disabled={busyId === item.id}
-                onClick={() => onOpenSource(item)}
-              >
-                <path d="M14 4h6v6" />
-                <path d="M20 4l-9 9" />
-                <path d="M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5" />
-              </IconAction>
-            </span>
-          </div>
+                已逾期 · {overdueItems.length}
+              </div>
+              {overdueItems.map((item) => renderRow(item, true))}
+            </>
           );
-        })}
+        })()}
       </div>
     </div>
   );
@@ -409,27 +444,7 @@ function IconAction({
   );
 }
 
-/** 折叠态摘要里的时间：已到点优先，其次下一次触发 */
+/** 折叠态摘要里的时间：已到点优先，保留日期与逾期天数 */
 function formatOccurrence(item: ReminderView): string {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  // 稍后提醒：先给出"已稍后 → HH:MM"的可见反馈，否则用户会以为按钮没生效
-  const snoozeUntil = activeSnoozeUntil(item);
-  if (snoozeUntil) {
-    const at = new Date(snoozeUntil);
-    if (!Number.isNaN(at.getTime())) {
-      return `已稍后 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
-    }
-  }
-  const fired = unhandledFiredOccurrences(item);
-  if (fired.length > 0) {
-    const at = new Date(fired[fired.length - 1].at);
-    if (!Number.isNaN(at.getTime())) {
-      return `已到点 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
-    }
-  }
-  const next = item.nextFireAt ? new Date(item.nextFireAt) : null;
-  if (!next || Number.isNaN(next.getTime())) {
-    return item.kind === "recurring" ? "周期提醒" : "待提醒";
-  }
-  return `${next.getMonth() + 1}/${next.getDate()} ${pad(next.getHours())}:${pad(next.getMinutes())}`;
+  return formatReminderTimeLabel(item);
 }

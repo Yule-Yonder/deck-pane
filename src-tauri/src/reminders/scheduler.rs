@@ -131,18 +131,24 @@ pub fn start(app: AppHandle, wakeup: std::sync::Arc<tokio::sync::Notify>) {
                 continue;
             };
             let now = Local::now();
-            let due = {
-                let Ok(store) = state.reminders.lock() else {
+            let (due, expired_recurring) = {
+                let Ok(mut store) = state.reminders.lock() else {
                     continue;
                 };
+                // 先自动结算跨日或已被新一期替代的周期性未处理触发点（策略 A1），避免胶囊残留旧打卡
+                let expired = store.expire_stale_recurring_fired(now).unwrap_or(0);
                 match collect_due(&store, now) {
-                    Ok(items) => items,
+                    Ok(items) => (items, expired),
                     Err(err) => {
                         eprintln!("[reminder] 调度查询失败: {err}");
                         continue;
                     }
                 }
             };
+            if expired_recurring > 0 {
+                state.sync.mark_dirty();
+                let _ = app.emit("state:reminders-updated", ());
+            }
             if due.is_empty() {
                 // 没有本轮新到点的提醒时，检查是否有「已触发未处理」的历史提醒（典型：重启前已 fired 的提醒）。
                 // 这种提醒不会再进入 due，但 CapsuleApp 会把它们列为待处理；需要主动把胶囊窗口补显出来。

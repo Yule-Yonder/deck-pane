@@ -436,9 +436,9 @@ pub async fn reminder_create_test(
     let outcome = {
         let mut store = state.reminders.lock().map_err(|_| "提醒存储锁失效")?;
         // 先清掉上一次的测试提醒，避免测试数据堆积
-        store.archive_by_source("settings-test", None)?;
+        store.archive_by_source(crate::reminders::SETTINGS_TEST_CARD_ID, None)?;
         store.upsert(crate::reminders::ReminderPut {
-            producer_card_id: "settings-test".into(),
+            producer_card_id: crate::reminders::SETTINGS_TEST_CARD_ID.into(),
             producer_plugin_id: None,
             source_entry_id: entry_id,
             source_kind: Some("plugin".into()),

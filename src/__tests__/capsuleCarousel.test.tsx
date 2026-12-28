@@ -157,4 +157,40 @@ describe("胶囊折叠态轮播", () => {
     );
     expect(screen.getByTestId("capsule-collapsed-source")).toHaveTextContent("AI 助手");
   });
+
+  it("展开态存在昨日未处理的一次性提醒时拆分为「今日待提醒」与「已逾期」两组", () => {
+    const now = new Date();
+    const todayAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).toISOString();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 11, 0, 0);
+    const yesterdayAt = yesterday.toISOString();
+
+    const todayItem: ReminderView = {
+      ...items[0],
+      id: "rem-today",
+      title: "今日站会",
+      occurrences: [{ at: todayAt, state: "fired" }],
+    };
+    const overdueItem: ReminderView = {
+      ...items[1],
+      id: "rem-overdue",
+      title: "提交周报",
+      occurrences: [{ at: yesterdayAt, state: "fired" }],
+    };
+
+    render(
+      <CapsuleCard
+        items={[todayItem, overdueItem]}
+        state={{ ...initialCapsuleState, visible: true, expanded: true, unread: 2 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+
+    expect(screen.getByTestId("capsule-group-today")).toHaveTextContent("今日待提醒 · 1");
+    expect(screen.getByTestId("capsule-group-overdue")).toHaveTextContent("已逾期 · 1");
+    expect(screen.getByText("昨天 11:00 · 已逾期")).toBeInTheDocument();
+  });
 });

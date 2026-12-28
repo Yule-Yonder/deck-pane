@@ -348,6 +348,10 @@ pub fn read_reminders_sync(
             delivery,
             updated_at,
         ) = row.map_err(|e| e.to_string())?;
+        // 设置页测试提醒仅用于本机链路验证，不参与跨设备云同步
+        if producer_card_id == crate::reminders::SETTINGS_TEST_CARD_ID {
+            continue;
+        }
         let unique_key = card_unique_keys.get(&producer_card_id).cloned();
         let canonical = unique_key
             .as_deref()
@@ -432,6 +436,9 @@ pub fn apply_reminders_sync(
         for row in rows {
             let (id, card_id, source_entry_id, plugin_id, source_kind, source_name, created_at) =
                 row.map_err(|e| e.to_string())?;
+            if card_id == crate::reminders::SETTINGS_TEST_CARD_ID {
+                continue;
+            }
             let canonical = card_unique_keys
                 .get(&card_id)
                 .map(String::as_str)
@@ -461,6 +468,9 @@ pub fn apply_reminders_sync(
         }
     }
     for record in merged {
+        if record.producer_card_id == crate::reminders::SETTINGS_TEST_CARD_ID {
+            continue;
+        }
         let key = reminder_map_key(record, card_unique_keys);
         let existing_row = existing.get(&key);
         let updated_at = rfc3339_from_ms(record.hlc.wall_ms.max(0));
