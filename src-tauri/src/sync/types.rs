@@ -106,6 +106,9 @@ pub struct SyncConfig {
     pub sync_clipboard_text: bool,
     #[serde(default = "default_true")]
     pub sync_shared_settings: bool,
+    /// 是否将边缘停靠/热区方向（dockEdge）纳入偏好设置云同步；默认开启，多屏布局不同的设备可单独关闭
+    #[serde(default = "default_true")]
+    pub sync_dock_edge: bool,
     pub card_overrides: BTreeMap<String, bool>,
 }
 
@@ -121,6 +124,7 @@ impl Default for SyncConfig {
             sync_reminders: true,
             sync_clipboard_text: false,
             sync_shared_settings: true,
+            sync_dock_edge: true,
             card_overrides: BTreeMap::new(),
         }
     }
@@ -331,6 +335,14 @@ fn set_value_if_changed(obj: &mut serde_json::Map<String, Value>, key: &str, val
 
 /// 从完整本机 settings JSON 中仅提取白名单共享字段
 pub fn extract_shared_settings(settings_json: &Value) -> SharedSettings {
+    extract_shared_settings_with_dock_edge(settings_json, true)
+}
+
+/// 从完整本机 settings JSON 中提取白名单共享字段，可按需排除停靠/热区方向（`dockEdge`）
+pub fn extract_shared_settings_with_dock_edge(
+    settings_json: &Value,
+    include_dock_edge: bool,
+) -> SharedSettings {
     let reminders = settings_json.get("reminders");
     SharedSettings {
         font_family: settings_json
@@ -342,10 +354,14 @@ pub fn extract_shared_settings(settings_json: &Value) -> SharedSettings {
             .get("singleClickOpen")
             .and_then(Value::as_bool),
         card_opacity: settings_json.get("cardOpacity").and_then(Value::as_f64),
-        dock_edge: settings_json
-            .get("dockEdge")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        dock_edge: if include_dock_edge {
+            settings_json
+                .get("dockEdge")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        },
         drawer_trigger: settings_json
             .get("drawerTrigger")
             .and_then(Value::as_str)
@@ -371,6 +387,15 @@ pub fn extract_shared_settings(settings_json: &Value) -> SharedSettings {
 
 /// 将共享设置合并回本机 settings JSON，绝不改动本机专属字段；有变更时返回 true
 pub fn apply_shared_settings(local_settings: &mut Value, shared: &SharedSettings) -> bool {
+    apply_shared_settings_with_dock_edge(local_settings, shared, true)
+}
+
+/// 将共享设置合并回本机 settings JSON，可按需跳过停靠/热区方向（`dockEdge`）
+pub fn apply_shared_settings_with_dock_edge(
+    local_settings: &mut Value,
+    shared: &SharedSettings,
+    include_dock_edge: bool,
+) -> bool {
     let Some(root) = local_settings.as_object_mut() else {
         return false;
     };
@@ -392,8 +417,10 @@ pub fn apply_shared_settings(local_settings: &mut Value, shared: &SharedSettings
             changed |= set_value_if_changed(root, "cardOpacity", Value::from(card_opacity));
         }
     }
-    if let Some(ref dock_edge) = shared.dock_edge {
-        changed |= set_value_if_changed(root, "dockEdge", Value::String(dock_edge.clone()));
+    if include_dock_edge {
+        if let Some(ref dock_edge) = shared.dock_edge {
+            changed |= set_value_if_changed(root, "dockEdge", Value::String(dock_edge.clone()));
+        }
     }
     if let Some(ref drawer_trigger) = shared.drawer_trigger {
         changed |=

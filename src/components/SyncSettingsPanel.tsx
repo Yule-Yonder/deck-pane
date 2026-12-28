@@ -81,6 +81,7 @@ function normalizeConfig(raw: SyncConfig | null | undefined): SyncConfig {
     syncReminders: raw.syncReminders !== false,
     syncClipboardText: raw.syncClipboardText === true,
     syncSharedSettings: raw.syncSharedSettings !== false,
+    syncDockEdge: raw.syncDockEdge !== false,
     cardOverrides: raw.cardOverrides && typeof raw.cardOverrides === "object" ? { ...raw.cardOverrides } : {},
   };
 }
@@ -479,6 +480,7 @@ export function SyncSettingsPanel() {
           <DomainToggle testId="sync-domain-reminders" label="提醒规则" description="同步提醒规则与完成/跳过状态，落地时按来源卡片自动重映射" checked={config.syncReminders} disabled={mutating} onChange={(checked) => patchConfig("syncReminders", checked)} />
           <DomainToggle testId="sync-domain-clipboard" label="剪贴板文本/链接" description="仅同步文本与链接（单条不超过 256 KB），不同步图片" checked={config.syncClipboardText} disabled={mutating} onChange={(checked) => patchConfig("syncClipboardText", checked)} />
           <DomainToggle testId="sync-domain-shared-settings" label="偏好设置" description="仅同步字体、透明度、抽屉与提醒默认值等安全白名单字段" checked={config.syncSharedSettings} disabled={mutating} onChange={(checked) => patchConfig("syncSharedSettings", checked)} />
+          <DomainToggle testId="sync-domain-dock-edge" label="同步停靠方向" description={config.syncDockEdge !== false ? "开启后与云端双向同步热区方向（默认开启）" : "已关闭：仅保留本机方向，不拉取也不覆盖云端"} checked={config.syncDockEdge !== false} disabled={mutating || !config.syncSharedSettings} onChange={(checked) => patchConfig("syncDockEdge", checked)} />
         </div>
 
         {config.syncClipboardText && (

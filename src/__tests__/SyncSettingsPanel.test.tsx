@@ -70,6 +70,7 @@ function makeConfig(overrides: Partial<SyncConfig> = {}): SyncConfig {
     syncReminders: true,
     syncClipboardText: false,
     syncSharedSettings: true,
+    syncDockEdge: true,
     cardOverrides: {},
     ...overrides,
   };
@@ -433,5 +434,37 @@ describe("CardGalleryModal 云端暂存卡片提示条幅", () => {
     );
     await waitFor(() => expect(mockGetStatus).toHaveBeenCalled());
     expect(screen.queryByTestId("gallery-staged-sync-banner")).toBeNull();
+  });
+});
+
+describe("SyncSettingsPanel 停靠方向独立开关", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("syncDockEdge 默认开启，可独立关闭且偏好设置关闭时禁用", async () => {
+    mockGetConfig.mockResolvedValue(makeConfig({ syncSharedSettings: true, syncDockEdge: true }));
+    mockGetStatus.mockResolvedValue(makeStatus());
+    mockSaveConfig.mockResolvedValue(undefined);
+    mockGetChecklist.mockResolvedValue([]);
+
+    const { unmount } = render(<SyncSettingsPanel />);
+    const dockToggle = (await screen.findByTestId("sync-domain-dock-edge")) as HTMLInputElement;
+    expect(dockToggle.checked).toBe(true);
+    expect(dockToggle.disabled).toBe(false);
+
+    fireEvent.click(dockToggle);
+    fireEvent.click(screen.getByTestId("sync-save-btn"));
+    await waitFor(() =>
+      expect(mockSaveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ syncDockEdge: false }),
+      ),
+    );
+    unmount();
+
+    mockGetConfig.mockResolvedValue(makeConfig({ syncSharedSettings: false, syncDockEdge: true }));
+    render(<SyncSettingsPanel />);
+    const disabledToggle = (await screen.findByTestId("sync-domain-dock-edge")) as HTMLInputElement;
+    expect(disabledToggle.disabled).toBe(true);
   });
 });

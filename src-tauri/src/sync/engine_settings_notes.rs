@@ -14,8 +14,8 @@ use crate::sync::merge::resolve_note_sync;
 use crate::sync::merge::NoteMergeOutcome;
 use crate::sync::state::next_hlc;
 use crate::sync::state::stable_hash;
-use crate::sync::types::apply_shared_settings;
-use crate::sync::types::extract_shared_settings;
+use crate::sync::types::apply_shared_settings_with_dock_edge;
+use crate::sync::types::extract_shared_settings_with_dock_edge;
 use crate::sync::types::SharedSettings;
 use crate::sync::types::TombstoneEntry;
 use std::collections::BTreeSet;
@@ -27,7 +27,8 @@ pub(super) async fn process_settings(ctx: &mut RoundCtx<'_>) -> Result<(), StepE
     let settings = load_settings_from_paths(&ctx.state.paths).map_err(StepError::Fatal)?;
     let settings_value =
         serde_json::to_value(&settings).map_err(|e| StepError::Fatal(e.to_string()))?;
-    let shared = extract_shared_settings(&settings_value);
+    let sync_dock_edge = ctx.cfg.sync_dock_edge;
+    let shared = extract_shared_settings_with_dock_edge(&settings_value, sync_dock_edge);
     let local_hash = stable_hash(&shared).map_err(StepError::Fatal)?;
     let key = "settings/shared.json";
     let remote_meta = ctx.remote_manifest.shards.get(key).cloned();
@@ -40,9 +41,18 @@ pub(super) async fn process_settings(ctx: &mut RoundCtx<'_>) -> Result<(), StepE
     match &remote_meta {
         Some(_meta) => {
             if !local_unchanged && !remote_changed {
+                let mut upload_shared = shared.clone();
+                if !sync_dock_edge {
+                    // 本机关闭停靠方向同步时，上传其它偏好字段须保留云端原有 dockEdge，避免覆盖其他设备
+                    if let Ok((remote_existing, _)) =
+                        fetch_envelope_payload::<SharedSettings>(ctx.client, key).await
+                    {
+                        upload_shared.dock_edge = remote_existing.dock_edge;
+                    }
+                }
                 let hlc = next_hlc(&mut ctx.next_state);
                 let (bytes, shard_meta) = encode_json_upload(
-                    &shared,
+                    &upload_shared,
                     "settings",
                     Some(hlc),
                     &mut ctx.next_state,
@@ -79,21 +89,29 @@ pub(super) async fn process_settings(ctx: &mut RoundCtx<'_>) -> Result<(), StepE
                 if pull {
                     let mut full = serde_json::to_value(&settings)
                         .map_err(|e| StepError::Fatal(e.to_string()))?;
-                    apply_shared_settings(&mut full, &remote_shared);
+                    apply_shared_settings_with_dock_edge(&mut full, &remote_shared, sync_dock_edge);
                     let mut current: DockSettingsData = serde_json::from_value(full)
                         .map_err(|e| StepError::Fatal(e.to_string()))?;
                     if current.sync != settings.sync {
                         // 同步配置属于本机专属字段，绝不被远端载荷覆盖
                         current.sync = settings.sync.clone();
                     }
-                    let new_hash = stable_hash(&remote_shared).map_err(StepError::Fatal)?;
+                    let mut effective_remote = remote_shared;
+                    if !sync_dock_edge {
+                        effective_remote.dock_edge = None;
+                    }
+                    let new_hash = stable_hash(&effective_remote).map_err(StepError::Fatal)?;
                     ctx.next_state
                         .local_base_hashes
                         .insert(key.to_string(), new_hash);
                     ctx.changes.settings = Some(current);
                 } else {
+                    let mut upload_shared = shared.clone();
+                    if !sync_dock_edge {
+                        upload_shared.dock_edge = remote_shared.dock_edge;
+                    }
                     let (bytes, shard_meta) = encode_json_upload(
-                        &shared,
+                        &upload_shared,
                         "settings",
                         None,
                         &mut ctx.next_state,

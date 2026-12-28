@@ -158,6 +158,8 @@ export interface SyncConfig {
   syncReminders: boolean;
   syncClipboardText: boolean;
   syncSharedSettings: boolean;
+  /** 是否同步边缘停靠/热区方向（默认 true；多屏布局不同的设备可单独关闭） */
+  syncDockEdge?: boolean;
   cardOverrides: Record<string, boolean>;
 }
 

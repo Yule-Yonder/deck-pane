@@ -1486,8 +1486,21 @@ export function SettingsApp({
 
             <div className="flex flex-wrap items-center gap-5 pt-2 border-t border-[var(--td-card-border)]">
               <div className="rounded-2xl bg-[var(--td-item-bg)] border border-[var(--td-card-border)] p-3 flex flex-col items-center gap-2 shrink-0">
-                <div className="text-[0.625rem] text-[var(--td-text-secondary)]">
-                  当前停靠：{formatDockEdgeLabel(settings.dockEdge)}
+                <div className="flex items-center gap-2 text-[0.625rem] text-[var(--td-text-secondary)]">
+                  <span>当前停靠：{formatDockEdgeLabel(settings.dockEdge)}</span>
+                  <span
+                    data-testid="dock-edge-sync-badge"
+                    className="rounded-full border td-border-soft td-surface px-1.5 py-0.5 text-[0.5625rem] text-[var(--td-text-muted)]"
+                  >
+                    {settings.sync?.enabled &&
+                    settings.sync?.syncSharedSettings !== false &&
+                    settings.sync?.syncDockEdge === false
+                      ? "仅本机独立"
+                      : settings.sync?.enabled &&
+                          settings.sync?.syncSharedSettings !== false
+                        ? "跟随云端同步"
+                        : "仅本机"}
+                  </span>
                 </div>
                 <div className="grid grid-cols-3 grid-rows-3 gap-1.5 w-52 items-center justify-items-center">
                   <div />

@@ -61,6 +61,7 @@ export function defaultSyncConfig(): SyncConfig {
     syncReminders: true,
     syncClipboardText: false,
     syncSharedSettings: true,
+    syncDockEdge: true,
     cardOverrides: {},
   };
 }

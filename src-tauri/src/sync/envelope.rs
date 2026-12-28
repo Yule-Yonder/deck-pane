@@ -338,4 +338,55 @@ mod tests {
             &SharedSettings::default()
         ));
     }
+
+    #[test]
+    fn dock_edge_sync_toggle_defaults_true_and_isolates_when_false() {
+        use crate::sync::types::{
+            apply_shared_settings_with_dock_edge, extract_shared_settings_with_dock_edge,
+            SyncConfig,
+        };
+
+        // 旧配置缺省字段时默认开启
+        let parsed: SyncConfig =
+            serde_json::from_str("{}").expect("deserialize default SyncConfig");
+        assert!(parsed.sync_dock_edge);
+
+        let local_src = json!({
+            "fontScale": 1.1,
+            "dockEdge": "left",
+            "drawerTrigger": "both"
+        });
+        let extracted_without = extract_shared_settings_with_dock_edge(&local_src, false);
+        assert_eq!(extracted_without.dock_edge, None);
+        assert_eq!(extracted_without.font_scale, Some(1.1));
+        assert_eq!(extracted_without.drawer_trigger.as_deref(), Some("both"));
+
+        let extracted_with = extract_shared_settings_with_dock_edge(&local_src, true);
+        assert_eq!(extracted_with.dock_edge.as_deref(), Some("left"));
+
+        // 拉取时关闭开关跳过 dockEdge，但仍正常合并其它白名单字段
+        let mut target = json!({
+            "fontScale": 1.0,
+            "dockEdge": "left"
+        });
+        let remote = SharedSettings {
+            font_scale: Some(1.25),
+            dock_edge: Some("right".to_string()),
+            ..Default::default()
+        };
+        assert!(apply_shared_settings_with_dock_edge(
+            &mut target,
+            &remote,
+            false
+        ));
+        assert_eq!(target["fontScale"], json!(1.25));
+        assert_eq!(target["dockEdge"], json!("left"));
+
+        assert!(apply_shared_settings_with_dock_edge(
+            &mut target,
+            &remote,
+            true
+        ));
+        assert_eq!(target["dockEdge"], json!("right"));
+    }
 }
