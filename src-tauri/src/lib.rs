@@ -89,6 +89,8 @@ pub struct RuntimeHandles {
     desktop_active: Arc<AtomicBool>,
     overlay_kind: Arc<AtomicU8>,
     pub autostart_menu_item: Option<CheckMenuItem<tauri::Wry>>,
+    pub tray_menu: Option<Menu<tauri::Wry>>,
+    pub tray_update_item: Option<MenuItem<tauri::Wry>>,
 }
 
 impl RuntimeHandles {
@@ -115,7 +117,48 @@ impl RuntimeHandles {
         }
         self.edge_handle.take();
         self.autostart_menu_item.take();
+        self.tray_update_item.take();
+        self.tray_menu.take();
     }
+}
+
+/// 根据当前更新快照与跳过版本配置，动态维护托盘菜单顶部的「发现新版本」入口
+pub fn sync_tray_update_item(app: &AppHandle, snapshot: &updater::AppUpdateSnapshot) {
+    let ignored = app
+        .try_state::<AppState>()
+        .and_then(|state| commands::load_settings_from_paths(&state.paths).ok())
+        .and_then(|settings| settings.ignored_app_version);
+    let desired_label = updater::resolve_tray_update_label(snapshot, ignored.as_deref());
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(handles_state) = app_handle.try_state::<Mutex<RuntimeHandles>>() else {
+            return;
+        };
+        let Ok(mut handles) = handles_state.lock() else {
+            return;
+        };
+        let Some(menu) = handles.tray_menu.clone() else {
+            return;
+        };
+        match desired_label {
+            Some(label) => {
+                if let Some(existing) = handles.tray_update_item.as_ref() {
+                    let _ = existing.set_text(&label);
+                } else if let Ok(item) =
+                    MenuItem::with_id(&app_handle, "open_app_update", &label, true, None::<&str>)
+                {
+                    if menu.insert(&item, 0).is_ok() {
+                        handles.tray_update_item = Some(item);
+                    }
+                }
+            }
+            None => {
+                if let Some(existing) = handles.tray_update_item.take() {
+                    let _ = menu.remove(&existing);
+                }
+            }
+        }
+    });
 }
 
 /// 判断当前是否需要运行后台剪贴板监听：仅当存在已启用且声明 `clipboard.read` 权限的插件时才启用
@@ -555,11 +598,11 @@ pub fn apply_runtime_settings_reload(
     Ok(())
 }
 
-/// 构建并挂载系统托盘菜单与交互事件，返回开机自启复选菜单项句柄
+/// 构建并挂载系统托盘菜单与交互事件，返回托盘菜单与开机自启复选菜单项句柄
 fn setup_tray_icon(
     app: &AppHandle,
     initial_autostart: bool,
-) -> tauri::Result<CheckMenuItem<tauri::Wry>> {
+) -> tauri::Result<(Menu<tauri::Wry>, CheckMenuItem<tauri::Wry>)> {
     let open_settings_item =
         MenuItem::with_id(app, "open_settings", "打开设置", true, None::<&str>)?;
     let toggle_dual_item =
@@ -608,6 +651,12 @@ fn setup_tray_icon(
         .show_menu_on_left_click(false)
         .tooltip("Deck Pane")
         .on_menu_event(move |app, event| match event.id.as_ref() {
+            "open_app_update" => {
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = commands::show_settings_window_tab(&handle, Some("about"));
+                });
+            }
             "open_settings" => {
                 // 菜单事件跑在菜单的模态消息循环里，创建 WebView2 窗口会等嵌套消息循环而死锁
                 let handle = app.clone();
@@ -673,7 +722,7 @@ fn setup_tray_icon(
     }
 
     builder.build(app)?;
-    Ok(autostart_item)
+    Ok((menu, autostart_item))
 }
 
 /// 启动整理阈值：上次异常退出可能留下大 WAL，超过 512 KB 就先整理一次
@@ -886,10 +935,11 @@ pub fn run() {
                 let _ = shell_ops::set_autostart_enabled(true);
             }
             let autostart_active = settings.autostart || shell_ops::is_autostart_enabled();
-            let autostart_menu_item = setup_tray_icon(app.handle(), autostart_active)?;
+            let (tray_menu, autostart_menu_item) = setup_tray_icon(app.handle(), autostart_active)?;
 
             let mut handles = RuntimeHandles {
                 autostart_menu_item: Some(autostart_menu_item),
+                tray_menu: Some(tray_menu),
                 ..Default::default()
             };
             let desktop_active = Arc::clone(&handles.desktop_active);
@@ -1072,6 +1122,11 @@ pub fn run() {
                 start_display_change_worker(app.handle().clone(), rx);
             }
             app.manage(Mutex::new(handles));
+            // 立即用本地缓存水合托盘顶部更新提示（未跳过的新版本无需等待 10 秒检查）
+            {
+                let cached_update = updater::get_app_update_snapshot(app.handle());
+                sync_tray_update_item(app.handle(), &cached_update);
+            }
             // 后台静默预热常驻 Shell STA 发射器与终端路径缓存，消除首次点击「打开文件夹/终端」冷启动延迟
             tauri::async_runtime::spawn(async {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;

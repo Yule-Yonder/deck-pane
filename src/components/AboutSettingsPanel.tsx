@@ -142,9 +142,9 @@ export function AboutSettingsPanel({
         <div className="divide-y td-border-soft">
           <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
             <div>
-              <div className="font-medium">启动后静默检查新版本</div>
+              <div className="font-medium">自动静默检查新版本</div>
               <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                启动约 10 秒后低频检查一次（24 小时冷却，发现新版仅在侧栏展示小红点，不弹窗打扰）
+                启动约 10 秒后及后台每小时低频巡检（24 小时冷却，发现新版仅在托盘菜单与侧栏提示，不弹窗打扰）
               </div>
             </div>
             <input

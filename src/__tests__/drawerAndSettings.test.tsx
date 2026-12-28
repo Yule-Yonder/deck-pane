@@ -420,7 +420,7 @@ function setupDefaultMocks(
     notes: null,
     pubDate: null,
     releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
-    checkedAt: 1700000000,
+    checkedAt: Math.floor(Date.now() / 1000),
     error: null,
   });
   ipcMocks.checkAppUpdate.mockResolvedValue({
@@ -1615,7 +1615,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       notes: "- 修复在线更新稳定性",
       pubDate: "2026-12-16T00:00:00Z",
       releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.3.0",
-      checkedAt: 1700000000,
+      checkedAt: Math.floor(Date.now() / 1000),
       error: null,
     });
 
@@ -1692,7 +1692,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       checkedAt: 1700000000,
       error: null,
     };
-    ipcMocks.getAppUpdateSnapshot.mockResolvedValue({
+    const portableIdle: AppUpdateSnapshot = {
       currentVersion: "1.2.0",
       installMode: "portable",
       status: "idle",
@@ -1702,8 +1702,11 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
       checkedAt: null,
       error: null,
-    });
-    ipcMocks.checkAppUpdate.mockResolvedValue(portableAvailable);
+    };
+    ipcMocks.getAppUpdateSnapshot.mockResolvedValue(portableIdle);
+    ipcMocks.checkAppUpdate.mockImplementation(async (force) =>
+      force ? portableAvailable : portableIdle,
+    );
 
     render(<SettingsApp />);
     fireEvent.click(await screen.findByTestId("nav-tab-system"));
@@ -1718,6 +1721,44 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
       "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.4.0",
     );
+  });
+
+  it("打开设置中心时缓存过期则自动触发一次静默检查，关闭自动检查开关时不触发", async () => {
+    const staleSnapshot: AppUpdateSnapshot = {
+      currentVersion: "2.3.0",
+      installMode: "installed",
+      status: "up_to_date",
+      latestVersion: null,
+      notes: null,
+      pubDate: null,
+      releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
+      checkedAt: Math.floor(Date.now() / 1000) - 25 * 60 * 60,
+      error: null,
+    };
+    ipcMocks.getAppUpdateSnapshot.mockResolvedValue(staleSnapshot);
+    ipcMocks.checkAppUpdate.mockResolvedValue({
+      ...staleSnapshot,
+      status: "available",
+      latestVersion: "2.4.0",
+      releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/tag/v2.4.0",
+      checkedAt: Math.floor(Date.now() / 1000),
+    });
+
+    const { unmount } = render(<SettingsApp />);
+    await waitFor(() => {
+      expect(ipcMocks.checkAppUpdate).toHaveBeenCalledWith(false);
+    });
+    expect(await screen.findByTestId("nav-about-update-dot")).toBeInTheDocument();
+    unmount();
+
+    ipcMocks.checkAppUpdate.mockClear();
+    ipcMocks.loadSettings.mockResolvedValue({
+      ...baseSettings,
+      autoCheckUpdates: false,
+    });
+    render(<SettingsApp />);
+    await screen.findByTestId("nav-tab-system");
+    expect(ipcMocks.checkAppUpdate).not.toHaveBeenCalled();
   });
 
   it("高级与关于折叠区支持设置本地网关端口与复制/轮换本地令牌（已移除启停开关）", async () => {

@@ -538,6 +538,11 @@ pub fn save_settings(
         }
     }
 
+    if prev_settings.ignored_app_version != settings.ignored_app_version {
+        let snap = crate::updater::get_app_update_snapshot(&app);
+        crate::sync_tray_update_item(&app, &snap);
+    }
+
     if prev_settings.ingress_enabled != settings.ingress_enabled
         || prev_settings.ingress_port != settings.ingress_port
     {

@@ -429,8 +429,31 @@ export function SettingsApp({
       if (typeof getAppUpdateSnapshot === "function") {
         void getAppUpdateSnapshot()
           .then((snap) => {
-            if (active) {
-              setAppUpdateSnapshot(snap);
+            if (!active) {
+              return;
+            }
+            setAppUpdateSnapshot(snap);
+            const autoCheckEnabled =
+              (initialSettings ?? loadedSettings).autoCheckUpdates ?? true;
+            const inProgress =
+              snap.status === "downloading" || snap.status === "installing";
+            const staleOrMissing =
+              snap.checkedAt === null ||
+              snap.status === "idle" ||
+              Date.now() / 1000 - snap.checkedAt >= 24 * 60 * 60;
+            if (
+              autoCheckEnabled &&
+              !inProgress &&
+              staleOrMissing &&
+              typeof checkAppUpdate === "function"
+            ) {
+              void checkAppUpdate(false)
+                .then((nextSnap) => {
+                  if (active) {
+                    setAppUpdateSnapshot(nextSnap);
+                  }
+                })
+                .catch(() => undefined);
             }
           })
           .catch(() => undefined);
