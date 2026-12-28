@@ -66,7 +66,7 @@ npm run tauri build    # 构建 Release 可执行文件与 NSIS 安装包
 
 | 边缘抽屉 | 说明 |
 | :---: | :--- |
-| <img src="docs/images/readme/drawer.jpg" width="300" alt="边缘抽屉实际界面（隐私已脱敏）" /> | **同一份数据，另一种打开方式**<br><br>鼠标划入屏幕边缘中段感应条，或按 `Shift + 空格`，即可从停靠边滑出抽屉；在「设置 → 常规」可切换鼠标悬停、快捷键或两者同时启用，也可切换「桌面态置顶覆盖」双态模式。<br><br>抽屉内支持卡片搜索、Todo 日历视图、随笔速记与快捷入口；隐藏后挂起释放内存，桌面卡片保持同步。 |
+| <img src="docs/images/readme/drawer.jpg" width="300" alt="边缘抽屉实际界面（隐私已脱敏）" /> | **同一份数据，两种呼出方式**<br><br>鼠标划入屏幕边缘，或按 `Shift + 空格`，即可随时呼出边缘抽屉；也支持切换为「桌面态置顶覆盖」模式。<br><br>抽屉内支持卡片搜索、Todo 日历与随笔速记，收起后自动低占用且与桌面实时同步。详细触发与模式说明见[使用手册](docs/USAGE.md#2-双态工作台与快捷键)。 |
 
 ## 隐私与安全
 
@@ -91,7 +91,8 @@ npm run tauri build    # 构建 Release 可执行文件与 NSIS 安装包
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [docs/USAGE.md](docs/USAGE.md) | 桌面快捷整理详细操作、完整卡片清单、插件安装与目录、版本规范与发版、目录结构、开发验证 |
+| [docs/USAGE.md](docs/USAGE.md) | 完整产品使用手册：快速上手、双态与快捷键、全部卡片详解、设置/同步/更新、插件市场与 FAQ |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发与发版指南：版本规范、CI 自动发版、目录结构、本地一键构建与验证门禁 |
 | [docs/EXTENSION-GUIDE.md](docs/EXTENSION-GUIDE.md) | 插件 manifest、卡片/主题/悬浮球扩展、沙箱 Bridge、样式规范与上架清单 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 双态架构、窗口与存储设计、隐私边界、测试与性能约束 |
 | [docs/superpowers/specs/](docs/superpowers/specs/) | 各功能设计规格书 |
