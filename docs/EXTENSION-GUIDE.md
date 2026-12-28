@@ -256,7 +256,7 @@
 
 皮肤加载失败、模板被清洗成空、插件被禁用或卸载时，宿主回退到内置「卡片堆叠面板」并静默改写 `settings.orbStyle`。宿主不做节点完整性校验——绑定缺失等于该功能不存在，装饰写坏了用户会自己换皮肤。
 
-调试：在设置 → 插件管理启用插件后，回到桌面悬停悬浮球即可看到效果；改完文件用托盘「重载本地插件」。
+调试：在设置 → 插件 启用插件后，回到桌面悬停悬浮球即可看到效果；改完文件用托盘「重载插件」。
 
 ## 4.4 主题扩展包 Theme Pack v2 规范
 
@@ -327,7 +327,7 @@
 
 - **统一 domain**：插件卡片类型使用 `plugin:<typeId>`；同一 `typeId` 的多个实例共享一把锁（一个解锁/保护开关）。
 - **宿主保证**：锁定时由宿主 `CardContent` 门控解挂整个卡片业务组件——`iframe` / 声明式 DOM 完全不挂载，插件拿不到交互；解锁入口、Windows Hello / 主密码回退、自动锁超时、失焦即锁、隐私锁保护范围开关全部由宿主统一提供；保留卡片原有 `shell` / `hitShape` / `dragMode` / 紧凑形态。
-- **设置页**：卡片会自动出现在「设置 → 隐私与安全 → 隐私锁保护范围」，与邮箱、保险箱使用同一套开关和关闭前身份验证流程。
+- **设置页**：卡片会自动出现在「设置 → 隐私」，与邮箱、保险箱使用同一套开关和关闭前身份验证流程。
 - **宿主不保证**：插件自行保存的数据（`card.pluginConfig`、插件目录文件、网络请求等）不会因此被宿主自动加密；`privacy: true` 只负责运行时门禁与 UI 自动加锁。需要落盘加密的插件应等待宿主受控加密存储 API，不要把敏感数据塞进明文 `pluginConfig`。
 - **权限说明**：`privacy` 不是权限项，不改变插件已有 `permissions` 边界；锁定时宿主不运行插件卡片代码。
 - **兼容性**：旧插件不声明 `privacy` 时行为完全不变；内置 `mail` 已声明 `privacy: true`，核心 `vault` 由宿主核心卡片模板声明 `core:vault`。
@@ -340,7 +340,7 @@
 - **非强制原则**：纯展示卡片（如 `desktop-clock`）或独立小卡片可以不声明，行为零变化，卡片「⋯」菜单也不会显示「API 接口说明」按钮；
 - **声明即得三项能力**：
   1. **AI / 程序结构化发现**：`bus_list_capabilities`（一级摘要，省 Token）+ `bus_describe_card`（二级完整 Schema），外部 HTTP 对应 `GET /v1/capabilities[?typeId=]`；
-  2. **用户快捷 API 视图**：声明了契约的卡片在「⋯」菜单自动出现 **「API 接口说明」**（支持参数表、示例 JSON、复制 `<TOKEN>` 占位 curl 与一键试调），并在「设置 → 提醒 → 卡片总线能力目录」汇总展示；
+  2. **用户快捷 API 视图**：声明了契约的卡片在「⋯」菜单自动出现 **「API 接口说明」**（支持参数表、示例 JSON、复制 `<TOKEN>` 占位 curl 与一键试调），并在「设置 → 关于」的高级与总线折叠区汇总展示；
   3. **宿主校验与统一路由**：`bus_call` / `POST /v1/call` 会按契约校验入参并记录调用追踪（Trace，最近 100 条）。
 
 ```json
@@ -511,9 +511,10 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 ## 11. 内置扩展卡（参考实现）
 
-| 卡片 | `kind` | 唯一 | 实现位置 |
+| 卡片 | `pluginTypeId` / `kind` | 唯一 | 声明与实现位置 |
 | :--- | :--- | :--- | :--- |
-| 邮箱聚合 | `mail` | 是 | `src/components/MailCard.tsx`，模板声明在 `src/shared/cardTemplates.ts` 的 `EXTENSION_CARD_TEMPLATES` |
-| 密钥保险箱 | `vault` | 是 | `src/components/VaultCard.tsx`，声明在 `CORE_CARD_TEMPLATES` |
+| 邮箱聚合 | `mail` | 是 | `bundled-plugins/builtin.mail/manifest.json` + `src/components/MailCard.tsx` |
+| AI 桌面助手 | `ai-assistant` | 是 | `bundled-plugins/builtin.ai/manifest.json` + `src/components/AiChatCard.tsx` |
+| 密钥保险箱 | `vault`（核心卡） | 是 | `src/shared/cardTemplates.ts`（`CORE_CARD_TEMPLATES`）+ `src/components/VaultCard.tsx` |
 
-内置扩展卡与第三方插件遵循同一套「唯一性 / 配置 / 双态 / 低内存」规则，差别只在实现形态（原生 React 组件 vs 沙箱 iframe）。
+内置扩展卡与第三方插件遵循同一套「唯一性 / 配置 / 双态 / 低内存」规则，差别只在实现形态（原生 React 组件 vs 沙箱 iframe）。历史 `folder_mirror` 已在 `CORE_CARD_TEMPLATES` 中标记 `deprecated: true`，不再用于新建。

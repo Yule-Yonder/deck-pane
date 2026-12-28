@@ -1,12 +1,12 @@
 # 插件扩展能力待办（磁贴插件方向）
 
 - 状态：待排期，暂不实现
-- 最后更新：2026-12-09
+- 最后更新：2026-12-28（补充 `orb` 贡献点已落地的现状说明）
 - 背景：磁贴尺寸已下放到卡片实例（`CardInstance.tileSize`）。后续希望把「磁贴样式」乃至更多视觉/布局能力做成插件，对标 DSH 的扩展思路。
 
 ## 结论
 
-当前插件系统只对外开了两个贡献点（主题、卡片），磁贴插件不是「再写一个插件」就能接进来的，
+当前插件系统已支持三个固定贡献点（主题 `themes`、卡片 `cardTypes`、悬浮球皮肤 `orb`），磁贴插件仍不是「再写一个插件」就能接进来的，
 需要先补三层底座：**声明式贡献点、运行时分级、渲染契约**。
 
 磁贴插件应定位为**声明式样式包**（JSON 描述指标、预设、CSS），由宿主统一渲染；
@@ -16,7 +16,7 @@
 
 | 维度 | 现状 | 目标 |
 |---|---|---|
-| 贡献点 | `PluginContributes { themes, card_types }` 固定两字段（`src-tauri/src/plugins/manifest.rs`） | 按 kind 注册，新增贡献点不改核心类型 |
+| 贡献点 | `PluginContributes { themes, card_types, orb }` 固定字段（`src-tauri/src/plugins/manifest.rs`） | 按 kind 注册，新增贡献点不改核心类型 |
 | 渲染通道 | sandbox iframe，或 `BuiltinPluginCard` 的 native switch | 声明式由宿主渲染，代码型才进沙箱 |
 | 能力边界 | 全局权限字符串白名单 + RPC method 校验 | 贡献点自带 runtime 与所需能力，按点授权 |
 | 配置 schema | 仅 string / number / boolean / select 平铺字段 | 支持数组与嵌套（预设列表、指标对象） |
