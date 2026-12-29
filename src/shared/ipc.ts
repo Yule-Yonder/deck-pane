@@ -108,6 +108,10 @@ export interface LoadedPlugin {
   source?: "builtin" | "user" | "dev";
   /** 悬浮球皮肤：模板 HTML + 清洗后的 CSS + 令牌（插件未贡献时为 undefined） */
   orb?: OrbSkinAssets;
+  /** 本地检测到的图标相对路径（通常为 icon.png） */
+  icon?: string;
+  /** 本地检测到的截图相对路径列表（screenshots/*.png|jpg|jpeg|webp|gif） */
+  screenshots?: string[];
 }
 
 /** 随笔元数据摘要 */
@@ -2109,6 +2113,13 @@ export interface MarketVersion {
   permissions?: string[];
 }
 
+/** 插件贡献统计摘要 */
+export interface MarketContributes {
+  themes: number;
+  cardTypes: number;
+  orb: number;
+}
+
 /** 市场里的插件条目 */
 export interface MarketPlugin {
   name: string;
@@ -2116,9 +2127,15 @@ export interface MarketPlugin {
   title?: { zh?: string | null; en?: string | null };
   description?: { zh?: string | null; en?: string | null };
   author?: string | null;
-  /** 能力由宿主推导：theme / card。未知值必须忽略 */
+  maintainer?: string | null;
+  repository?: string | null;
+  license?: string | null;
+  /** 能力由宿主推导：theme / card / orb。未知值必须忽略 */
   capabilities?: string[];
   tags?: string[];
+  keywords?: string[];
+  /** 贡献数量摘要 */
+  contributes?: MarketContributes | null;
   /** 落位集合：right / left / auto（本版只实现 right） */
   placements?: string[];
   /** 包内相对路径，通常是 icon.png */
@@ -2140,11 +2157,19 @@ export interface MarketTag {
   title?: { zh?: string | null; en?: string | null };
 }
 
+/** 内置插件云端视觉资产声明 */
+export interface BuiltinPluginAssets {
+  icon?: string | null;
+  screenshots?: string[];
+}
+
 export interface MarketIndex {
   format: number;
   generatedAt?: string | null;
   tags?: MarketTag[];
   plugins: MarketPlugin[];
+  /** 内置插件云端视觉资产映射（pluginId → icon / screenshots 相对路径） */
+  builtinAssets?: Record<string, BuiltinPluginAssets>;
 }
 
 /** 索引载荷：source 区分网络与缓存，stale 表示"网络失败退回旧缓存" */
@@ -2203,6 +2228,11 @@ export function describeMarketError(error: unknown): {
     return { message: error.message, retryable: true };
   }
   return { message: String(error), retryable: true };
+}
+
+/** 读取已安装或本地调试插件目录内的 DETAIL.md（离线可用） */
+export async function pluginLocalDetail(pluginId: string): Promise<string> {
+  return safeInvoke("plugin_local_detail", { pluginId }, () => "");
 }
 
 /** 拉取插件包内的 DETAIL.md（走后端 CDN 回退链） */

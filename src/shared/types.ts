@@ -536,6 +536,8 @@ export interface PluginManifest {
   name: string;
   version: string;
   author?: string;
+  minAppVersion?: string | null;
+  maxAppVersion?: string | null;
   permissions: string[];
   contributes: PluginContributions;
 }
