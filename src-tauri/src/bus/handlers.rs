@@ -1592,6 +1592,74 @@ fn ensure_commands_array(card: &mut Value) -> &mut Vec<Value> {
     cfg.get_mut("commands").unwrap().as_array_mut().unwrap()
 }
 
+/// 规范化快捷命令条目的标题字段：读取时补齐缺失的 `label` / `name`，不改写磁盘旧数据
+fn normalize_quick_command_list(commands: Value) -> Value {
+    match commands {
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|mut item| {
+                    if let Some(obj) = item.as_object_mut() {
+                        let name_val = obj
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let label_val = obj
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        match (name_val, label_val) {
+                            (Some(name), None) => {
+                                obj.insert("label".to_string(), json!(name));
+                            }
+                            (None, Some(label)) => {
+                                obj.insert("name".to_string(), json!(label));
+                            }
+                            _ => {}
+                        }
+                    }
+                    item
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// 构造 `commands.add` 条目：入参兼容 `name` / `label`（优先 `name`），并双写以兼容旧版插件卡片
+fn build_quick_command_entry(params: &Value, cmd_id: &str) -> HandlerResult {
+    let title = params
+        .get("name")
+        .or_else(|| params.get("label"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid_err("缺少 name"))?;
+    let command = params
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid_err("缺少 command"))?;
+    let mut entry = json!({
+        "id": cmd_id,
+        "name": title,
+        "label": title,
+        "command": command,
+    });
+    if let Some(wd) = params.get("workingDir").and_then(|v| v.as_str()) {
+        entry["workingDir"] = json!(wd);
+    }
+    if let Some(sh) = params.get("shell").and_then(|v| v.as_str()) {
+        entry["shell"] = json!(sh);
+    }
+    Ok(entry)
+}
+
 async fn handle_quick_commands(
     app: &AppHandle,
     state: &AppState,
@@ -1608,41 +1676,20 @@ async fn handle_quick_commands(
                 .ok_or_else(|| handler_err("cards.json 格式错误"))?;
             let idx = resolve_card_index(cards, "quick-commands", target_card_id)?;
             let card = &cards[idx];
-            let commands = card
+            let raw_commands = card
                 .get("pluginConfig")
                 .and_then(|c| c.get("commands"))
                 .cloned()
                 .unwrap_or_else(|| json!([]));
+            let commands = normalize_quick_command_list(raw_commands);
             Ok(json!({
                 "cardId": card.get("id").cloned().unwrap_or(Value::Null),
                 "commands": commands,
             }))
         }
         "commands.add" => {
-            let name = params
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| invalid_err("缺少 name"))?;
-            let command = params
-                .get("command")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| invalid_err("缺少 command"))?;
             let cmd_id = format!("cmd-{}", next_hex_id());
-            let mut entry = json!({
-                "id": cmd_id,
-                "name": name,
-                "command": command,
-            });
-            if let Some(wd) = params.get("workingDir").and_then(|v| v.as_str()) {
-                entry["workingDir"] = json!(wd);
-            }
-            if let Some(sh) = params.get("shell").and_then(|v| v.as_str()) {
-                entry["shell"] = json!(sh);
-            }
+            let entry = build_quick_command_entry(params, &cmd_id)?;
             let (card_id, rev) = {
                 let _guard = state
                     .cards_write_lock
@@ -1792,5 +1839,47 @@ async fn handle_system_monitor(state: &AppState, action: &str) -> HandlerResult 
             }))
         }
         _ => Err(not_found_err(format!("未知 system-monitor 动作: {action}"))),
+    }
+}
+
+#[cfg(test)]
+mod quick_commands_tests {
+    use super::*;
+
+    #[test]
+    fn quick_command_entry_and_list_sync_name_and_label() {
+        // MCP 传入 name 时，落盘条目必须双写 name 与 label
+        let entry = build_quick_command_entry(
+            &json!({
+                "name": "本机服务管理",
+                "command": "pwsh -File manage.ps1",
+                "shell": "pwsh",
+            }),
+            "cmd-1",
+        )
+        .expect("应构造成功");
+        assert_eq!(entry["name"], "本机服务管理");
+        assert_eq!(entry["label"], "本机服务管理");
+        assert_eq!(entry["shell"], "pwsh");
+
+        // 兼容只传 label 的调用
+        let from_label = build_quick_command_entry(
+            &json!({ "label": "查看状态", "command": "git status" }),
+            "cmd-2",
+        )
+        .expect("应兼容 label");
+        assert_eq!(from_label["name"], "查看状态");
+        assert_eq!(from_label["label"], "查看状态");
+
+        // 读取旧数据时双向补齐缺失字段
+        let normalized = normalize_quick_command_list(json!([
+            { "id": "a", "name": "只有 name", "command": "echo a" },
+            { "id": "b", "label": "只有 label", "command": "echo b" },
+            { "id": "c", "name": "name 优先", "label": "原有 label", "command": "echo c" }
+        ]));
+        assert_eq!(normalized[0]["label"], "只有 name");
+        assert_eq!(normalized[1]["name"], "只有 label");
+        assert_eq!(normalized[2]["name"], "name 优先");
+        assert_eq!(normalized[2]["label"], "原有 label");
     }
 }
