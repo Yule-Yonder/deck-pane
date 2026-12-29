@@ -208,7 +208,8 @@ describe("NotesCard", () => {
     );
   });
 
-  it("编辑弹窗支持斜杠菜单、三模切换与未保存关闭确认", async () => {
+  it("编辑弹窗支持斜杠菜单、三模切换、防抖自动保存与关闭前落盘", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     render(
       <NotesCard
         card={makeCard()}
@@ -231,20 +232,53 @@ describe("NotesCard", () => {
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect((textarea as HTMLTextAreaElement).value).toBe("- [ ] ");
 
-    // 切换预览模式
-    fireEvent.click(screen.getByRole("button", { name: "预览" }));
-    expect(screen.queryByPlaceholderText(/支持 Markdown 正文/)).toBeNull();
-
-    // 未保存改动时 Esc 弹出内联放弃确认
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByText("有未保存的改动，确定放弃并关闭吗？")).toBeInTheDocument();
-
     // 切换全屏模式
     const fsBtn = screen.getByTestId("note-toggle-fullscreen-btn");
     fireEvent.click(fsBtn);
     expect(screen.getByRole("dialog").className).toContain("w-[96vw]");
     fireEvent.click(fsBtn);
     expect(screen.getByRole("dialog").className).toContain("max-w-4xl");
+
+    // 切换预览模式
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    expect(screen.queryByPlaceholderText(/支持 Markdown 正文/)).toBeNull();
+
+    // 防抖到期前尚未调用 saveNote；700ms 后自动落盘
+    expect(mocks.saveNote).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(800);
+    });
+    expect(mocks.saveNote).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId("note-save-status")).toHaveTextContent(
+      "已自动保存",
+    );
+
+    // 按 Esc 直接保存并关闭，不再弹未保存放弃确认
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("有未保存的改动，确定放弃并关闭吗？")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("空新建随笔关闭时不落盘生成垃圾文件", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(
+      <NotesCard
+        card={makeCard()}
+        layoutLocked={false}
+        onUpdateCard={vi.fn()}
+        onUpdateLayout={vi.fn()}
+        onDeleteCard={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("发版清单");
+    fireEvent.click(screen.getByTitle("新建长篇随笔"));
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(mocks.saveNote).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("钉选便签视图点击全屏阅读直接以全屏预览模式打开", async () => {

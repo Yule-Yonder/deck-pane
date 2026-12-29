@@ -422,7 +422,13 @@ export function NotesCard({
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}
       >
-        <div className="space-y-2">
+        <div
+          className={
+            viewMode === "pinned"
+              ? "flex h-full min-h-0 flex-col gap-2"
+              : "space-y-2"
+          }
+        >
           {errorMsg && (
             <div className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 text-[0.625rem]">
               {errorMsg}

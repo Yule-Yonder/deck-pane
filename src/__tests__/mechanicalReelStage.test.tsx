@@ -864,7 +864,7 @@ describe("MechanicalReelStage", () => {
     expect(screen.getByText("新建 Markdown 随笔")).toBeTruthy();
 
     // 用户手动关闭二级弹窗后，放大预览仍保留
-    fireEvent.click(within(noteForm).getByRole("button", { name: "取消" }));
+    fireEvent.click(within(noteForm).getByRole("button", { name: "完成" }));
     expect(screen.queryByText("新建 Markdown 随笔")).toBeNull();
     expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
   });

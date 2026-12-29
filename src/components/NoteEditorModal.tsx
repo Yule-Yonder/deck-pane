@@ -1,4 +1,4 @@
-// 随笔 Markdown 三模编辑弹窗（编辑 / 分栏 / 预览 + 全屏切换 + 5 项编写辅助 + 未保存保护）
+// 随笔 Markdown 三模编辑弹窗（编辑 / 分栏 / 预览 + 全屏 + 自动保存 + 全主题令牌适配）
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, Shrink } from "lucide-react";
 import { AiMarkdown } from "./AiMarkdown";
@@ -27,6 +27,10 @@ export interface EditingNoteDraft {
 
 export type EditorMode = "edit" | "split" | "preview";
 
+type SaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
+
+const AUTO_SAVE_DELAY_MS = 700;
+
 interface Props {
   initial: EditingNoteDraft;
   initialMode?: EditorMode;
@@ -53,7 +57,28 @@ const TOOLBAR_BUTTONS: Array<{ id: string; label: string; title: string }> = [
   { id: "date", label: "日期", title: "插入今日日期" },
 ];
 
-/** 三模 Markdown 随笔编辑弹窗 */
+function isSameContent(a: EditingNoteDraft, b: EditingNoteDraft): boolean {
+  return (
+    a.title === b.title &&
+    a.tagsText === b.tagsText &&
+    a.body === b.body
+  );
+}
+
+function hasAnyContent(draft: EditingNoteDraft): boolean {
+  return Boolean(
+    draft.title.trim() || draft.tagsText.trim() || draft.body.trim(),
+  );
+}
+
+function formatSavedTime(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+/** 三模 Markdown 随笔编辑弹窗（基于 --td-* 语义令牌适配所有内置与插件主题） */
 export function NoteEditorModal({
   initial,
   initialMode = "split",
@@ -68,11 +93,14 @@ export function NoteEditorModal({
   const [mode, setMode] = useState<EditorMode>(initialMode);
   const [isFullscreen, setIsFullscreen] = useState(initialFullscreen);
   const [draft, setDraft] = useState<EditingNoteDraft>(initial);
-  const [savedSnapshot, setSavedSnapshot] = useState<EditingNoteDraft>(initial);
-  const [saving, setSaving] = useState(false);
-  const [saveTip, setSaveTip] = useState<string | null>(null);
+  /** 本次打开弹窗时的初始快照（用于「还原」按钮） */
+  const [initialSnapshot] = useState<EditingNoteDraft>(initial);
+  /** 最近一次已成功落盘的快照 */
+  const [persistedSnapshot, setPersistedSnapshot] =
+    useState<EditingNoteDraft>(initial);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [savedAt, setSavedAt] = useState<string>("");
   const [showCheat, setShowCheat] = useState(false);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashState, setSlashState] = useState<{
     start: number;
@@ -81,16 +109,22 @@ export function NoteEditorModal({
   } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const tipTimerRef = useRef<number | null>(null);
+  const draftRef = useRef<EditingNoteDraft>(initial);
+  const persistedRef = useRef<EditingNoteDraft>(initial);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const inFlightRef = useRef<Promise<boolean> | null>(null);
+  const mountedRef = useRef(true);
+
+  draftRef.current = draft;
 
   const isDirty = useMemo(
-    () =>
-      draft.title !== savedSnapshot.title ||
-      draft.tagsText !== savedSnapshot.tagsText ||
-      draft.body !== savedSnapshot.body,
-    [draft, savedSnapshot],
+    () => !isSameContent(draft, persistedSnapshot),
+    [draft, persistedSnapshot],
   );
-
+  const canRestore = useMemo(
+    () => !isSameContent(draft, initialSnapshot),
+    [draft, initialSnapshot],
+  );
   const slashItems = useMemo(
     () => (slashState ? filterSlashTemplates(slashState.query) : []),
     [slashState],
@@ -100,29 +134,146 @@ export function NoteEditorModal({
     setSlashIndex(0);
   }, [slashState?.query]);
 
-  useEffect(() => {
-    return () => {
-      if (tipTimerRef.current !== null) {
-        window.clearTimeout(tipTimerRef.current);
-      }
-    };
+  const clearAutoSaveTimer = useCallback(() => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
   }, []);
 
-  const flashSaveTip = useCallback((msg: string) => {
-    setSaveTip(msg);
-    if (tipTimerRef.current !== null) {
-      window.clearTimeout(tipTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearAutoSaveTimer();
+    };
+  }, [clearAutoSaveTimer]);
+
+  /** 串行化落盘：避免快速输入时乱序覆盖，空新建随笔自动跳过 */
+  const persistNow = useCallback(
+    async (
+      targetDraft: EditingNoteDraft,
+      closeAfterSave: boolean,
+    ): Promise<boolean> => {
+      clearAutoSaveTimer();
+      // 新建随笔且尚未写入任何内容时不落盘，避免产生空白垃圾文件
+      if (targetDraft.isNew && !hasAnyContent(targetDraft)) {
+        if (closeAfterSave) {
+          onClose();
+        }
+        return true;
+      }
+
+      if (isSameContent(targetDraft, persistedRef.current)) {
+        if (closeAfterSave) {
+          onClose();
+        }
+        return true;
+      }
+
+      if (inFlightRef.current) {
+        await inFlightRef.current;
+        if (isSameContent(draftRef.current, persistedRef.current)) {
+          if (closeAfterSave) {
+            onClose();
+          }
+          return true;
+        }
+      }
+
+      const snapshotToSave = closeAfterSave ? draftRef.current : targetDraft;
+      if (mountedRef.current) {
+        setSaveStatus("saving");
+      }
+
+      const task = (async () => {
+        try {
+          const ok = await onSave(snapshotToSave, closeAfterSave);
+          if (ok) {
+            const committed: EditingNoteDraft = {
+              ...snapshotToSave,
+              isNew: false,
+            };
+            persistedRef.current = committed;
+            if (mountedRef.current && !closeAfterSave) {
+              setPersistedSnapshot(committed);
+              setDraft((prev) =>
+                prev.isNew ? { ...prev, isNew: false } : prev,
+              );
+              setSavedAt(formatSavedTime());
+              setSaveStatus(
+                isSameContent(draftRef.current, committed)
+                  ? "saved"
+                  : "pending",
+              );
+            }
+          } else if (mountedRef.current) {
+            setSaveStatus("error");
+          }
+          return ok;
+        } catch {
+          if (mountedRef.current) {
+            setSaveStatus("error");
+          }
+          return false;
+        } finally {
+          inFlightRef.current = null;
+        }
+      })();
+
+      inFlightRef.current = task;
+      return task;
+    },
+    [clearAutoSaveTimer, onClose, onSave],
+  );
+
+  /** 内容变更后防抖自动保存（700ms） */
+  useEffect(() => {
+    if (isSameContent(draft, persistedRef.current)) {
+      return;
     }
-    tipTimerRef.current = window.setTimeout(() => {
-      setSaveTip(null);
-      tipTimerRef.current = null;
-    }, 1800);
-  }, []);
+    if (draft.isNew && !hasAnyContent(draft)) {
+      setSaveStatus("idle");
+      clearAutoSaveTimer();
+      return;
+    }
+    setSaveStatus((prev) => (prev === "saving" ? prev : "pending"));
+    clearAutoSaveTimer();
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void persistNow(draftRef.current, false);
+    }, AUTO_SAVE_DELAY_MS);
+    return clearAutoSaveTimer;
+  }, [clearAutoSaveTimer, draft, persistNow]);
+
+  const flushAndClose = useCallback(async () => {
+    if (slashState) {
+      setSlashState(null);
+      return;
+    }
+    if (showCheat) {
+      setShowCheat(false);
+      return;
+    }
+    clearAutoSaveTimer();
+    const current = draftRef.current;
+    if (current.isNew && !hasAnyContent(current)) {
+      onClose();
+      return;
+    }
+    if (!isSameContent(current, persistedRef.current) || inFlightRef.current) {
+      const ok = await persistNow(current, true);
+      if (!ok) {
+        return;
+      }
+      return;
+    }
+    onClose();
+  }, [clearAutoSaveTimer, onClose, persistNow, showCheat, slashState]);
 
   const applyEditResult = useCallback(
     (result: { value: string; selectionStart: number; selectionEnd: number }) => {
       setDraft((prev) => ({ ...prev, body: result.value }));
-      setConfirmDiscard(false);
       window.requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (el) {
@@ -150,7 +301,13 @@ export function NoteEditorModal({
           // 剪贴板读取受限时静默使用占位地址
         }
       }
-      const next = applyToolbarAction(draft.body, start, end, actionId, clipboardUrl);
+      const next = applyToolbarAction(
+        draft.body,
+        start,
+        end,
+        actionId,
+        clipboardUrl,
+      );
       setSlashState(null);
       setShowCheat(false);
       if (mode === "preview") {
@@ -181,71 +338,41 @@ export function NoteEditorModal({
     [applyEditResult, draft.body, slashState],
   );
 
-  const handleSave = useCallback(
-    async (closeAfterSave: boolean) => {
-      if (saving) {
-        return;
-      }
-      setSaving(true);
-      try {
-        const ok = await onSave(draft, closeAfterSave);
-        if (ok && !closeAfterSave) {
-          setSavedSnapshot({ ...draft, isNew: false });
-          setDraft((prev) => ({ ...prev, isNew: false }));
-          setConfirmDiscard(false);
-          flashSaveTip("已保存");
-        }
-      } finally {
-        setSaving(false);
-      }
-    },
-    [draft, flashSaveTip, onSave, saving],
-  );
-
-  const requestClose = useCallback(() => {
-    if (slashState) {
-      setSlashState(null);
-      return;
-    }
-    if (showCheat) {
-      setShowCheat(false);
-      return;
-    }
-    if (isDirty) {
-      setConfirmDiscard(true);
-      return;
-    }
-    onClose();
-  }, [isDirty, onClose, showCheat, slashState]);
+  const handleRestoreInitial = useCallback(() => {
+    clearAutoSaveTimer();
+    setDraft((prev) => ({
+      ...initialSnapshot,
+      isNew: prev.isNew && persistedRef.current.isNew,
+    }));
+  }, [clearAutoSaveTimer, initialSnapshot]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void handleSave(false);
+        void persistNow(draftRef.current, false);
         return;
       }
       if (mod && e.key === "Enter") {
         e.preventDefault();
-        void handleSave(true);
+        void flushAndClose();
         return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        requestClose();
+        void flushAndClose();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [handleSave, requestClose]);
+  }, [flushAndClose, persistNow]);
 
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const nextValue = e.target.value;
     const cursor = e.target.selectionStart ?? nextValue.length;
     setDraft((prev) => ({ ...prev, body: nextValue }));
-    setConfirmDiscard(false);
     setSlashState(detectSlashTrigger(nextValue, cursor));
   };
 
@@ -258,7 +385,9 @@ export function NoteEditorModal({
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        setSlashIndex((prev) => (prev - 1 + slashItems.length) % slashItems.length);
+        setSlashIndex(
+          (prev) => (prev - 1 + slashItems.length) % slashItems.length,
+        );
         return;
       }
       if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
@@ -304,7 +433,11 @@ export function NoteEditorModal({
     }
 
     if (e.key === "Enter" && !e.shiftKey && !mod) {
-      const next = computeSmartEnter(draft.body, el.selectionStart, el.selectionEnd);
+      const next = computeSmartEnter(
+        draft.body,
+        el.selectionStart,
+        el.selectionEnd,
+      );
       if (next) {
         e.preventDefault();
         setSlashState(null);
@@ -313,11 +446,51 @@ export function NoteEditorModal({
     }
   };
 
+  const statusBadge = (() => {
+    if (saveStatus === "saving") {
+      return {
+        text: "保存中…",
+        style: {
+          background: "var(--td-item-bg)",
+          color: "var(--td-text-secondary)",
+        },
+      };
+    }
+    if (saveStatus === "error") {
+      return {
+        text: "保存失败",
+        style: {
+          background: "rgba(var(--td-danger-rgb) / 0.14)",
+          color: "var(--td-danger)",
+        },
+      };
+    }
+    if (saveStatus === "pending" || isDirty) {
+      return {
+        text: "待自动保存",
+        style: {
+          background: "rgba(var(--td-accent-rgb) / 0.14)",
+          color: "var(--td-warning)",
+        },
+      };
+    }
+    if (saveStatus === "saved") {
+      return {
+        text: savedAt ? `已自动保存 ${savedAt}` : "已自动保存",
+        style: {
+          background: "rgba(var(--td-accent-rgb) / 0.12)",
+          color: "var(--td-success)",
+        },
+      };
+    }
+    return null;
+  })();
+
   return (
     <ModalPortal>
       <div
         data-hit-region="modal"
-        onClick={requestClose}
+        onClick={() => void flushAndClose()}
         className={`fixed inset-0 z-50 flex items-center justify-center td-backdrop ${
           isFullscreen ? "p-2 sm:p-3" : "p-4"
         }`}
@@ -332,21 +505,30 @@ export function NoteEditorModal({
               : "w-full max-w-4xl max-h-[88vh]"
           }`}
         >
-          {/* 弹窗标题与模式切换 */}
+          {/* 弹窗标题、自动保存状态与模式切换 */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b td-border-subtle td-surface-item shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <h3 className="text-sm font-semibold truncate">
                 {draft.isNew ? "新建 Markdown 随笔" : "编辑 Markdown 随笔"}
               </h3>
-              {isDirty && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 text-[11px] font-medium">
-                  未保存
+              {statusBadge && (
+                <span
+                  data-testid="note-save-status"
+                  className="px-1.5 py-0.5 rounded text-[11px] font-medium whitespace-nowrap"
+                  style={statusBadge.style}
+                >
+                  {statusBadge.text}
                 </span>
               )}
-              {saveTip && (
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-700 text-[11px] font-medium">
-                  {saveTip}
-                </span>
+              {saveStatus === "error" && (
+                <button
+                  type="button"
+                  onClick={() => void persistNow(draftRef.current, false)}
+                  className="cursor-pointer text-[11px] underline"
+                  style={{ color: "var(--td-accent)" }}
+                >
+                  重试
+                </button>
               )}
             </div>
 
@@ -358,20 +540,29 @@ export function NoteEditorModal({
                     { id: "split", label: "分栏" },
                     { id: "preview", label: "预览" },
                   ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setMode(item.id)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
-                      mode === item.id
-                        ? "bg-[var(--td-accent)] text-white"
-                        : "text-[var(--td-text-muted)] hover:td-surface-hover hover:text-[var(--td-text-primary)]"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+                ).map((item) => {
+                  const active = mode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setMode(item.id)}
+                      className="cursor-pointer px-2.5 py-1 rounded-md text-xs font-medium transition"
+                      style={
+                        active
+                          ? {
+                              background: "var(--td-accent)",
+                              color: "var(--td-on-accent)",
+                            }
+                          : {
+                              color: "var(--td-text-muted)",
+                            }
+                      }
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
               </div>
               <button
                 type="button"
@@ -379,7 +570,7 @@ export function NoteEditorModal({
                 title={isFullscreen ? "退出全屏" : "全屏展开"}
                 aria-label={isFullscreen ? "退出全屏" : "全屏展开"}
                 onClick={() => setIsFullscreen((prev) => !prev)}
-                className="w-7 h-7 rounded-lg inline-flex items-center justify-center hover:td-surface-hover text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)]"
+                className="w-7 h-7 cursor-pointer rounded-lg inline-flex items-center justify-center hover:td-surface-hover text-[var(--td-text-muted)] hover:text-[var(--td-text-primary)]"
               >
                 {isFullscreen ? (
                   <Shrink className="h-3.5 w-3.5" />
@@ -390,8 +581,8 @@ export function NoteEditorModal({
               <button
                 type="button"
                 aria-label="关闭编辑弹窗"
-                onClick={requestClose}
-                className="w-7 h-7 rounded-lg hover:td-surface-hover text-sm"
+                onClick={() => void flushAndClose()}
+                className="w-7 h-7 cursor-pointer rounded-lg hover:td-surface-hover text-sm"
               >
                 ×
               </button>
@@ -399,30 +590,15 @@ export function NoteEditorModal({
           </div>
 
           {errorMsg && (
-            <div className="mx-4 mt-2 px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-700 text-[11px] shrink-0">
+            <div
+              className="mx-4 mt-2 px-2.5 py-1.5 rounded-lg text-[11px] shrink-0 border"
+              style={{
+                background: "rgba(var(--td-danger-rgb) / 0.12)",
+                borderColor: "rgba(var(--td-danger-rgb) / 0.35)",
+                color: "var(--td-danger)",
+              }}
+            >
               {errorMsg}
-            </div>
-          )}
-
-          {confirmDiscard && (
-            <div className="mx-4 mt-2 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-              <span>有未保存的改动，确定放弃并关闭吗？</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setConfirmDiscard(false)}
-                  className="px-2 py-1 rounded-md td-surface border td-border-soft hover:td-surface-hover"
-                >
-                  继续编辑
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-2 py-1 rounded-md bg-rose-500 text-white hover:brightness-110"
-                >
-                  放弃改动
-                </button>
-              </div>
             </div>
           )}
 
@@ -433,14 +609,14 @@ export function NoteEditorModal({
               value={draft.title}
               onChange={(e) => setDraft({ ...draft, title: e.target.value })}
               placeholder="随笔标题"
-              className="sm:col-span-2 rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900 font-medium outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
+              className="sm:col-span-2 rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] font-medium outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
             />
             <input
               type="text"
               value={draft.tagsText}
               onChange={(e) => setDraft({ ...draft, tagsText: e.target.value })}
               placeholder="标签（逗号分隔，例如：运维, 备忘）"
-              className="rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-slate-900 outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
+              className="rounded-lg px-2.5 py-1.5 border td-border-soft td-input-surface text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
             />
           </div>
 
@@ -454,7 +630,7 @@ export function NoteEditorModal({
                   title={btn.title}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => void runToolbarAction(btn.id)}
-                  className="px-2 py-1 rounded-md text-[11px] td-surface-item border td-border-soft hover:td-surface-hover transition shrink-0"
+                  className="cursor-pointer px-2 py-1 rounded-md text-[11px] td-surface-item border td-border-soft text-[var(--td-text-primary)] hover:td-surface-hover transition shrink-0"
                 >
                   {btn.label}
                 </button>
@@ -465,11 +641,20 @@ export function NoteEditorModal({
               title="Markdown 语法速查"
               aria-label="语法速查"
               onClick={() => setShowCheat((prev) => !prev)}
-              className={`w-6 h-6 rounded-md text-xs font-semibold border shrink-0 transition ${
+              className="w-6 h-6 cursor-pointer rounded-md text-xs font-semibold border shrink-0 transition"
+              style={
                 showCheat
-                  ? "bg-[var(--td-accent)] text-white border-transparent"
-                  : "td-surface-item td-border-soft hover:td-surface-hover"
-              }`}
+                  ? {
+                      background: "var(--td-accent)",
+                      color: "var(--td-on-accent)",
+                      borderColor: "transparent",
+                    }
+                  : {
+                      background: "var(--td-item-bg)",
+                      color: "var(--td-text-primary)",
+                      borderColor: "var(--td-card-border)",
+                    }
+              }
             >
               ?
             </button>
@@ -487,11 +672,13 @@ export function NoteEditorModal({
                     key={item.id}
                     type="button"
                     onClick={() => void runToolbarAction(item.templateId)}
-                    className="w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:td-surface-hover text-left"
+                    className="w-full cursor-pointer flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:td-surface-hover text-left"
                   >
                     <span className="font-medium">{item.label}</span>
                     <span className="font-mono text-[10px] text-[var(--td-text-muted)]">
-                      {item.shortcut ? `${item.syntax} · ${item.shortcut}` : item.syntax}
+                      {item.shortcut
+                        ? `${item.syntax} · ${item.shortcut}`
+                        : item.syntax}
                     </span>
                   </button>
                 ))}
@@ -525,7 +712,7 @@ export function NoteEditorModal({
                   onChange={handleTextareaChange}
                   onKeyDown={handleTextareaKeyDown}
                   placeholder="支持 Markdown 正文；输入 / 呼出快捷块，回车自动续行..."
-                  className="w-full flex-1 min-h-[220px] resize-none rounded-xl p-3 border td-border-soft td-input-surface text-slate-900 font-mono text-xs leading-relaxed outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
+                  className="w-full flex-1 min-h-[220px] resize-none rounded-xl p-3 border td-border-soft td-input-surface text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] font-mono text-xs leading-relaxed outline-none focus:ring-1 focus:ring-[var(--td-accent)]"
                 />
               </div>
             )}
@@ -558,7 +745,11 @@ export function NoteEditorModal({
                 <button
                   type="button"
                   onClick={() => onDelete(draft.id)}
-                  className="px-2.5 py-1.5 rounded-lg border border-rose-500/40 text-rose-600 hover:bg-rose-500/10 transition"
+                  className="cursor-pointer px-2.5 py-1.5 rounded-lg border transition"
+                  style={{
+                    borderColor: "rgba(var(--td-danger-rgb) / 0.4)",
+                    color: "var(--td-danger)",
+                  }}
                 >
                   删除
                 </button>
@@ -566,41 +757,36 @@ export function NoteEditorModal({
               <button
                 type="button"
                 onClick={() => void onPin(draft)}
-                className="px-2.5 py-1.5 rounded-lg border td-border-soft td-surface hover:td-surface-hover transition"
+                className="cursor-pointer px-2.5 py-1.5 rounded-lg border td-border-soft td-surface text-[var(--td-text-primary)] hover:td-surface-hover transition"
               >
                 {isPinned ? "已钉选" : "钉选到便签"}
               </button>
               <span className="hidden sm:inline text-[11px] text-[var(--td-text-muted)]">
-                Ctrl+S 保存 · Ctrl+Enter 保存并关闭 · Esc 关闭
+                自动保存 · Ctrl+S 立即保存 · Esc 保存并关闭
               </span>
             </div>
 
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setDraft(savedSnapshot);
-                  setConfirmDiscard(false);
+                onClick={handleRestoreInitial}
+                disabled={!canRestore}
+                title="还原到打开本次弹窗前的内容"
+                className="cursor-pointer px-2.5 py-1.5 rounded-lg td-surface-hover text-[var(--td-text-secondary)] disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                还原
+              </button>
+              <button
+                type="button"
+                disabled={saveStatus === "saving"}
+                onClick={() => void flushAndClose()}
+                className="cursor-pointer px-3.5 py-1.5 rounded-lg font-medium hover:brightness-110 active:scale-[0.98] transition disabled:opacity-60"
+                style={{
+                  background: "var(--td-accent)",
+                  color: "var(--td-on-accent)",
                 }}
-                disabled={!isDirty}
-                className="px-2.5 py-1.5 rounded-lg td-surface-hover disabled:opacity-40"
               >
-                重置
-              </button>
-              <button
-                type="button"
-                onClick={requestClose}
-                className="px-2.5 py-1.5 rounded-lg td-surface-hover"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSave(true)}
-                className="px-3.5 py-1.5 rounded-lg bg-[var(--td-accent)] text-white font-medium hover:brightness-110 active:scale-[0.98] transition disabled:opacity-60"
-              >
-                {saving ? "保存中..." : "保存随笔"}
+                {saveStatus === "saving" ? "保存中…" : "完成"}
               </button>
             </div>
           </div>

@@ -54,7 +54,7 @@ export function PinnedNoteView({
             <button
               type="button"
               onClick={() => onSelectPinned(notes[0].id)}
-              className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white hover:brightness-110"
+              className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-[var(--td-on-accent)] hover:brightness-110"
             >
               钉选最新一条
             </button>
@@ -67,9 +67,12 @@ export function PinnedNoteView({
   const timeLabel = formatRelativeTime(pinnedMeta?.updatedAt);
 
   return (
-    <div className="space-y-2.5 min-w-0" data-testid="pinned-note-view">
+    <div
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2.5"
+      data-testid="pinned-note-view"
+    >
       {/* 便签标题与业务操作工具栏（与 CardShell 外壳按钮分层） */}
-      <div className="flex items-center justify-between gap-2 pb-1.5 border-b td-border-subtle">
+      <div className="flex shrink-0 items-center justify-between gap-2 pb-1.5 border-b td-border-subtle">
         <div className="text-xs font-semibold truncate text-[var(--td-text-primary)]">
           {pinnedNote.title}
         </div>
@@ -111,8 +114,8 @@ export function PinnedNoteView({
         </div>
       </div>
 
-      {/* Markdown 正文 */}
-      <div className="min-w-0 max-h-[340px] overflow-y-auto pr-1">
+      {/* Markdown 正文：自适应撑满卡片剩余高度，内部独立滚动，避免大卡片底部出现大块空白 */}
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto pr-1">
         {pinnedNote.body.trim() ? (
           <AiMarkdown
             content={pinnedNote.body}
@@ -127,7 +130,7 @@ export function PinnedNoteView({
       </div>
 
       {/* 底栏：标签 + 时间 + 切换下拉 */}
-      <div className="pt-2 border-t td-border-subtle flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--td-text-muted)]">
+      <div className="shrink-0 pt-2 border-t td-border-subtle flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--td-text-muted)]">
         <div className="flex flex-wrap items-center gap-1 min-w-0">
           {pinnedNote.tags.map((tag) => (
             <span
@@ -145,7 +148,7 @@ export function PinnedNoteView({
             aria-label="切换钉选随笔"
             value={pinnedNote.id}
             onChange={(e) => onSelectPinned(e.target.value)}
-            className="max-w-[130px] rounded-md px-1.5 py-0.5 text-[11px] border td-border-soft td-input-surface text-slate-900 outline-none"
+            className="max-w-[130px] rounded-md px-1.5 py-0.5 text-[11px] border td-border-soft td-input-surface text-[var(--td-text-primary)] outline-none"
           >
             {notes.map((n) => (
               <option key={n.id} value={n.id}>
