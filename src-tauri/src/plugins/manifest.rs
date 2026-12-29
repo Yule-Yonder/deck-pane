@@ -61,7 +61,7 @@ pub struct WorkspaceLayoutContribution {
     pub description: Option<String>,
     #[serde(default = "default_workspace_layout_api_version")]
     pub api_version: u32,
-    /// native 仅允许 builtin.* 插件；sandbox 留给第三方
+    /// 原生布局仅允许内置来源；第三方必须显式选择沙箱并声明入口
     #[serde(default = "default_workspace_layout_rendering")]
     pub rendering: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +279,7 @@ const ALLOWED_PERMISSIONS: &[&str] = &[
     "shell.launch",
     "url.open",
     "fs.read",
+    "workspace.read",
     "clipboard.read",
     "clipboard.write",
     "net.fetch",
@@ -288,11 +289,11 @@ const ALLOWED_PERMISSIONS: &[&str] = &[
     "bus.publish",
 ];
 
-/// 校验 orb 资源路径：拒绝绝对路径、盘符与 `..` 段。
+/// 校验插件资源路径：拒绝绝对路径、盘符与 `..` 段。
 ///
 /// 与安装器解包时的 `sanitize_relative_path` 同口径；这里再做一次是为了让
 /// 手工放进插件目录的清单也能在扫描阶段被拦住，而不是等读取资源时才失败。
-fn validate_orb_asset_path(field: &str, value: &str) -> Result<(), String> {
+pub(super) fn validate_asset_path(field: &str, value: &str) -> Result<(), String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(format!("{field} 不能为空"));
@@ -343,12 +344,12 @@ fn validate_orb_contribution(orb: &OrbContribution) -> Result<(), String> {
         return Err(format!("orb {id} 的 name 最长 40 个字符: {name}"));
     }
 
-    validate_orb_asset_path("entry", &orb.entry).map_err(|err| format!("orb {id} 的 {err}"))?;
+    validate_asset_path("entry", &orb.entry).map_err(|err| format!("orb {id} 的 {err}"))?;
     if let Some(css) = &orb.css {
-        validate_orb_asset_path("css", css).map_err(|err| format!("orb {id} 的 {err}"))?;
+        validate_asset_path("css", css).map_err(|err| format!("orb {id} 的 {err}"))?;
     }
     if let Some(tokens) = &orb.tokens {
-        validate_orb_asset_path("tokens", tokens).map_err(|err| format!("orb {id} 的 {err}"))?;
+        validate_asset_path("tokens", tokens).map_err(|err| format!("orb {id} 的 {err}"))?;
     }
     Ok(())
 }
@@ -476,39 +477,7 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
             }
         }
     }
-    for layout in &manifest.contributes.workspace_layouts {
-        if layout.layout_id.trim().is_empty() {
-            return Err("workspaceLayouts 的 layoutId 不能为空".to_string());
-        }
-        if layout.api_version == 0 {
-            return Err(format!("布局 {} 的 apiVersion 必须 >= 1", layout.layout_id));
-        }
-        if !matches!(layout.rendering.as_str(), "native" | "sandbox") {
-            return Err(format!(
-                "布局 {} 的 rendering 非法: {}",
-                layout.layout_id, layout.rendering
-            ));
-        }
-        if layout.rendering == "native" && !manifest.id.starts_with("builtin.") {
-            return Err(format!(
-                "第三方插件 {} 不能声明 native 工作区布局 {}",
-                manifest.id, layout.layout_id
-            ));
-        }
-        if let Some(default_variant) = layout.default_variant.as_deref() {
-            if !layout.variants.is_empty()
-                && !layout
-                    .variants
-                    .iter()
-                    .any(|variant| variant.id == default_variant)
-            {
-                return Err(format!(
-                    "布局 {} 的 defaultVariant 不在 variants 中: {}",
-                    layout.layout_id, default_variant
-                ));
-            }
-        }
-    }
+    super::workspace_layout::validate_layouts(&manifest)?;
     if let Some(orb) = &manifest.contributes.orb {
         validate_orb_contribution(orb)?;
     }

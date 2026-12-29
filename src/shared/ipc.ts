@@ -1208,6 +1208,21 @@ export function readPluginEntry(
   return safeInvoke("read_plugin_entry", { pluginId, entry }, () => "");
 }
 
+export function readWorkspaceLayoutConfig(pluginId: string, layoutId: string) {
+  return safeInvoke<Record<string, unknown>>(
+    "read_workspace_layout_config", { pluginId, layoutId }, () => ({}),
+  );
+}
+
+export function saveWorkspaceLayoutConfig(
+  pluginId: string, layoutId: string, config: Record<string, unknown>,
+) {
+  return safeInvoke<void>(
+    "save_workspace_layout_config", { pluginId, layoutId, config },
+    () => { throw new Error("当前环境不支持保存布局"); },
+  );
+}
+
 /** 分类外部拖入的本地文件或目录路径 */
 export function classifyDroppedPaths(
   paths: string[],

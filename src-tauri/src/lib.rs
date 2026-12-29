@@ -1332,6 +1332,8 @@ pub fn run() {
             commands::classify_dropped_paths,
             commands::run_quick_command,
             commands::read_plugin_entry,
+            commands::read_workspace_layout_config,
+            commands::save_workspace_layout_config,
             commands::list_mail_accounts,
             commands::upsert_mail_account,
             commands::delete_mail_account,
