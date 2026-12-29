@@ -196,6 +196,16 @@ pub struct ThemeContribution {
     pub card_presets: Option<HashMap<String, ThemeCardAppearanceSpec>>,
 }
 
+/// 卡片云同步声明（可选，缺省允许同步且不默认勾选）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CardSyncSpec {
+    /// 是否允许参与云同步（默认 true；私密/纯展示无状态卡可设为 false）
+    pub syncable: Option<bool>,
+    /// 未被用户覆写时是否默认勾选（默认 false；内置与明确推荐的插件可设为 true）
+    pub default_enabled: Option<bool>,
+}
+
 /// 卡片类型插件贡献项
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,12 +234,21 @@ pub struct CardTypeContribution {
     /// 是否允许右下角自由缩放（缺省 true；定比异形微件可设为 false）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resizable: Option<bool>,
+    /// 私密卡片：宿主自动接入统一隐私锁（domain 为 plugin:<typeId>）
+    #[serde(default)]
+    pub privacy: bool,
     pub default_size: SizeSpec,
     #[serde(default)]
     pub config_schema: HashMap<String, serde_json::Value>,
     /// 唯一卡片：同一 typeId 只允许存在一张（如桌面整理、待办清单）
     #[serde(default)]
     pub unique: bool,
+    /// 可选：声明式消息总线能力契约（供 AI 发现、外部网关调用与快捷 API 面板展示）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_contract: Option<crate::bus::CardBusContract>,
+    /// 可选：声明式云同步参与策略
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<CardSyncSpec>,
 }
 
 /// 卡片默认尺寸规格
@@ -258,12 +277,15 @@ pub struct OrbContribution {
 /// 插件允许声明的最小权限白名单（严禁 vault.read 等高敏权限）
 const ALLOWED_PERMISSIONS: &[&str] = &[
     "shell.launch",
+    "url.open",
     "fs.read",
     "clipboard.read",
     "clipboard.write",
     "net.fetch",
     "system.stats",
     "desktop.icons",
+    "bus.subscribe",
+    "bus.publish",
 ];
 
 /// 校验 orb 资源路径：拒绝绝对路径、盘符与 `..` 段。
@@ -383,6 +405,9 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<PluginManifest, String> 
                     card_type.type_id
                 ));
             }
+        }
+        if let Some(bus_contract) = &card_type.bus_contract {
+            crate::bus::validate_bus_contract(&card_type.type_id, bus_contract)?;
         }
     }
     for theme in &manifest.contributes.themes {
@@ -919,5 +944,88 @@ mod tests {
 
         let bad_variant = raw.replace("\"compact\"", "\"giant\"");
         assert!(parse_and_validate_manifest(&bad_variant).is_err());
+    }
+
+    #[test]
+    fn parses_private_card_flag_and_rejects_non_boolean() {
+        let raw = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.secret",
+            "name": "私密卡片",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "demo-secret",
+                    "title": "私密卡",
+                    "entry": "index.html",
+                    "privacy": true,
+                    "defaultSize": { "width": 240, "height": 240 }
+                }]
+            }
+        }"#;
+        let parsed = parse_and_validate_manifest(raw).expect("privacy=true 应通过校验");
+        assert!(parsed.contributes.card_types[0].privacy);
+
+        let default_private = raw.replace("\"privacy\": true,", "");
+        let parsed_default =
+            parse_and_validate_manifest(&default_private).expect("缺省 privacy 应通过校验");
+        assert!(!parsed_default.contributes.card_types[0].privacy);
+
+        let invalid = raw.replace("\"privacy\": true", "\"privacy\": \"yes\"");
+        assert!(parse_and_validate_manifest(&invalid).is_err());
+    }
+
+    #[test]
+    fn parses_card_sync_spec_and_omits_when_missing() {
+        let with_sync = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.sync-card",
+            "name": "可同步卡片",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "demo-sync",
+                    "title": "可同步卡",
+                    "entry": "index.html",
+                    "sync": {
+                        "syncable": true,
+                        "defaultEnabled": true
+                    },
+                    "defaultSize": { "width": 240, "height": 240 }
+                }]
+            }
+        }"#;
+        let parsed = parse_and_validate_manifest(with_sync).expect("带 sync 声明的清单应通过校验");
+        assert_eq!(
+            parsed.contributes.card_types[0].sync,
+            Some(CardSyncSpec {
+                syncable: Some(true),
+                default_enabled: Some(true),
+            })
+        );
+
+        let without_sync = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.no-sync-card",
+            "name": "默认卡片",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "demo-no-sync",
+                    "title": "默认卡",
+                    "entry": "index.html",
+                    "defaultSize": { "width": 240, "height": 240 }
+                }]
+            }
+        }"#;
+        let parsed_default =
+            parse_and_validate_manifest(without_sync).expect("省略 sync 声明的清单应通过校验");
+        assert!(parsed_default.contributes.card_types[0].sync.is_none());
+        let serialized =
+            serde_json::to_value(&parsed_default.contributes.card_types[0]).expect("应可序列化");
+        assert!(serialized.get("sync").is_none());
     }
 }

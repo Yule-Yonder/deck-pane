@@ -217,6 +217,9 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   themeId: "adaptive-clear",
   dockEdge: "right",
   drawerTrigger: "both",
+  dualModeStyle: "drawer",
+  showOnAllVirtualDesktops: true,
+  desktopLayoutMode: "grid",
   hoverDebounceMs: 120,
   hideDelayMs: 300,
   fullscreenQuiet: true,
@@ -224,7 +227,12 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
   autostart: false,
   singleClickOpen: false,
   cardOpacity: 0.34,
-  privacy: { autoLockMinutes: 5, lockOnBlur: false, helloEnabled: true },
+  privacy: {
+    autoLockMinutes: 5,
+    lockOnBlur: false,
+    helloEnabled: true,
+    protection: { "plugin:mail": true, "core:vault": true },
+  },
   orbPosition: {
     xPct: 0.94,
     yPct: 0.85,
@@ -237,6 +245,8 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     newCard: "Ctrl+Alt+N",
     quickNote: "Ctrl+Alt+Q",
     globalSearch: "Ctrl+Alt+F",
+    toggleCommandBar: "Ctrl+Alt+Space",
+    toggleSelectionAi: "Ctrl+Alt+A",
   },
   reminders: {
     migratedAt: null,
@@ -259,6 +269,7 @@ export const DEFAULT_DOCK_SETTINGS: DockSettings = {
     "builtin.commands",
     "builtin.monitor-pomodoro",
     "builtin.desktop-organizer",
+    "builtin.ai",
   ],
 };
 

@@ -10,5 +10,5 @@ pub use scheduler::start;
 pub use store::{
     topic_matches_pattern, BusEventInput, BusEventQuery, BusEventRecord, ExpandedOccurrence,
     ReminderAct, ReminderPatch, ReminderPut, ReminderQuery, ReminderStore, ReminderView,
-    UpsertOutcome, MAX_INGRESS_EVENTS,
+    UpsertOutcome, MAX_INGRESS_EVENTS, SETTINGS_TEST_CARD_ID,
 };

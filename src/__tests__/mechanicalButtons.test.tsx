@@ -448,8 +448,9 @@ describe("机械卡栈机械按钮", () => {
     const slot0 = container.querySelector<HTMLElement>('.mr-free-slot[data-slot="0"]')!;
     const slot1 = container.querySelector<HTMLElement>('.mr-free-slot[data-slot="1"]')!;
     const slot2 = container.querySelector<HTMLElement>('.mr-free-slot[data-slot="2"]')!;
-    expect(slot0.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 4[0-9.]+px 0(?:px)?\)$/);
-    expect(slot1.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 4[0-9.]+px 0(?:px)?\)$/);
+    // slot 0 沿用既有 inset 裁切；slot 1 按第三张卡实测金色外沿顶边生成 polygon 裁切，避免右侧压盖金边
+    expect(slot0.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 42\.6px 0(?:px)?\)$/);
+    expect(slot1.style.clipPath).toBe("polygon(0px 0px, 286px 0px, 286px 157.0px, 0px 175.6px)");
     expect(slot2.style.clipPath).toBe("");
   });
 

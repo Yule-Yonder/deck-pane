@@ -3,7 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useCardLayer } from "../shared/cardLayer";
+import { resolveCardBusTypeId } from "../shared/cardBus";
+import { busDescribeCard } from "../shared/ipc";
 import { useCardPreview } from "../shared/cardPreview";
+import { createCardMergeDragTracker } from "../shared/containerCardDragMerge";
+import { CardApiModal } from "./CardApiModal";
 import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 import {
   computeGridFrame,
@@ -91,7 +95,13 @@ export function CardShell({
   children,
 }: Props) {
   const themeAppearance = useThemeAppearance();
-  const { embedded: isEmbedded, interactive: isInteractivePreview = false } = useCardPreview();
+  const {
+    embedded: isEmbedded,
+    interactive: isInteractivePreview = false,
+    isReadOnlyPreview,
+    canInteract,
+    canFreePosition,
+  } = useCardPreview();
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
   const shownInDrawer = isCardShownInDrawer(card);
@@ -120,6 +130,8 @@ export function CardShell({
   } = useCardLayer(card.id);
   const inPagedSlot = !isDrawer && !isFixed && onMoveCardToPage !== undefined;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [apiModalOpen, setApiModalOpen] = useState(false);
+  const [hasBusApi, setHasBusApi] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(card.title);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -156,6 +168,33 @@ export function CardShell({
     containerRef: menuRef,
     onDismiss: closeCardMenu,
   });
+
+  useEffect(() => {
+    // 统一使用 isReadOnlyPreview 门禁：仅跳过不可交互的只读缩略层，确保所有主题的可交互卡片行为一致
+    if (!menuOpen || isReadOnlyPreview) {
+      return;
+    }
+    let active = true;
+    const typeId = resolveCardBusTypeId(card);
+    try {
+      void busDescribeCard(typeId)
+        .then((detail) => {
+          if (active) {
+            setHasBusApi(Boolean(detail && !detail.disabledByPolicy && detail.apis.length > 0));
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setHasBusApi(false);
+          }
+        });
+    } catch {
+      setHasBusApi(false);
+    }
+    return () => {
+      active = false;
+    };
+  }, [menuOpen, isReadOnlyPreview, card]);
 
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (layoutLocked || isDrawer) {
@@ -250,6 +289,8 @@ export function CardShell({
     let lastClientX = startX;
     let movedHorizontally = false;
     let pointerMoved = false;
+    const mergeTracker =
+      card.kind === "container" ? createCardMergeDragTracker(card.id) : null;
     let lastCommittedLayout = card.desktopLayout;
     const layoutSame = (a: DesktopRect, b: DesktopRect) =>
       a.xPct === b.xPct &&
@@ -272,6 +313,7 @@ export function CardShell({
       }
       latestLayout = computeSnappedLayout(mv.clientX, mv.clientY);
       throttledCommit.schedule(latestLayout);
+      mergeTracker?.update(mv.clientX, mv.clientY);
       if (inPagedSlot) {
         const inPrevEdge = activePage > 0 && mv.clientX <= paneLeftPx + DRAG_EDGE_ZONE_PX;
         const inNextEdge = activePage + 1 < maxPages && mv.clientX >= vpW - DRAG_EDGE_ZONE_PX;
@@ -287,6 +329,7 @@ export function CardShell({
     const cleanupDrag = () => {
       clearEdgeTimer();
       throttledCommit.cancel();
+      mergeTracker?.cancel();
       edgeHint = null;
       onDragEdgeHintRef.current?.(null);
       window.removeEventListener("mousemove", onMouseMove);
@@ -308,7 +351,12 @@ export function CardShell({
 
     const onMouseUp = () => {
       const releaseEdge = edgeHint;
+      const mergedTargetId = mergeTracker?.finish() ?? null;
       cleanupDrag();
+      // 命中另一张通用卡中央合并热区：仅弹出合并确认弹窗，不提交重叠位置
+      if (mergedTargetId) {
+        return;
+      }
       // 仅点击标题栏未发生拖动时，不触发冗余避让或写盘
       if (!pointerMoved && !flippedByHold) {
         return;
@@ -623,7 +671,7 @@ export function CardShell({
         )}
       </div>
 
-      {(isInteractivePreview || !isEmbedded) && (
+      {canInteract && (
       <div
         data-testid="card-header-actions"
         data-td-chrome="action"
@@ -773,6 +821,20 @@ export function CardShell({
               </button>
 
               {extraMenuActions?.(closeCardMenu)}
+
+              {hasBusApi && (
+                <button
+                  type="button"
+                  data-testid={`card-open-api-${card.id}`}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setApiModalOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:td-surface-hover"
+                >
+                  API 接口说明
+                </button>
+              )}
 
               {onMoveCardToPage && (
                 <div className="px-2 py-1.5 rounded-lg border td-border-subtle space-y-1">
@@ -965,7 +1027,7 @@ export function CardShell({
           data-testid="shaped-hover-toolbar"
           data-hit-region={shapedToolbarInteractive ? "card" : undefined}
           onMouseDown={handleHeaderMouseDown}
-          className={`absolute z-30 w-max max-w-[min(320px,92vw)] transition-opacity ${shapedVerticalAnchor} ${shapedHorizontalAnchor} ${
+          className={`absolute z-30 w-max max-w-[min(320px,92vw)] transition-opacity select-none ${shapedVerticalAnchor} ${shapedHorizontalAnchor} ${
             shapedToolbarInteractive
               ? "opacity-100 pointer-events-auto"
               : "opacity-0 pointer-events-none"
@@ -980,7 +1042,7 @@ export function CardShell({
           data-testid={isShaped ? "shaped-hover-toolbar" : undefined}
           data-hit-region={isShaped && shapedToolbarInteractive ? "card" : undefined}
           onMouseDown={isEmbedded ? undefined : handleHeaderMouseDown}
-          className={`flex items-center justify-between gap-2 shrink-0 ${
+          className={`flex items-center justify-between gap-2 shrink-0 select-none ${
             isEmbedded ? "px-2.5 pt-2 pb-1" : "px-3.5"
           } ${
             isCollapsed ? "py-2.5" : isEmbedded ? "" : "pt-3 pb-2"
@@ -1007,7 +1069,7 @@ export function CardShell({
         </div>
       )}
 
-      {!isCollapsed && !layoutLocked && !isDrawer && !isEmbedded && resizable && (
+      {!isCollapsed && !layoutLocked && !isDrawer && canFreePosition && resizable && (
         <div
           role="separator"
           title="拖拽调整卡片尺寸"
@@ -1017,6 +1079,10 @@ export function CardShell({
         >
           ↘
         </div>
+      )}
+
+      {apiModalOpen && (
+        <CardApiModal card={card} onClose={() => setApiModalOpen(false)} />
       )}
     </section>
   );

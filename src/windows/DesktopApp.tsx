@@ -12,6 +12,7 @@ import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
 
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
+import { DesktopOverlayBackdrop } from "../components/DesktopOverlayBackdrop";
 import { AmbientClock } from "../components/AmbientClock";
 import { BottomCapsuleDock } from "../components/BottomCapsuleDock";
 import { FloatingStack } from "../components/FloatingStack";
@@ -28,6 +29,9 @@ import type { PageThumb } from "../shared/pageThumbs";
 import type { PageSummary } from "../components/PageDots";
 
 import { TodoSourcesProvider } from "../shared/todoSources";
+import { ContainerCardActionsProvider } from "../shared/containerCardContext";
+import { useContainerCardActionsValue } from "../shared/useContainerCardActions";
+import { listenAiOpenSession, setPendingAiSessionId } from "../shared/aiIpc";
 
 
 import { CardLayerProvider } from "../shared/cardLayer";
@@ -173,7 +177,11 @@ export function DesktopApp() {
 
   );
   const [viewportHeight, setViewportHeight] = useState(() => Math.max(window.innerHeight, 240));
-  const previousViewportRef = useRef({ width: window.innerWidth, height: window.innerHeight });
+  const previousViewportRef = useRef<{ width: number; height: number; scaleFactor?: number }>({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    scaleFactor: window.devicePixelRatio || 1,
+  });
   const viewportInitializedRef = useRef(false);
 
   const [page, setPage] = useState(() => Number(window.localStorage.getItem("td_desktop_page") ?? 0) || 0);
@@ -197,6 +205,7 @@ export function DesktopApp() {
   const wheelAccumRef = useRef({ sum: 0, lastAt: 0 });
   const slideTimerRef = useRef<number | null>(null);
   const isSlidingRef = useRef(false);
+  const isOrbDraggingRef = useRef(false);
   const currentPageRef = useRef(page);
   const paneLeftPxRef = useRef(0);
   const pageCountRef = useRef(1);
@@ -297,21 +306,38 @@ export function DesktopApp() {
 
   });
 
+  const desktopLayoutModeRef = useRef(settings.desktopLayoutMode);
+  desktopLayoutModeRef.current = settings.desktopLayoutMode;
+
   useEffect(() => {
     if (viewportInitializedRef.current || cards.length === 0) return;
     viewportInitializedRef.current = true;
-    const target = { width: window.innerWidth, height: window.innerHeight };
+    const scaleFactor = window.devicePixelRatio || 1;
+    const target = { width: window.innerWidth, height: window.innerHeight, scaleFactor };
     try {
       const stored = window.localStorage.getItem("td_active_viewport_v1");
-      const match = stored?.match(/^(\d+)x(\d+)$/);
+      const match = stored?.match(/^(\d+)x(\d+)(?:@(\d+))?$/);
       if (match) {
-        const source = { width: Number(match[1]), height: Number(match[2]) };
+        const source = {
+          width: Number(match[1]),
+          height: Number(match[2]),
+          scaleFactor: match[3] ? Number(match[3]) / 100 : scaleFactor,
+        };
         previousViewportRef.current = source;
-        if ((source.width !== target.width || source.height !== target.height) && handleViewportChange(source, target)) {
+        const dimsChanged =
+          source.width !== target.width ||
+          source.height !== target.height ||
+          (desktopLayoutModeRef.current === "elastic" &&
+            Math.round((source.scaleFactor ?? 1) * 100) !== Math.round(scaleFactor * 100));
+        if (dimsChanged && handleViewportChange(source, target)) {
           previousViewportRef.current = target;
         }
       } else {
-        window.localStorage.setItem("td_active_viewport_v1", `${target.width}x${target.height}`);
+        const initialKey =
+          desktopLayoutModeRef.current === "elastic"
+            ? `${target.width}x${target.height}@${Math.round(scaleFactor * 100)}`
+            : `${target.width}x${target.height}`;
+        window.localStorage.setItem("td_active_viewport_v1", initialKey);
       }
     } catch { /* 受限存储环境不阻塞应用 */ }
   }, [cards, handleViewportChange]);
@@ -319,19 +345,26 @@ export function DesktopApp() {
   useEffect(() => {
     let timer: number | undefined;
     const onResize = () => {
-      const target = { width: window.innerWidth, height: window.innerHeight };
+      const target = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        scaleFactor: window.devicePixelRatio || 1,
+      };
       if (target.width < 320 || target.height < 240) return;
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const source = previousViewportRef.current;
         setViewportWidth(target.width);
         setViewportHeight(target.height);
-        if (source.width === target.width && source.height === target.height) return;
+        const scaleChanged =
+          desktopLayoutModeRef.current === "elastic" &&
+          Math.round((source.scaleFactor ?? 1) * 100) !== Math.round(target.scaleFactor * 100);
+        if (source.width === target.width && source.height === target.height && !scaleChanged) return;
         if (handleViewportChange(source, target)) previousViewportRef.current = target;
       }, 120);
     };
     const onRollback = (event: Event) => {
-      const source = (event as CustomEvent<{ width: number; height: number }>).detail;
+      const source = (event as CustomEvent<{ width: number; height: number; scaleFactor?: number }>).detail;
       if (source && source.width > 0 && source.height > 0) previousViewportRef.current = source;
     };
     window.addEventListener("resize", onResize);
@@ -349,7 +382,7 @@ export function DesktopApp() {
 
   const reportHitRects = useCallback(() => {
     const root = canvasRef.current;
-    if (!root) {
+    if (!root || isOrbDraggingRef.current) {
       return;
     }
 
@@ -384,8 +417,8 @@ export function DesktopApp() {
     let rafId = 0;
 
     const scheduleReport = () => {
-      // 翻页动画期间暂缓上报，防止强制同步回流打断 GPU 合成帧率；动画结束会统一上报一次
-      if (isSlidingRef.current || rafId !== 0) {
+      // 翻页动画或悬浮球拖拽期间暂缓上报，防止强制同步回流打断 GPU 合成帧率；结束后会统一上报一次
+      if (isSlidingRef.current || isOrbDraggingRef.current || rafId !== 0) {
         return;
       }
 
@@ -558,14 +591,39 @@ export function DesktopApp() {
 
 
 
-  const handleOrbMove = useCallback(
-    (xPct: number, yPct: number) => {
-      setSettings((prev) => ({
-        ...prev,
-        orbPosition: { xPct, yPct },
-      }));
+  const handleOrbDragStateChange = useCallback(
+    (dragging: boolean) => {
+      if (isOrbDraggingRef.current === dragging) {
+        return;
+      }
+      isOrbDraggingRef.current = dragging;
+      if (dragging) {
+        // 拖拽期间一次性将命中区扩至整屏，避免光标快速移出球体时 Win32 反复切换 WS_EX_TRANSPARENT 引发 DWM 卡顿
+        const dpr = window.devicePixelRatio || 1;
+        const originX =
+          windowOriginRef.current?.x ?? Math.round((window.screenX || 0) * dpr);
+        const originY =
+          windowOriginRef.current?.y ?? Math.round((window.screenY || 0) * dpr);
+        void updateDesktopHitRects([
+          {
+            x: originX,
+            y: originY,
+            width: Math.max(1, Math.round(window.innerWidth * dpr)),
+            height: Math.max(1, Math.round(window.innerHeight * dpr)),
+          },
+        ]);
+        return;
+      }
+      reportHitRects();
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => {
+          if (!isOrbDraggingRef.current) {
+            reportHitRects();
+          }
+        });
+      }
     },
-    [setSettings],
+    [reportHitRects],
   );
 
   const handleOrbMoveEnd = useCallback(
@@ -1936,6 +1994,64 @@ export function DesktopApp() {
     [explicitPages, goToPage, handleRestoreCard, pagedLayout.pageCount],
   );
 
+  // 响应 Command Bar「在 AI 卡片中继续」：通过 ref 读取最新卡片列表与分页函数，避免退订重订丢事件
+  const aiCardsRef = useRef(cards);
+  aiCardsRef.current = cards;
+  const aiPageIndexOfRef = useRef(pageIndexOf);
+  aiPageIndexOfRef.current = pageIndexOf;
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listenAiOpenSession((payload) => {
+      if (!payload?.sessionId) {
+        return;
+      }
+      const existing = aiCardsRef.current.find(
+        (card) => card.pluginTypeId === "ai-assistant",
+      );
+      if (existing) {
+        setPendingAiSessionId(payload.sessionId);
+        if (existing.hidden) {
+          handleRestoreCardOnPage(existing.id);
+        } else {
+          const targetPage = aiPageIndexOfRef.current(existing);
+          if (targetPage !== currentPageRef.current) {
+            goToPage(
+              targetPage,
+              Math.max(pagedLayout.pageCount, explicitPages, targetPage + 1),
+            );
+          }
+        }
+        return;
+      }
+      if (!payload.autoCreate) {
+        return;
+      }
+      setPendingAiSessionId(payload.sessionId);
+      handleCreateCardOnPage({
+        kind: "plugin",
+        title: "AI 助手",
+        pluginTypeId: "ai-assistant",
+        defaultSize: { width: 384, height: 480 },
+        unique: true,
+      });
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 测试环境静默跳过
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [explicitPages, goToPage, handleCreateCardOnPage, handleRestoreCardOnPage, pagedLayout.pageCount]);
+
   // 下发给卡片的令牌：主题令牌 + 字体相关运行时时令
   // 沙箱插件在独立 iframe 里拿不到宿主 :root，只能靠这里一并下发字体族与缩放
   const runtimeThemeTokens = useMemo(
@@ -2140,12 +2256,21 @@ export function DesktopApp() {
     ],
   );
 
+  const containerCardActions = useContainerCardActionsValue({
+    cards,
+    onBatchUpdateCards: handleBatchUpdateCards,
+    getViewportSize: getDesktopViewport,
+  });
+
   return (
+    <ContainerCardActionsProvider value={containerCardActions}>
     <main
       ref={canvasRef}
       data-window="desktop"
-      className="relative w-screen h-screen overflow-hidden bg-transparent select-none"
+      className="relative w-screen h-screen overflow-hidden bg-transparent"
     >
+      <DesktopOverlayBackdrop />
+
       {themeAppearance.ambient.scrim && (
         <div
           data-testid="ambient-scrim"
@@ -2435,8 +2560,8 @@ export function DesktopApp() {
           xPct={settings.orbPosition.xPct}
           yPct={settings.orbPosition.yPct}
           data={orbSkinData}
-          onMove={handleOrbMove}
           onMoveEnd={handleOrbMoveEnd}
+          onDragStateChange={handleOrbDragStateChange}
           onPageChange={(target) => goToPage(target)}
           onAddPage={() => {
             const next = Math.min(
@@ -2462,8 +2587,8 @@ export function DesktopApp() {
           pageThumbs={stackPageThumbs}
           canRemoveCurrentPage={canRemoveCurrentPage}
           allCardsHidden={allCardsHidden}
-          onMove={handleOrbMove}
           onMoveEnd={handleOrbMoveEnd}
+          onDragStateChange={handleOrbDragStateChange}
           onPageChange={(target) => goToPage(target)}
           onAddPage={() => {
             const next = Math.min(
@@ -2518,6 +2643,7 @@ export function DesktopApp() {
       <DeckTooltipHost />
 
     </main>
+    </ContainerCardActionsProvider>
 
   );
 

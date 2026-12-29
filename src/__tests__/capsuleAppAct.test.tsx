@@ -200,15 +200,18 @@ describe("CapsuleApp 动作接线", () => {
   });
 
   it("已到点的一次性提醒：完成时携带 fired 的 occurrence_at，处理后从胶囊消失", async () => {
+    const now = new Date();
+    const firedAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 26, 0);
+    const firedIso = firedAt.toISOString();
     const fired = {
       ...reminder,
       kind: "once" as const,
       nextFireAt: null,
-      occurrences: [{ at: "2026-12-12T00:26:00+08:00", state: "fired" as const }],
+      occurrences: [{ at: firedIso, state: "fired" as const }],
     };
     const handled = {
       ...fired,
-      occurrences: [{ at: "2026-12-12T00:26:00+08:00", state: "done" as const }],
+      occurrences: [{ at: firedIso, state: "done" as const }],
     };
     ipcMocks.reminderQuery
       .mockResolvedValueOnce([fired])
@@ -217,7 +220,6 @@ describe("CapsuleApp 动作接线", () => {
 
     render(<CapsuleApp />);
     await screen.findByTestId("capsule-expanded");
-    const firedAt = new Date("2026-12-12T00:26:00+08:00");
     const hh = String(firedAt.getHours()).padStart(2, "0");
     const mm = String(firedAt.getMinutes()).padStart(2, "0");
     expect(screen.getByText(`已到点 ${hh}:${mm}`)).toBeInTheDocument();
@@ -230,7 +232,7 @@ describe("CapsuleApp 动作接线", () => {
           id: "rem-1",
           action: "done",
           // 关键：必须是界面显示的那条触发点，而不是当前时间或 nextFireAt
-          occurrenceAt: "2026-12-12T00:26:00+08:00",
+          occurrenceAt: firedIso,
         }),
       ),
     );
@@ -314,7 +316,7 @@ describe("CapsuleApp 动作接线", () => {
     expect(screen.getByText("站会")).toBeInTheDocument();
     expect(ipcMocks.capsuleShow).not.toHaveBeenCalled();
     expect(windowMocks.setSize).toHaveBeenCalledWith(
-      expect.objectContaining({ width: 380, height: 96 }),
+      expect.objectContaining({ width: 380, height: 108 }),
     );
   });
 

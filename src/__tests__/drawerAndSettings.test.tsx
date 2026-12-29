@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoadedPlugin, PluginUpdateInfo } from "../shared/ipc";
-import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, DockSettings, IngressStatus } from "../shared/types";
+import type { AppUpdateProgress, AppUpdateSnapshot, CardInstance, DockSettings, IngressStatus, PrivacySnapshot } from "../shared/types";
 import { DrawerApp } from "../windows/DrawerApp";
 import { SettingsApp } from "../windows/SettingsApp";
 
@@ -58,6 +58,7 @@ const ipcMocks = vi.hoisted(() => ({
   searchNotes: vi.fn(),
   saveNote: vi.fn(),
   readNote: vi.fn(),
+  deleteNote: vi.fn(async () => true),
   listVaultEntries: vi.fn(),
   fetchUrlMetadata: vi.fn(),
   launchTool: vi.fn(),
@@ -88,6 +89,36 @@ const ipcMocks = vi.hoisted(() => ({
   getIngressStatus: vi.fn<() => Promise<IngressStatus>>(),
   rotateIngressToken: vi.fn<() => Promise<IngressStatus>>(),
   copyIngressToken: vi.fn(async () => undefined),
+  privacyStatus: vi.fn(async (): Promise<PrivacySnapshot> => ({
+    vault: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    mail: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  })),
+  listenPrivacyUpdated: vi.fn(async () => () => {}),
+  privacySetOptions: vi.fn(),
+  privacySetTimeout: vi.fn(),
+  privacySetProtection: vi.fn(
+    async (
+      domain: "vault" | "mail",
+      enabled: boolean,
+    ): Promise<PrivacySnapshot> => ({
+      vault:
+        domain === "vault"
+          ? { enabled, unlockedUntil: enabled ? null : 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 }
+          : { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+      mail:
+        domain === "mail"
+          ? { enabled, unlockedUntil: enabled ? null : 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 }
+          : { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    }),
+  ),
+  privacyUnlockWithHello: vi.fn(async (): Promise<PrivacySnapshot> => ({
+    vault: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    mail: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  })),
+  privacyUnlockWithMasterPassword: vi.fn(async (): Promise<PrivacySnapshot> => ({
+    vault: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+    mail: { enabled: true, unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 },
+  })),
 }));
 
 vi.mock("../shared/ipc", () => ({
@@ -137,6 +168,7 @@ vi.mock("../shared/ipc", () => ({
   searchNotes: ipcMocks.searchNotes,
   saveNote: ipcMocks.saveNote,
   readNote: ipcMocks.readNote,
+  deleteNote: ipcMocks.deleteNote,
   listVaultEntries: ipcMocks.listVaultEntries,
   fetchUrlMetadata: ipcMocks.fetchUrlMetadata,
   launchTool: ipcMocks.launchTool,
@@ -163,6 +195,13 @@ vi.mock("../shared/ipc", () => ({
   getIngressStatus: ipcMocks.getIngressStatus,
   rotateIngressToken: ipcMocks.rotateIngressToken,
   copyIngressToken: ipcMocks.copyIngressToken,
+  privacyStatus: ipcMocks.privacyStatus,
+  listenPrivacyUpdated: ipcMocks.listenPrivacyUpdated,
+  privacySetOptions: ipcMocks.privacySetOptions,
+  privacySetTimeout: ipcMocks.privacySetTimeout,
+  privacySetProtection: ipcMocks.privacySetProtection,
+  privacyUnlockWithHello: ipcMocks.privacyUnlockWithHello,
+  privacyUnlockWithMasterPassword: ipcMocks.privacyUnlockWithMasterPassword,
 }));
 
 const baseSettings: DockSettings = {
@@ -187,8 +226,36 @@ const baseSettings: DockSettings = {
     globalSearch: "Ctrl+Alt+F",
   },
   enabledPlugins: ["plugin.demo"],
-    reminders: { migratedAt: null, defaultDelivery: "auto", quietHours: null },
+  reminders: { migratedAt: null, defaultDelivery: "auto", quietHours: null },
 };
+
+function privacySnapshot(options?: {
+  mailLocked?: boolean;
+  mailEnabled?: boolean;
+  vaultLocked?: boolean;
+  vaultEnabled?: boolean;
+}): PrivacySnapshot {
+  return {
+    "plugin:mail": {
+      enabled: options?.mailEnabled ?? true,
+      unlockedUntil:
+        (options?.mailEnabled ?? true) && (options?.mailLocked ?? false)
+          ? null
+          : 9_999_999_999,
+      timeoutMinutes: 5,
+      lastActivity: 0,
+    },
+    "core:vault": {
+      enabled: options?.vaultEnabled ?? true,
+      unlockedUntil:
+        (options?.vaultEnabled ?? true) && (options?.vaultLocked ?? false)
+          ? null
+          : 9_999_999_999,
+      timeoutMinutes: 5,
+      lastActivity: 0,
+    },
+  };
+}
 
 const sampleCards: CardInstance[] = [
   {
@@ -353,7 +420,7 @@ function setupDefaultMocks(
     notes: null,
     pubDate: null,
     releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
-    checkedAt: 1700000000,
+    checkedAt: Math.floor(Date.now() / 1000),
     error: null,
   });
   ipcMocks.checkAppUpdate.mockResolvedValue({
@@ -399,6 +466,23 @@ function setupDefaultMocks(
   ipcMocks.listenLayoutHistoryUpdated.mockResolvedValue(() => {});
   ipcMocks.listenSettingsNavigateTab.mockResolvedValue(() => {});
   ipcMocks.listenEvent.mockResolvedValue(() => {});
+  ipcMocks.privacyStatus.mockResolvedValue(privacySnapshot());
+  ipcMocks.listenPrivacyUpdated.mockResolvedValue(() => {});
+  ipcMocks.privacySetOptions.mockResolvedValue(undefined);
+  ipcMocks.privacySetTimeout.mockResolvedValue(undefined);
+  ipcMocks.privacySetProtection.mockImplementation(
+    async (domain: string, enabled: boolean) => ({
+      ...privacySnapshot(),
+      [domain]: {
+        enabled,
+        unlockedUntil: enabled ? null : 9_999_999_999,
+        timeoutMinutes: 5,
+        lastActivity: 0,
+      },
+    }),
+  );
+  ipcMocks.privacyUnlockWithHello.mockResolvedValue(privacySnapshot());
+  ipcMocks.privacyUnlockWithMasterPassword.mockResolvedValue(privacySnapshot());
   ipcMocks.listSystemFonts.mockResolvedValue([
     "Arial",
     "Consolas",
@@ -810,22 +894,23 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     cleanup();
   });
 
-  it("渲染 6 个侧边栏导航项且不包含双击桌面空白开关，并支持四向边缘切换", async () => {
+  it("渲染 8 个分组侧边栏导航项且不包含双击桌面空白开关，并支持四向边缘切换", async () => {
     render(
       <SettingsApp adjacentEdges={["left"]} />,
     );
 
-    expect(await screen.findByRole("button", { name: "通用与双态" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "边缘与热区" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "全局快捷键" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "主题与外观" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "插件管理" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "数据与备份" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "常规" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "外观" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "插件" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AI 助手" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "提醒" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "隐私" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "数据" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "关于" })).toBeInTheDocument();
 
     expect(screen.queryByText(/双击桌面空白/)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "边缘与热区" }));
-    expect(screen.getByText(/相邻屏冲突/)).toBeInTheDocument();
+    expect(screen.getByText("左 (跨屏)")).toBeInTheDocument();
 
     const topEdgeBtn = screen.getByRole("button", { name: /^上/ });
     fireEvent.click(topEdgeBtn);
@@ -841,7 +926,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
 
   it("悬浮球样式列表包含内置兜底与已装插件皮肤，点击插件项写入 orbStyle", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    fireEvent.click(await screen.findByRole("button", { name: "外观" }));
 
     const pluginOption = await screen.findByTestId("orb-style-deckpane.orb-radial");
     expect(pluginOption).toBeInTheDocument();
@@ -854,14 +939,15 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       );
     });
   });
-  it("边缘页选择触发方式，并与全局快捷键共享同一组录制值", async () => {
+  it("常规页选择触发方式，且呼出快捷键只保留一处录制器", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "边缘与热区" }));
+    await screen.findByRole("button", { name: "常规" });
     expect(screen.getByRole("button", { name: "同时启用" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: "仅鼠标悬停" }));
-    expect(screen.queryByTestId("hotkey-recorder-toggleDrawer")).toBeNull();
-    expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({drawerTrigger: "edge"}));
+    expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ drawerTrigger: "edge" }));
+    expect(screen.getByText(/当前仅鼠标悬停触发，快捷键已停用/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "仅快捷键" }));
+    expect(screen.getAllByTestId("hotkey-recorder-toggleDrawer")).toHaveLength(1);
     const recorder = screen.getByTestId("hotkey-recorder-toggleDrawer");
     expect(recorder).toHaveTextContent("Shift+Space");
     fireEvent.click(recorder);
@@ -869,16 +955,13 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     await waitFor(() => expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({ drawerTrigger: "hotkey", hotkeys: expect.objectContaining({ toggleDrawer: "Ctrl+Shift+Space" }) }),
     ));
-    fireEvent.click(screen.getByRole("button", { name: "全局快捷键" }));
     expect(screen.getByTestId("hotkey-recorder-toggleDrawer")).toHaveTextContent("Ctrl+Shift+Space");
     expect(screen.queryByText("桌面快捷启动")).not.toBeInTheDocument();
   });
 
   it("全局快捷键录制器拒绝跨动作重复热键并接受唯一有效热键", async () => {
     render(<SettingsApp />);
-    await screen.findByRole("button", { name: "全局快捷键" });
-
-    fireEvent.click(screen.getByRole("button", { name: "全局快捷键" }));
+    await screen.findByRole("button", { name: "常规" });
 
     const toggleRecorder = screen.getByTestId("hotkey-recorder-toggleDrawer");
     fireEvent.click(toggleRecorder);
@@ -921,7 +1004,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       path: null,
     });
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     fireEvent.click(screen.getByTestId("plugin-uninstall-plugin.extra"));
     await waitFor(() =>
       expect(ipcMocks.uninstallPlugin).toHaveBeenCalledWith("plugin.extra"),
@@ -938,7 +1021,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       targetDir: "D:\\soft\\Deck Pane\\plugins",
     });
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     fireEvent.click(screen.getByTestId("plugins-migrate-legacy"));
     await waitFor(() => expect(ipcMocks.migrateLegacyPlugins).toHaveBeenCalled());
     await waitFor(() =>
@@ -957,7 +1040,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       targetDir: "D:\\soft\\Deck Pane\\plugins",
     });
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     fireEvent.click(screen.getByTestId("plugins-migrate-legacy"));
     await waitFor(() =>
       expect(screen.getByText(/没有需要迁移的旧插件/)).toBeInTheDocument(),
@@ -971,7 +1054,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       path: "D:\\soft\\Deck Pane\\plugins\\plugin.extra",
     });
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     fireEvent.click(screen.getByTestId("plugin-uninstall-plugin.extra"));
     await waitFor(() =>
       expect(screen.getByText(/随程序分发，无法卸载/)).toBeInTheDocument(),
@@ -987,7 +1070,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       path: null,
     });
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     fireEvent.click(screen.getByTestId("plugin-uninstall-plugin.extra"));
     await waitFor(() =>
       expect(screen.getByText(/内置核心插件，无法卸载/)).toBeInTheDocument(),
@@ -1004,7 +1087,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       },
     ]);
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     expect(await screen.findByTestId("plugin-updates-banner")).toBeInTheDocument();
     expect(screen.getByText(/不会自动安装/)).toBeInTheDocument();
   });
@@ -1021,7 +1104,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       ])
       .mockResolvedValueOnce([]);
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     fireEvent.click(await screen.findByTestId("plugin-updates-ignore"));
     await waitFor(() =>
       expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
@@ -1038,7 +1121,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
 
   it("切到发现子页时渲染市场面板并拉取索引", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "插件管理" }));
+    fireEvent.click(await screen.findByRole("button", { name: "插件" }));
     fireEvent.click(screen.getByTestId("plugins-subtab-discover"));
     await waitFor(() => expect(ipcMocks.pluginMarketIndex).toHaveBeenCalled());
     expect(
@@ -1047,9 +1130,9 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
   });
   it("插件管理展示权限标签、支持启用/禁用切换与热重载，数据与备份支持还原系统桌面图标", async () => {
     render(<SettingsApp />);
-    await screen.findByRole("button", { name: "插件管理" });
+    await screen.findByRole("button", { name: "插件" });
 
-    fireEvent.click(screen.getByRole("button", { name: "插件管理" }));
+    fireEvent.click(screen.getByRole("button", { name: "插件" }));
     expect(screen.getByText("赛博主题插件")).toBeInTheDocument();
     expect(screen.getByText("theme:read")).toBeInTheDocument();
     expect(screen.getByText("shell:launch")).toBeInTheDocument();
@@ -1072,8 +1155,10 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       expect(ipcMocks.reloadPlugins).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "数据与备份" }));
-    const dataDirInput = screen.getByPlaceholderText(/自定义数据根目录/);
+    fireEvent.click(screen.getByRole("button", { name: "数据" }));
+    fireEvent.click(screen.getByTestId("data-section-backup"));
+    fireEvent.click(screen.getByRole("button", { name: /自定义数据目录/ }));
+    const dataDirInput = screen.getByPlaceholderText(/输入自定义数据根目录路径/);
     fireEvent.change(dataDirInput, { target: { value: "E:\\DeckPaneData" } });
     fireEvent.click(screen.getByRole("button", { name: "保存目录" }));
 
@@ -1085,7 +1170,9 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "一键还原系统桌面图标" }));
+    fireEvent.click(screen.getByRole("button", { name: "关于" }));
+    fireEvent.click(screen.getByTestId("system-advanced-toggle"));
+    fireEvent.click(screen.getByRole("button", { name: "恢复桌面图标" }));
     await waitFor(() => {
       expect(ipcMocks.setDesktopIconsHidden).toHaveBeenCalledWith(false);
     });
@@ -1099,8 +1186,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       expect(ipcMocks.getAdjacentEdges).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "边缘与热区" }));
-    expect(await screen.findByText("右 (相邻屏冲突)")).toBeInTheDocument();
+    expect(await screen.findByText("右 (跨屏)")).toBeInTheDocument();
 
     // 模拟 saveSettings 失败，验证 dockEdge 回滚为原值 right 且展示错误提示
     ipcMocks.saveSettings.mockRejectedValueOnce(new Error("磁盘写入拒绝"));
@@ -1108,10 +1194,9 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     fireEvent.click(topEdgeBtn);
 
     expect(await screen.findByText(/磁盘写入拒绝/)).toBeInTheDocument();
-    expect(screen.getByText(/当前停靠：right/)).toBeInTheDocument();
+    expect(screen.getByText(/当前停靠：右侧/)).toBeInTheDocument();
 
     // 验证 Shift+Digit1（浏览器 e.key === "!", e.code === "Digit1"）通过 code 回退正确录制为 Shift+1
-    fireEvent.click(screen.getByRole("button", { name: "全局快捷键" }));
     const quickNoteRecorder = screen.getByTestId("hotkey-recorder-quickNote");
     fireEvent.click(quickNoteRecorder);
     fireEvent.keyDown(quickNoteRecorder, {
@@ -1218,9 +1303,9 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     });
   });
 
-  it("主题与外观不再包含卡片级磁贴大小设置", async () => {
+  it("外观与布局不再包含卡片级磁贴大小设置", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    fireEvent.click(await screen.findByRole("button", { name: "外观" }));
 
     await screen.findByText(/风格 B/);
     expect(screen.queryByText("桌面快捷整理 · 磁贴大小")).toBeNull();
@@ -1255,7 +1340,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
 
   it("字体区块：预设芯片与浮层选字器写盘，:root 字体令牌同步刷新", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    fireEvent.click(await screen.findByRole("button", { name: "外观" }));
 
     // 常态只暴露触发器与预设芯片，浮层列表默认收起（不再常驻大列表）
     expect(await screen.findByTestId("font-section")).toBeInTheDocument();
@@ -1339,7 +1424,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       "Source Han Sans SC",
     ]);
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    fireEvent.click(await screen.findByRole("button", { name: "外观" }));
     await screen.findByTestId("font-section");
     fireEvent.click(screen.getByTestId("font-picker-trigger"));
     await screen.findByTestId("font-popover");
@@ -1381,7 +1466,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
 
   it("字体区块：字号滑杆与快捷档位写入 fontScale 并同步胶囊封顶令牌", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    fireEvent.click(await screen.findByRole("button", { name: "外观" }));
     await screen.findByTestId("font-section");
 
     // 档位按钮：大字 125%
@@ -1425,26 +1510,24 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     });
   });
 
-  it("「桌面布局」是独立一级导航：主题页不再内嵌布局面板，可从跳转按钮直达", async () => {
+  it("「外观与布局」内部分段隔离主题与桌面布局面板，并可从跳转按钮直达", async () => {
     render(<SettingsApp />);
 
-    // 左侧导航里能直接看到「桌面布局」
-    const layoutNav = await screen.findByTestId("nav-tab-layout");
-    expect(layoutNav).toBeInTheDocument();
-    expect(layoutNav).toHaveTextContent("桌面布局");
+    const appearanceNav = await screen.findByTestId("nav-tab-appearance");
+    expect(appearanceNav).toBeInTheDocument();
+    expect(appearanceNav).toHaveTextContent("外观");
 
-    // 「主题与外观」里只剩跳转入口，不再渲染布局历史面板
-    fireEvent.click(screen.getByRole("button", { name: "主题与外观" }));
+    fireEvent.click(appearanceNav);
     await screen.findByTestId("font-section");
     expect(screen.queryByTestId("layout-history-panel")).toBeNull();
     expect(screen.getByTestId("themes-open-layout")).toBeInTheDocument();
 
-    // 点跳转按钮直达「桌面布局」页签
     fireEvent.click(screen.getByTestId("themes-open-layout"));
     expect(await screen.findByTestId("layout-history-panel")).toBeInTheDocument();
 
-    // 直接点左侧导航同样能进去
-    fireEvent.click(layoutNav);
+    fireEvent.click(screen.getByTestId("appearance-section-themes"));
+    expect(await screen.findByTestId("font-section")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("appearance-section-layout"));
     expect(await screen.findByTestId("layout-history-panel")).toBeInTheDocument();
   });
 
@@ -1466,9 +1549,9 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(badge).toHaveTextContent("1");
   });
 
-  it("支持在主题与外观中独立覆写控制岛形态与居中时钟开关", async () => {
+  it("支持在外观与布局中独立覆写控制岛形态与居中时钟开关", async () => {
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    fireEvent.click(await screen.findByRole("button", { name: "外观" }));
 
     expect(await screen.findByTestId("desktop-chrome-mode-group")).toBeInTheDocument();
     expect(screen.getByTestId("ambient-clock-mode-group")).toBeInTheDocument();
@@ -1495,7 +1578,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(screen.getByTestId("settings-win-maximize")).toBeInTheDocument();
     expect(screen.getByTestId("settings-win-close")).toBeInTheDocument();
 
-    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+    fireEvent.click(await screen.findByRole("button", { name: "外观" }));
     expect(await screen.findByTestId("theme-option-adaptive-clear")).toBeInTheDocument();
     expect(screen.getByTestId("theme-option-minimal-frameless")).toBeInTheDocument();
     expect(screen.queryByTestId("theme-option-light-frosted")).toBeNull();
@@ -1532,16 +1615,29 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       notes: "- 修复在线更新稳定性",
       pubDate: "2026-12-16T00:00:00Z",
       releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/tag/v1.3.0",
-      checkedAt: 1700000000,
+      checkedAt: Math.floor(Date.now() / 1000),
       error: null,
     });
 
     render(<SettingsApp />);
 
-    expect(await screen.findByTestId("nav-general-update-dot")).toBeInTheDocument();
+    expect(await screen.findByTestId("nav-about-update-dot")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("nav-tab-system"));
+
+    expect(await screen.findByTestId("about-settings-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("about-current-version")).toHaveTextContent("v1.2.0");
     expect(screen.getByTestId("app-install-mode-badge")).toHaveTextContent("NSIS 安装版");
     expect(screen.getByTestId("app-update-available-box")).toHaveTextContent("v1.3.0");
     expect(screen.getByTestId("app-update-available-box")).toHaveTextContent("修复在线更新稳定性");
+
+    fireEvent.click(screen.getByTestId("about-repo-link-deck-pane"));
+    expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/lylyuanliang/deck-pane",
+    );
+    fireEvent.click(screen.getByTestId("about-repo-link-plugins"));
+    expect(ipcMocks.openExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/lylyuanliang/deck-pane-plugins",
+    );
 
     // 跳过此版本：保存 ignoredAppVersion 并立即隐藏侧边栏红点
     fireEvent.click(screen.getByTestId("skip-app-update-btn"));
@@ -1551,7 +1647,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       );
     });
     await waitFor(() => {
-      expect(screen.queryByTestId("nav-general-update-dot")).toBeNull();
+      expect(screen.queryByTestId("nav-about-update-dot")).toBeNull();
     });
 
     // 关闭启动静默检查开关
@@ -1596,7 +1692,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       checkedAt: 1700000000,
       error: null,
     };
-    ipcMocks.getAppUpdateSnapshot.mockResolvedValue({
+    const portableIdle: AppUpdateSnapshot = {
       currentVersion: "1.2.0",
       installMode: "portable",
       status: "idle",
@@ -1606,10 +1702,14 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
       releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
       checkedAt: null,
       error: null,
-    });
-    ipcMocks.checkAppUpdate.mockResolvedValue(portableAvailable);
+    };
+    ipcMocks.getAppUpdateSnapshot.mockResolvedValue(portableIdle);
+    ipcMocks.checkAppUpdate.mockImplementation(async (force) =>
+      force ? portableAvailable : portableIdle,
+    );
 
     render(<SettingsApp />);
+    fireEvent.click(await screen.findByTestId("nav-tab-system"));
 
     expect(await screen.findByTestId("app-install-mode-badge")).toHaveTextContent("绿色便携版");
     fireEvent.click(screen.getByTestId("check-app-update-btn"));
@@ -1623,19 +1723,51 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     );
   });
 
-  it("提醒页签支持开关外部事件接入网关、设置端口与复制/轮换本地令牌", async () => {
+  it("打开设置中心时缓存过期则自动触发一次静默检查，关闭自动检查开关时不触发", async () => {
+    const staleSnapshot: AppUpdateSnapshot = {
+      currentVersion: "2.3.0",
+      installMode: "installed",
+      status: "up_to_date",
+      latestVersion: null,
+      notes: null,
+      pubDate: null,
+      releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/latest",
+      checkedAt: Math.floor(Date.now() / 1000) - 25 * 60 * 60,
+      error: null,
+    };
+    ipcMocks.getAppUpdateSnapshot.mockResolvedValue(staleSnapshot);
+    ipcMocks.checkAppUpdate.mockResolvedValue({
+      ...staleSnapshot,
+      status: "available",
+      latestVersion: "2.4.0",
+      releaseUrl: "https://github.com/lylyuanliang/deck-pane/releases/tag/v2.4.0",
+      checkedAt: Math.floor(Date.now() / 1000),
+    });
+
+    const { unmount } = render(<SettingsApp />);
+    await waitFor(() => {
+      expect(ipcMocks.checkAppUpdate).toHaveBeenCalledWith(false);
+    });
+    expect(await screen.findByTestId("nav-about-update-dot")).toBeInTheDocument();
+    unmount();
+
+    ipcMocks.checkAppUpdate.mockClear();
+    ipcMocks.loadSettings.mockResolvedValue({
+      ...baseSettings,
+      autoCheckUpdates: false,
+    });
     render(<SettingsApp />);
-    fireEvent.click(await screen.findByRole("button", { name: "提醒" }));
+    await screen.findByTestId("nav-tab-system");
+    expect(ipcMocks.checkAppUpdate).not.toHaveBeenCalled();
+  });
+
+  it("高级与关于折叠区支持设置本地网关端口与复制/轮换本地令牌（已移除启停开关）", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "关于" }));
+    fireEvent.click(screen.getByTestId("system-advanced-toggle"));
 
     expect(await screen.findByTestId("ingress-gateway-section")).toBeInTheDocument();
-    expect(screen.getByTestId("ingress-runtime-badge")).toHaveTextContent("已停用");
-
-    fireEvent.click(screen.getByTestId("ingress-enabled-toggle"));
-    await waitFor(() => {
-      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ ingressEnabled: true }),
-      );
-    });
+    expect(screen.queryByTestId("ingress-enabled-toggle")).toBeNull();
 
     fireEvent.change(screen.getByTestId("ingress-port-input"), {
       target: { value: "18421" },
@@ -1742,5 +1874,128 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
         "214 227 238",
       );
     });
+  });
+
+  it("隐私锁保护范围可关闭邮箱保护，锁定态关闭前必须先通过 Hello 验证", async () => {
+    const mailPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "builtin.mail",
+        name: "邮箱聚合",
+        version: "1.0.0",
+        author: "Deck Pane",
+        permissions: ["net.fetch"],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "mail",
+              title: "邮箱聚合",
+              rendering: "native",
+              privacy: true,
+              entry: "",
+              defaultSize: { width: 352, height: 384 },
+              unique: true,
+            },
+          ],
+        },
+      },
+      pluginDir: "",
+      themes: [],
+    };
+    ipcMocks.listPlugins.mockResolvedValue([...samplePlugins, mailPlugin]);
+    ipcMocks.loadSettings.mockResolvedValue({
+      ...baseSettings,
+      privacy: {
+        ...baseSettings.privacy,
+        protection: { "core:vault": true, "plugin:mail": true },
+      },
+    });
+    ipcMocks.privacyStatus.mockResolvedValue(
+      privacySnapshot({ mailLocked: true }),
+    );
+    ipcMocks.privacyUnlockWithHello.mockResolvedValue(
+      privacySnapshot({ mailLocked: false }),
+    );
+
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "隐私" }));
+    expect(await screen.findByText("隐私锁保护范围")).toBeInTheDocument();
+
+    const mailSwitch = screen.getByLabelText(
+      "邮箱聚合隐私锁",
+    ) as HTMLInputElement;
+    expect(mailSwitch.checked).toBe(true);
+    fireEvent.click(mailSwitch);
+
+    const dialog = await screen.findByTestId("privacy-protection-dialog");
+    expect(
+      within(dialog).getByText("关闭邮箱聚合的隐私锁？"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/当前处于锁定状态/)).toBeInTheDocument();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "关闭保护并验证身份" }),
+    );
+
+    await waitFor(() => {
+      expect(ipcMocks.privacyUnlockWithHello).toHaveBeenCalledWith("plugin:mail");
+      expect(ipcMocks.privacySetProtection).toHaveBeenCalledWith("plugin:mail", false);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("privacy-protection-dialog")).toBeNull();
+      expect(ipcMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          privacy: expect.objectContaining({
+            protection: { "core:vault": true, "plugin:mail": false },
+          }),
+        }),
+      );
+    });
+
+    // 重新开启保护：后端会立即锁定该领域
+    fireEvent.click(screen.getByLabelText("邮箱聚合隐私锁"));
+    await waitFor(() => {
+      expect(ipcMocks.privacySetProtection).toHaveBeenLastCalledWith("plugin:mail", true);
+    });
+  });
+
+  it("隐私锁保护范围按统一注册表动态列出核心与插件私密卡片", async () => {
+    const secretPlugin: LoadedPlugin = {
+      manifest: {
+        apiVersion: "1.0",
+        id: "demo.secret",
+        name: "演示隐私插件",
+        version: "1.0.0",
+        permissions: [],
+        contributes: {
+          cardTypes: [
+            {
+              typeId: "demo-secret",
+              title: "绝密笔记",
+              entry: "index.html",
+              rendering: "sandbox",
+              privacy: true,
+              defaultSize: { width: 280, height: 240 },
+            },
+            {
+              typeId: "demo-public",
+              title: "普通卡片",
+              entry: "public.html",
+              rendering: "sandbox",
+              defaultSize: { width: 280, height: 240 },
+            },
+          ],
+        },
+      },
+      pluginDir: "",
+      themes: [],
+    };
+    ipcMocks.listPlugins.mockResolvedValue([secretPlugin]);
+
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "隐私" }));
+    expect(await screen.findByText("隐私锁保护范围")).toBeInTheDocument();
+    expect(screen.getByLabelText("密钥保险箱隐私锁")).toBeInTheDocument();
+    expect(screen.getByLabelText("绝密笔记隐私锁")).toBeInTheDocument();
+    expect(screen.queryByLabelText("普通卡片隐私锁")).not.toBeInTheDocument();
   });
 });

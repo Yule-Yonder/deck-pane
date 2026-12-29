@@ -131,21 +131,31 @@ pub fn start(app: AppHandle, wakeup: std::sync::Arc<tokio::sync::Notify>) {
                 continue;
             };
             let now = Local::now();
-            let due = {
-                let Ok(store) = state.reminders.lock() else {
+            let (due, expired_recurring) = {
+                let Ok(mut store) = state.reminders.lock() else {
                     continue;
                 };
+                // 先自动结算跨日或已被新一期替代的周期性未处理触发点（策略 A1），避免胶囊残留旧打卡
+                let expired = store.expire_stale_recurring_fired(now).unwrap_or(0);
                 match collect_due(&store, now) {
-                    Ok(items) => items,
+                    Ok(items) => (items, expired),
                     Err(err) => {
                         eprintln!("[reminder] 调度查询失败: {err}");
                         continue;
                     }
                 }
             };
+            if expired_recurring > 0 {
+                state.sync.mark_dirty();
+                let _ = app.emit("state:reminders-updated", ());
+            }
             if due.is_empty() {
+                // 没有本轮新到点的提醒时，检查是否有「已触发未处理」的历史提醒（典型：重启前已 fired 的提醒）。
+                // 这种提醒不会再进入 due，但 CapsuleApp 会把它们列为待处理；需要主动把胶囊窗口补显出来。
+                restore_pending_capsule(&app, state.inner());
                 continue;
             }
+            state.sync.mark_dirty();
 
             // 每轮只读一次卡片与设置，供通道求值使用
             let cards = crate::commands::load_cards_from_paths(&state.paths).unwrap_or_default();
@@ -217,6 +227,45 @@ pub fn start(app: AppHandle, wakeup: std::sync::Arc<tokio::sync::Notify>) {
             }
         }
     });
+}
+
+/// 无新到点提醒时，是否应把胶囊窗口显示出来以承接之前已触发但未处理的提醒
+fn should_restore_pending_capsule(
+    pending: bool,
+    capsule_enabled: bool,
+    quiet: bool,
+    fullscreen: bool,
+    capsule_visible: bool,
+) -> bool {
+    pending && capsule_enabled && !quiet && !fullscreen && !capsule_visible
+}
+
+/// 恢复已触发未处理的提醒胶囊（应用重启 / 胶囊窗口曾被销毁 / 全屏或勿扰结束后）
+fn restore_pending_capsule(app: &AppHandle, state: &crate::commands::AppState) {
+    let pending = match state.reminders.lock() {
+        Ok(store) => store.has_unhandled_fired().unwrap_or(false),
+        Err(_) => false,
+    };
+    if !pending {
+        return;
+    }
+    let settings = crate::commands::load_settings_from_paths(&state.paths).unwrap_or_default();
+    let capsule_enabled = settings.reminders.capsule_enabled.unwrap_or(true);
+    let quiet = settings
+        .reminders
+        .quiet_hours
+        .as_ref()
+        .is_some_and(|hours| hours.enabled && in_quiet_hours(hours, Local::now()));
+    let fullscreen = crate::win32::fullscreen::is_fullscreen_foreground();
+    let capsule_visible = app
+        .get_webview_window("capsule")
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    if should_restore_pending_capsule(pending, capsule_enabled, quiet, fullscreen, capsule_visible)
+        && crate::commands::show_capsule(app, 220.0, 44.0).is_ok()
+    {
+        // 新窗口挂载后 CapsuleApp 会自行 refresh；已存在的隐藏窗口需要广播刷新待处理列表
+        let _ = app.emit("state:reminders-updated", ());
+    }
 }
 
 /// 当前时刻是否落在勿扰时段（支持跨零点，HH:MM 字符串比较）
@@ -361,5 +410,27 @@ mod tests {
         assert!(in_quiet_hours(&hours, at(23, 30)));
         assert!(in_quiet_hours(&hours, at(6, 30)));
         assert!(!in_quiet_hours(&hours, at(12, 0)));
+    }
+
+    #[test]
+    fn pending_capsule_restore_respects_guards() {
+        assert!(should_restore_pending_capsule(
+            true, true, false, false, false
+        ));
+        assert!(!should_restore_pending_capsule(
+            false, true, false, false, false
+        ));
+        assert!(!should_restore_pending_capsule(
+            true, false, false, false, false
+        ));
+        assert!(!should_restore_pending_capsule(
+            true, true, true, false, false
+        ));
+        assert!(!should_restore_pending_capsule(
+            true, true, false, true, false
+        ));
+        assert!(!should_restore_pending_capsule(
+            true, true, false, false, true
+        ));
     }
 }

@@ -72,13 +72,25 @@ export type CardKind =
   | "mail"
   | "plugin";
 
+/** 随笔速记卡片独立视图配置（按每张卡片分别持久化） */
+export interface NotesCardConfig {
+  /** 卡片展示模式：list 列表视图（默认）/ pinned 单条 Markdown 便签直显 */
+  viewMode?: "list" | "pinned";
+  /** 当前钉选展示的随笔 ID */
+  pinnedNoteId?: string;
+}
+
 export interface CardInstance {
   id: string;
   kind: CardKind;
   title: string;
   pluginTypeId?: string;
   pluginConfig?: Record<string, unknown>;
+  /** 随笔速记卡片独立视图配置（Rust 端透传 JSON 字段，兼容旧版同步客户端） */
+  notesConfig?: NotesCardConfig;
   mirrorFolderPath?: string;
+  /** 多目录镜像路径列表（第 0 项与 mirrorFolderPath 保持同步） */
+  mirrorFolderPaths?: string[];
   items: CardItem[];
   hidden: boolean;
   /** 是否将卡片折叠为仅保留标题栏的紧凑状态 */
@@ -102,6 +114,10 @@ export interface HotkeyConfig {
   newCard: string;
   quickNote: string;
   globalSearch: string;
+  /** 全局 AI 指令栏（Command Bar）热键，可选以兼容历史配置 */
+  toggleCommandBar?: string;
+  /** 全局划词唤起 AI 热键，可选以兼容历史配置 */
+  toggleSelectionAi?: string;
 }
 
 export interface OrbPosition {
@@ -123,10 +139,46 @@ export type OrbStyle = string;
 export type DesktopChromeMode = "auto" | "orb" | "bottom-dock";
 export type AmbientClockMode = "auto" | "on" | "off";
 
+/** 卡片类型的云同步声明（镜像 Rust `CardSyncSpec`，插件 manifest 可选字段） */
+export interface CardSyncSpec {
+  /** 是否允许参与云同步（默认 true；私密/纯展示无状态卡可设为 false） */
+  syncable?: boolean;
+  /** 未被用户覆写时是否默认勾选（默认 false） */
+  defaultEnabled?: boolean;
+}
+
+/** WebDAV 云同步配置（镜像 Rust `SyncConfig`；严禁存放密码或 Token） */
+export interface SyncConfig {
+  enabled: boolean;
+  endpointUrl: string;
+  remoteBasePath: string;
+  username: string;
+  pollIntervalMinutes: number;
+  syncNotes: boolean;
+  syncReminders: boolean;
+  syncClipboardText: boolean;
+  syncSharedSettings: boolean;
+  /** 是否同步边缘停靠/热区方向（默认 true；多屏布局不同的设备可单独关闭） */
+  syncDockEdge?: boolean;
+  cardOverrides: Record<string, boolean>;
+}
+
+/** 双态展现形式：侧边滑出抽屉（默认） / 桌面态临时置顶覆盖所有应用 */
+export type DualModeStyle = "drawer" | "overlay";
+
+/** 桌面布局模式：经典栅格（默认）/ 弹性卡片自适应 */
+export type DesktopLayoutMode = "grid" | "elastic";
+
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
   drawerTrigger?: "edge" | "hotkey" | "both";
+  /** 双态展现形式：侧边态（默认）/ 桌面态临时置顶覆盖 */
+  dualModeStyle?: DualModeStyle;
+  /** 是否在所有 Windows 虚拟桌面上显示桌面画布（默认开启） */
+  showOnAllVirtualDesktops?: boolean;
+  /** 桌面布局模式：经典栅格（默认）/ 弹性卡片自适应 */
+  desktopLayoutMode?: DesktopLayoutMode;
   hoverDebounceMs: number;
   hideDelayMs: number;
   fullscreenQuiet: boolean;
@@ -160,10 +212,14 @@ export interface DockSettings {
   autoCheckUpdates?: boolean;
   /** 用户点“跳过此版本”的应用版本号（隐藏设置小红点） */
   ignoredAppVersion?: string | null;
-  /** 本地外部应用/Agent 事件接入网关开关（默认 false） */
+  /** 本地外部应用/Agent 网关开关（默认常开，仅绑 127.0.0.1 + Bearer Token 校验） */
   ingressEnabled?: boolean;
   /** 可选固定监听端口（>=1024；留空自动分配） */
   ingressPort?: number | null;
+  /** 老用户一次性自动开启 builtin.ai 迁移标记 */
+  aiBuiltinMigrated?: boolean;
+  /** WebDAV 云同步配置（可选，缺省时按默认配置处理） */
+  sync?: SyncConfig;
 }
 
 /** 通用事件收件箱标准事件记录 */
@@ -171,7 +227,7 @@ export interface BusEventRecord {
   seq: number;
   id: string;
   topic: string;
-  sourceKind: "card" | "plugin" | "external";
+  sourceKind: "card" | "plugin" | "external" | "ai";
   sourceId: string;
   sourceName?: string | null;
   idempotencyKey?: string | null;
@@ -189,6 +245,142 @@ export interface IngressStatus {
   discoveryPath: string;
   tokenPath: string;
   tokenConfigured: boolean;
+}
+
+/** 单条卡片消息总线 API 声明 */
+export interface CardBusApiSpec {
+  id: string;
+  kind: "emit" | "command" | "query";
+  title: string;
+  description: string;
+  handler?: "backend" | "frontend";
+  risk?: "read" | "write" | "destructive" | "sensitive";
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  example?: Record<string, unknown>;
+}
+
+/** 卡片声明的消息总线能力契约 */
+export interface CardBusContract {
+  version?: string;
+  summary: string;
+  multiInstance?: boolean;
+  disabledByPolicy?: boolean;
+  disabledReason?: string;
+  apis: CardBusApiSpec[];
+}
+
+export interface OnlineCardInstance {
+  cardId: string;
+  typeId: string;
+  title: string;
+  windowLabel: string;
+}
+
+export interface CardCapabilitySummary {
+  typeId: string;
+  title: string;
+  origin: "core" | "builtin" | "plugin" | string;
+  summary: string;
+  version: string;
+  multiInstance: boolean;
+  privacy: boolean;
+  privacyLocked: boolean;
+  disabledByPolicy: boolean;
+  disabledReason?: string | null;
+  commandCount: number;
+  queryCount: number;
+  emitCount: number;
+  onlineInstances: OnlineCardInstance[];
+}
+
+export interface CardCapabilityDetail {
+  typeId: string;
+  title: string;
+  origin: string;
+  version: string;
+  summary: string;
+  multiInstance: boolean;
+  privacy: boolean;
+  privacyLocked: boolean;
+  disabledByPolicy: boolean;
+  disabledReason?: string | null;
+  apis: CardBusApiSpec[];
+  onlineInstances: OnlineCardInstance[];
+}
+
+export interface BusSource {
+  kind: "card" | "plugin" | "ai" | "external" | "system";
+  id: string;
+  name?: string;
+}
+
+export interface BusCallRequest {
+  id?: string;
+  traceId?: string;
+  hop?: number;
+  source?: BusSource;
+  target: {
+    typeId: string;
+    cardId?: string;
+    broadcast?: boolean;
+  };
+  action: string;
+  kind: "command" | "query";
+  params?: Record<string, unknown>;
+  idempotencyKey?: string;
+  timeoutMs?: number;
+}
+
+export interface BusCallError {
+  code:
+    | "not_found"
+    | "ambiguous_target"
+    | "card_offline"
+    | "invalid_params"
+    | "locked"
+    | "forbidden"
+    | "loop_detected"
+    | "timeout"
+    | "handler_error";
+  message: string;
+  details?: unknown;
+}
+
+export interface BusCallResult<T = unknown> {
+  id: string;
+  traceId: string;
+  ok: boolean;
+  data?: T;
+  error?: BusCallError;
+}
+
+export interface BusIncomingCall {
+  id: string;
+  traceId: string;
+  hop: number;
+  source: BusSource;
+  targetCardId: string;
+  targetTypeId: string;
+  action: string;
+  kind: "command" | "query";
+  params: Record<string, unknown>;
+}
+
+export interface BusTraceEntry {
+  id: string;
+  traceId: string;
+  at: string;
+  kind: string;
+  sourceKind: string;
+  sourceId: string;
+  targetTypeId: string;
+  targetCardId?: string | null;
+  action: string;
+  ok: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  durationMs: number;
 }
 
 /** 应用安装形态 */
@@ -275,6 +467,12 @@ export interface CardTypeContribution {
   drawerBehavior?: CardDrawerBehavior;
   /** 是否允许右下角自由缩放（缺省 true） */
   resizable?: boolean;
+  /** 私密卡片：宿主自动接入统一隐私锁（domain = plugin:<typeId>） */
+  privacy?: boolean;
+  /** 可选：卡片消息总线公共规范契约 */
+  busContract?: CardBusContract;
+  /** 可选：云同步能力声明（缺省时按可勾选、默认不勾选处理） */
+  sync?: CardSyncSpec;
   typeId: string;
   title: string;
   description?: string;
@@ -342,28 +540,32 @@ export interface PluginManifest {
   contributes: PluginContributions;
 }
 
-/** 受保护的私密领域 */
-export type PrivacyDomain = "vault" | "mail";
+/** 受保护的私密领域（统一 domain key：plugin:<typeId> / core:<kind>） */
+export type PrivacyDomain = string;
 
 /** 单个私密领域的授权状态（unlockedUntil 为 null 表示已锁定） */
 export interface PrivacyDomainState {
+  /** 是否启用隐私锁；false 表示该领域始终可直接查看 */
+  enabled?: boolean;
   unlockedUntil: number | null;
   timeoutMinutes: number;
   lastActivity: number;
 }
 
 /** 私密门禁快照：由后端惰性过期后下发 */
-export interface PrivacySnapshot {
-  vault: PrivacyDomainState;
-  mail: PrivacyDomainState;
-}
+export type PrivacySnapshot = Record<string, PrivacyDomainState>;
 
 /** 私密门禁设置 */
 export interface PrivacySettings {
   autoLockMinutes: number;
   lockOnBlur: boolean;
   helloEnabled: boolean;
+  /** 隐私锁保护范围（按领域开关，缺省视为启用） */
+  protection?: PrivacyProtection;
 }
+
+/** domain -> 是否启用隐私锁；旧 mail/vault key 兼容读取 */
+export type PrivacyProtection = Record<string, boolean>;
 
 /** 桌面布局历史快照触发来源 */
 export type LayoutHistoryReason =

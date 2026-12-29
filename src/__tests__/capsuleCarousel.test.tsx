@@ -92,4 +92,105 @@ describe("胶囊折叠态轮播", () => {
     });
     expect(screen.getByTestId("capsule-expanded")).toHaveTextContent("待提醒 · 3");
   });
+
+  it("展开态与折叠态标明内置 AI / 外部 AI 来源，便于区分不同通知提供方", () => {
+    const aiReminder = {
+      ...items[0],
+      id: "rem-ai",
+      producerCardId: "bus:builtin.ai",
+      sourceKind: "ai",
+      sourceName: "AI 助手",
+      title: "AI 任务完成",
+    } as unknown as ReminderView;
+    const externalReminder = {
+      ...items[1],
+      id: "rem-ext",
+      producerCardId: "ext:claude-code",
+      sourceKind: "external",
+      sourceName: "Claude Code",
+      title: "外部任务完成",
+    } as unknown as ReminderView;
+
+    const { rerender } = render(
+      <CapsuleCard
+        items={[aiReminder]}
+        state={{ ...initialCapsuleState, visible: true, expanded: true, unread: 1 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("capsule-reminder-source")).toHaveAttribute(
+      "data-source-kind",
+      "ai",
+    );
+    expect(screen.getByTestId("capsule-reminder-source")).toHaveTextContent("AI 助手");
+    expect(screen.getByTestId("capsule-reminder-source").querySelector("svg")).not.toBeNull();
+
+    rerender(
+      <CapsuleCard
+        items={[externalReminder, aiReminder]}
+        state={{ ...initialCapsuleState, visible: true, expanded: true, unread: 2 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const sourceBadges = screen.getAllByTestId("capsule-reminder-source");
+    expect(sourceBadges[0]).toHaveAttribute("data-source-kind", "external");
+    expect(sourceBadges[0]).toHaveTextContent("外部 · Claude Code");
+
+    rerender(
+      <CapsuleCard
+        items={[aiReminder]}
+        state={{ ...initialCapsuleState, visible: true, expanded: false, unread: 1 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("capsule-collapsed-source")).toHaveTextContent("AI 助手");
+  });
+
+  it("展开态存在昨日未处理的一次性提醒时拆分为「今日待提醒」与「已逾期」两组", () => {
+    const now = new Date();
+    const todayAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).toISOString();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 11, 0, 0);
+    const yesterdayAt = yesterday.toISOString();
+
+    const todayItem: ReminderView = {
+      ...items[0],
+      id: "rem-today",
+      title: "今日站会",
+      occurrences: [{ at: todayAt, state: "fired" }],
+    };
+    const overdueItem: ReminderView = {
+      ...items[1],
+      id: "rem-overdue",
+      title: "提交周报",
+      occurrences: [{ at: yesterdayAt, state: "fired" }],
+    };
+
+    render(
+      <CapsuleCard
+        items={[todayItem, overdueItem]}
+        state={{ ...initialCapsuleState, visible: true, expanded: true, unread: 2 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+
+    expect(screen.getByTestId("capsule-group-today")).toHaveTextContent("今日待提醒 · 1");
+    expect(screen.getByTestId("capsule-group-overdue")).toHaveTextContent("已逾期 · 1");
+    expect(screen.getByText("昨天 11:00 · 已逾期")).toBeInTheDocument();
+  });
 });

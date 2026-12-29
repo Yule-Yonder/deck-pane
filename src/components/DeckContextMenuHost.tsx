@@ -2,11 +2,15 @@
 import {
   AlertCircle,
   AppWindow,
+  ArrowDownUp,
   Check,
+  CheckSquare,
   ChevronRight,
+  ClipboardList,
   Copy,
   CopyPlus,
   ExternalLink,
+  Eye,
   FileArchive,
   FilePlus,
   FileText,
@@ -15,6 +19,7 @@ import {
   FolderPlus,
   FolderSearch,
   Globe,
+  Image as ImageIcon,
   Info,
   KeyRound,
   Link2,
@@ -23,6 +28,7 @@ import {
   RefreshCw,
   Scissors,
   Shield,
+  Star,
   StickyNote,
   Terminal,
   Trash2,
@@ -44,6 +50,10 @@ import {
   resolveShortcutIconSrc,
 } from "../shared/ipc";
 import type { ContextMenuAction } from "../shared/ipc";
+import {
+  formatDesktopFileSize,
+  formatDesktopModifiedFull,
+} from "../shared/metroTileStyle";
 import {
   openNativeShellContextMenu,
   parseContextPathMeta,
@@ -117,6 +127,16 @@ function renderCustomActionIcon(
       return <RefreshCw className="w-3.5 h-3.5" />;
     case "folder-open":
       return <FolderOpen className="w-3.5 h-3.5" />;
+    case "sort":
+      return <ArrowDownUp className="w-3.5 h-3.5" />;
+    case "eye":
+      return <Eye className="w-3.5 h-3.5" />;
+    case "star":
+      return <Star className="w-3.5 h-3.5 text-amber-500" />;
+    case "trash":
+      return <Trash2 className="w-3.5 h-3.5" />;
+    case "check-square":
+      return <CheckSquare className="w-3.5 h-3.5" />;
     default:
       return <ChevronRight className="w-3.5 h-3.5" />;
   }
@@ -148,6 +168,7 @@ export function DeckContextMenuHost() {
   const toastTimerRef = useRef<number | null>(null);
   // 每次打开新菜单或关闭菜单时递增，隔离异步重命名 IPC 与后续菜单会话
   const requestTokenRef = useRef(0);
+  const requestRef = useRef<DeckContextMenuRequest | null>(null);
 
   const showToast = useCallback((message: string, isError = false) => {
     if (toastTimerRef.current !== null) {
@@ -160,24 +181,39 @@ export function DeckContextMenuHost() {
     }, 1600);
   }, []);
 
-  const closeMenu = useCallback(() => {
+  const closeMenu = useCallback((notifyDismiss = true) => {
     requestTokenRef.current += 1;
+    const prev = requestRef.current;
+    requestRef.current = null;
     setRequest(null);
     setActiveIndex(-1);
     setRenameMode(null);
     setDeckContextMenuOpenState(false);
+    if (notifyDismiss && prev?.kind === "custom") {
+      prev.onDismiss?.();
+    }
   }, []);
 
   useEffect(() => {
     const unregister = registerContextMenuHost((nextReq) => {
       requestTokenRef.current += 1;
+      const prev = requestRef.current;
+      requestRef.current = nextReq;
       setRequest(nextReq);
       setActiveIndex(-1);
       setRenameMode(null);
       setDeckContextMenuOpenState(Boolean(nextReq));
+      if (prev?.kind === "custom" && prev !== nextReq) {
+        prev.onDismiss?.();
+      }
     });
     return () => {
       unregister();
+      const prev = requestRef.current;
+      requestRef.current = null;
+      if (prev?.kind === "custom") {
+        prev.onDismiss?.();
+      }
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -328,12 +364,26 @@ export function DeckContextMenuHost() {
       let iconNode: ReactNode = (
         <StickyNote className="w-4 h-4 text-[var(--td-accent)]" />
       );
-      if (request.iconKind === "url") {
+      if (request.previewImageSrc) {
+        iconNode = (
+          <img
+            src={request.previewImageSrc}
+            alt=""
+            className="w-5 h-5 object-cover rounded"
+          />
+        );
+      } else if (request.iconKind === "url") {
         iconNode = <Globe className="w-4 h-4 text-[var(--td-accent)]" />;
       } else if (request.iconKind === "vault") {
         iconNode = <KeyRound className="w-4 h-4 text-amber-500" />;
       } else if (request.iconKind === "folder") {
         iconNode = <FolderPlus className="w-4 h-4 text-amber-500" />;
+      } else if (request.iconKind === "image") {
+        iconNode = <ImageIcon className="w-4 h-4 text-[var(--td-accent)]" />;
+      } else if (request.iconKind === "clipboard") {
+        iconNode = (
+          <ClipboardList className="w-4 h-4 text-[var(--td-accent)]" />
+        );
       }
 
       const customItems: MenuCommandDescriptor[] = request.actions.map(
@@ -346,7 +396,8 @@ export function DeckContextMenuHost() {
           kind: "item",
           icon: renderCustomActionIcon(action.icon),
           onTrigger: async () => {
-            closeMenu();
+            // 选中菜单项关闭时不触发 onDismiss，避免与 action.onSelect 产生结算竞态
+            closeMenu(false);
             try {
               await action.onSelect();
               if (action.feedbackText) {
@@ -369,6 +420,7 @@ export function DeckContextMenuHost() {
         headerMeta: {
           title: request.title,
           subtitle: request.subtitle ?? "",
+          metaLine: "",
           badge: badgeText,
           icon: iconNode,
         },
@@ -563,10 +615,20 @@ export function DeckContextMenuHost() {
       },
     ];
 
+    const modifiedText = formatDesktopModifiedFull(request.modifiedAtMs);
+    const sizeText = request.isDir ? "" : formatDesktopFileSize(request.sizeBytes);
+    const metaLine = [
+      modifiedText ? `修改于 ${modifiedText}` : "",
+      sizeText,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
     return {
       headerMeta: {
         title: request.title?.trim() || meta.fileName,
         subtitle: meta.parentDir || request.path,
+        metaLine,
         badge: badgeText,
         icon: headerIcon,
       },
@@ -800,6 +862,14 @@ export function DeckContextMenuHost() {
                 {headerMeta.subtitle && (
                   <div className="text-[0.625rem] truncate text-[var(--td-text-muted)]">
                     {headerMeta.subtitle}
+                  </div>
+                )}
+                {headerMeta.metaLine && (
+                  <div
+                    data-testid="deck-context-menu-meta"
+                    className="text-[0.625rem] truncate tabular-nums text-[var(--td-text-muted)] opacity-85"
+                  >
+                    {headerMeta.metaLine}
                   </div>
                 )}
               </div>

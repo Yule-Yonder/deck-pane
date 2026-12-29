@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   actionOccurrenceAt,
   activeSnoozeUntil,
+  formatReminderTimeLabel,
   handledOccurrenceAts,
+  isReminderOverdue,
   unhandledFiredOccurrences,
 } from "../shared/reminderOccurrence";
 import type { ReminderView } from "../shared/ipc";
@@ -84,5 +86,27 @@ describe("提醒触发点选取", () => {
     );
     // 已经过期的稍后不再展示
     expect(activeSnoozeUntil(item, Date.parse("2026-12-12T01:00:00+08:00"))).toBeNull();
+  });
+
+  it("按自然日区分今日到点、昨天已逾期与多天前逾期天数", () => {
+    const now = new Date(2026, 11, 28, 9, 15, 0);
+    const todayFired = make({
+      occurrences: [{ at: new Date(2026, 11, 28, 9, 0, 0).toISOString(), state: "fired" }],
+    });
+    const yesterdayFired = make({
+      occurrences: [{ at: new Date(2026, 11, 27, 11, 0, 0).toISOString(), state: "fired" }],
+    });
+    const threeDaysAgoFired = make({
+      occurrences: [{ at: new Date(2026, 11, 25, 11, 5, 0).toISOString(), state: "fired" }],
+    });
+
+    expect(isReminderOverdue(todayFired, now)).toBe(false);
+    expect(formatReminderTimeLabel(todayFired, now)).toBe("已到点 09:00");
+
+    expect(isReminderOverdue(yesterdayFired, now)).toBe(true);
+    expect(formatReminderTimeLabel(yesterdayFired, now)).toBe("昨天 11:00 · 已逾期");
+
+    expect(isReminderOverdue(threeDaysAgoFired, now)).toBe(true);
+    expect(formatReminderTimeLabel(threeDaysAgoFired, now)).toBe("12/25 11:05 · 逾期 3 天");
   });
 });

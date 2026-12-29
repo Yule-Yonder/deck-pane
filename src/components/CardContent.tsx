@@ -1,5 +1,13 @@
 // 内置卡片（容器/文件夹镜像/随笔/保险箱/邮箱）与插件卡片统一分发渲染组件（供桌面态与抽屉态复用）
+import { useEffect } from "react";
 import type { LoadedPlugin } from "../shared/ipc";
+import { resolveCardPresentation } from "../shared/themeEngine";
+import { useThemeAppearance } from "../shared/useThemeFontScale";
+import {
+  resolveCardPrivacy,
+  type PrivateCardDescriptor,
+} from "../shared/cardPrivacy";
+import { usePrivacyLock } from "../shared/usePrivacyLock";
 import { PluginMissingCard } from "./PluginMissingCard";
 import type { CardInstance } from "../shared/types";
 import type { DesktopRect } from "../shared/types";
@@ -11,6 +19,7 @@ import { FolderMirrorCard } from "./FolderMirrorCard";
 import { MailCard } from "./MailCard";
 import { NotesCard } from "./NotesCard";
 import { PluginCardHost } from "./PluginCardHost";
+import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
 import { VaultCard } from "./VaultCard";
 
 interface CardContentProps {
@@ -55,7 +64,90 @@ export function findPluginForCard(
 /**
  * 统一渲染 container / folder_mirror / notes / vault / mail 五类内置卡片与 plugin 插件卡片
  */
-export function CardContent({
+export function CardContent(props: CardContentProps) {
+  const privacy = resolveCardPrivacy(props.card, props.plugins);
+  if (!privacy) {
+    return <CardContentBody {...props} />;
+  }
+  return <PrivateCardGate {...props} privacy={privacy} />;
+}
+
+/**
+ * 统一私密门控：锁定时不挂载任何卡片业务组件（避免邮箱同步、保险箱读取、插件 iframe 运行），
+ * 只渲染与卡片 presentation 一致的 CardShell 外壳与统一锁态遮罩。
+ */
+function PrivateCardGate({
+  privacy,
+  ...props
+}: CardContentProps & { privacy: PrivateCardDescriptor }) {
+  const {
+    card,
+    plugins,
+    layoutLocked,
+    variant = "desktop",
+    drawerAxis = "vertical",
+    onMoveInDrawer,
+    onModalOpenChange,
+    onUpdateCard,
+    onUpdateLayout,
+    onDeleteCard,
+  } = props;
+  const lock = usePrivacyLock(privacy.domain);
+  const themeAppearance = useThemeAppearance();
+  const plugin = findPluginForCard(plugins, card.pluginTypeId);
+  const cardType = plugin?.manifest.contributes.cardTypes?.find(
+    (ct) => ct.typeId === card.pluginTypeId,
+  );
+  const presentation = resolveCardPresentation(
+    card,
+    themeAppearance,
+    variant,
+    cardType,
+  );
+  // compact + shaped（如雪镜主题的邮箱胶囊）：shaped 外壳本身不绘制卡面，
+  // 锁定态需由锁定胶囊自绘胶囊表面，否则锁文案会浮在壁纸上并溢出 48px 胶囊。
+  const compactLock =
+    presentation.variant === "compact" && presentation.shell === "shaped";
+
+  useEffect(() => {
+    if (lock.locked) {
+      onModalOpenChange?.(false);
+    }
+  }, [lock.locked, onModalOpenChange]);
+
+  if (!lock.locked) {
+    return <CardContentBody {...props} />;
+  }
+
+  return (
+    <CardShell
+      card={card}
+      layoutLocked={layoutLocked}
+      variant={variant}
+      drawerAxis={drawerAxis}
+      shell={presentation.shell}
+      hitShape={presentation.hitShape}
+      dragMode={presentation.dragMode}
+      resizable={presentation.resizable}
+      onMoveInDrawer={onMoveInDrawer}
+      onUpdateCard={onUpdateCard}
+      onUpdateLayout={onUpdateLayout}
+      onDeleteCard={onDeleteCard}
+    >
+      <PrivacyLockOverlay
+        title={privacy.title}
+        busy={lock.busy}
+        error={lock.error}
+        needPassword={lock.needPassword}
+        compact={compactLock}
+        onUnlock={() => void lock.unlock()}
+        onUnlockWithPassword={(password) => lock.unlock(password)}
+      />
+    </CardShell>
+  );
+}
+
+function CardContentBody({
   card,
   plugins,
   enabledPluginIds,
@@ -98,6 +190,7 @@ export function CardContent({
         variant={variant}
         drawerAxis={drawerAxis}
         onMoveInDrawer={onMoveInDrawer}
+        onModalOpenChange={onModalOpenChange}
         onUpdateCard={onUpdateCard}
         onUpdateLayout={onUpdateLayout}
         onDeleteCard={onDeleteCard}

@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  clearClipboardHistory,
+  deleteClipboardEntries,
+  deleteClipboardEntry,
   getAdjacentEdges,
   getSystemStats,
   hideDrawer,
@@ -23,14 +26,19 @@ import {
   readNote,
   readPluginEntry,
   readWallpaperInfo,
+  resolveClipboardImageSrc,
   runQuickCommand,
   saveCards,
   saveNote,
   toggleClipboardPin,
+  writeSystemClipboardImage,
 } from "../shared/ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+  convertFileSrc: vi.fn(
+    (path: string, protocol = "asset") => `${protocol}://localhost/${path}`,
+  ),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -112,6 +120,8 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
       newCard: "Ctrl+Alt+N",
       quickNote: "Ctrl+Alt+Q",
       globalSearch: "Ctrl+Alt+F",
+      toggleCommandBar: "Ctrl+Alt+Space",
+      toggleSelectionAi: "Ctrl+Alt+A",
     });
 
     const wallpaper = await readWallpaperInfo();
@@ -256,6 +266,46 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
       fromClipboard: true,
     });
 
+    mockInvoke.mockResolvedValueOnce(true);
+    expect(await deleteClipboardEntry("clip-2")).toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith("delete_clipboard_entry", {
+      id: "clip-2",
+    });
+
+    mockInvoke.mockResolvedValueOnce(2);
+    expect(await deleteClipboardEntries(["clip-1", "clip-2"])).toBe(2);
+    expect(mockInvoke).toHaveBeenCalledWith("delete_clipboard_entries", {
+      ids: ["clip-1", "clip-2"],
+    });
+    expect(await deleteClipboardEntries([])).toBe(0);
+
+    mockInvoke.mockResolvedValueOnce(5);
+    expect(
+      await clearClipboardHistory({ keepPinned: false, kindFilter: "image" }),
+    ).toBe(5);
+    expect(mockInvoke).toHaveBeenCalledWith("clear_clipboard_history", {
+      keepPinned: false,
+      kindFilter: "image",
+    });
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await writeSystemClipboardImage("0123456789abcdef0123456789abcdef.png");
+    expect(mockInvoke).toHaveBeenCalledWith("write_system_clipboard_image", {
+      imagePath: "0123456789abcdef0123456789abcdef.png",
+    });
+
+    expect(
+      resolveClipboardImageSrc("0123456789abcdef0123456789abcdef.png"),
+    ).toBe("tdclip://localhost/0123456789abcdef0123456789abcdef.png");
+    expect(resolveClipboardImageSrc("../evil.png")).toBeUndefined();
+    expect(resolveClipboardImageSrc("https://evil.example/a.png")).toBeUndefined();
+    expect(
+      resolveClipboardImageSrc("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="),
+    ).toBeUndefined();
+    expect(resolveClipboardImageSrc("data:image/png;base64,AAAA")).toBe(
+      "data:image/png;base64,AAAA",
+    );
+
     mockInvoke.mockResolvedValueOnce({
       cpuPercent: 10,
       usedMemoryMb: 2048,
@@ -297,5 +347,35 @@ describe("ipc 浏览器预览降级与 Tauri 调用转发", () => {
       pluginId: "builtin.clipboard",
       entry: "dist/index.html",
     });
+  });
+
+  it("resolveClipboardImageSrc 兼容 tdclip:// 与 WebView2 http(s)://tdclip.localhost/ 并拦截伪造与 SVG", () => {
+    const validHash = "0123456789abcdef0123456789abcdef.png";
+    expect(resolveClipboardImageSrc(`tdclip://${validHash}`)).toBe(
+      `tdclip://${validHash}`,
+    );
+    expect(resolveClipboardImageSrc(`tdclip://localhost/${validHash}`)).toBe(
+      `tdclip://localhost/${validHash}`,
+    );
+    expect(
+      resolveClipboardImageSrc(`http://tdclip.localhost/${validHash}`),
+    ).toBe(`http://tdclip.localhost/${validHash}`);
+    expect(
+      resolveClipboardImageSrc(`https://tdclip.localhost/${validHash}`),
+    ).toBe(`https://tdclip.localhost/${validHash}`);
+    expect(
+      resolveClipboardImageSrc(
+        `http://tdclip.localhost.evil.com/${validHash}`,
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveClipboardImageSrc("http://tdclip.localhost/../secrets.png"),
+    ).toBeUndefined();
+    expect(
+      resolveClipboardImageSrc(`https://example.com/${validHash}`),
+    ).toBeUndefined();
+    expect(
+      resolveClipboardImageSrc("data:image/svg+xml;base64,PHN2Zz4="),
+    ).toBeUndefined();
   });
 });

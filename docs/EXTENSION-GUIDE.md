@@ -121,6 +121,8 @@
 | `dragMode` | 否 | 拖拽方式：`header`（默认）/ `body` / `handle` |
 | `drawerBehavior` | 否 | 边缘抽屉表现：`card`（默认转规整矩形卡）/ `compact` / `desktopOnly`（仅桌面显示） |
 | `resizable` | 否 | 是否显示右下角拖拽缩放柄，默认 `true` |
+| `privacy` | 否 | 私密卡片：宿主自动接入统一隐私锁，domain 为 `plugin:<typeId>`（见 §4.6） |
+| `busContract` | 否 | 消息总线能力契约（非强制）：声明 `emit` / `command` / `query` 供 AI 发现、外部网关调用与卡片快捷「API 接口说明」面板（见 §4.7） |
 
 ### 4.1 唯一卡片（`unique: true`）
 
@@ -254,7 +256,7 @@
 
 皮肤加载失败、模板被清洗成空、插件被禁用或卸载时，宿主回退到内置「卡片堆叠面板」并静默改写 `settings.orbStyle`。宿主不做节点完整性校验——绑定缺失等于该功能不存在，装饰写坏了用户会自己换皮肤。
 
-调试：在设置 → 插件管理启用插件后，回到桌面悬停悬浮球即可看到效果；改完文件用托盘「重载本地插件」。
+调试：在设置 → 插件 启用插件后，回到桌面悬停悬浮球即可看到效果；改完文件用托盘「重载插件」。
 
 ## 4.4 主题扩展包 Theme Pack v2 规范
 
@@ -308,6 +310,82 @@
      ```
      坐标以卡片左上角为原点、严格裁剪在 `[0..width, 0..height]` 内（最多 16 个图形、多边形 ≤ 32 顶点、≥ 100ms 节流）；未上报前宿主自动保留左上角 32×32 安全抓手并在悬停时显示浮动工具条，防止成为失联卡片。
 2. **纯声明式无 JS 微件（`rendering: "declarative"`）**：无需写 `iframe`/JS，提供 HTML 模板（自动剥离 `<script>` / `on*` / `backdrop-filter`），用 `data-widget-hit="circle|ellipse"` 或 `data-hit-region="card"` 标记可交互局部，用 `data-widget-value="time|date|card-title"` 绑定实时数据。
+
+### 4.6 私密卡片（`privacy: true`）
+
+卡片只要声明私密属性，就由宿主自动接入统一隐私锁，不需要自己写锁界面、Hello 验证或加密逻辑：
+
+```json
+{
+  "typeId": "my-secret-card",
+  "title": "我的私密卡片",
+  "entry": "index.html",
+  "privacy": true,
+  "defaultSize": { "width": 304, "height": 288 }
+}
+```
+
+- **统一 domain**：插件卡片类型使用 `plugin:<typeId>`；同一 `typeId` 的多个实例共享一把锁（一个解锁/保护开关）。
+- **宿主保证**：锁定时由宿主 `CardContent` 门控解挂整个卡片业务组件——`iframe` / 声明式 DOM 完全不挂载，插件拿不到交互；解锁入口、Windows Hello / 主密码回退、自动锁超时、失焦即锁、隐私锁保护范围开关全部由宿主统一提供；保留卡片原有 `shell` / `hitShape` / `dragMode` / 紧凑形态。
+- **设置页**：卡片会自动出现在「设置 → 隐私」，与邮箱、保险箱使用同一套开关和关闭前身份验证流程。
+- **宿主不保证**：插件自行保存的数据（`card.pluginConfig`、插件目录文件、网络请求等）不会因此被宿主自动加密；`privacy: true` 只负责运行时门禁与 UI 自动加锁。需要落盘加密的插件应等待宿主受控加密存储 API，不要把敏感数据塞进明文 `pluginConfig`。
+- **权限说明**：`privacy` 不是权限项，不改变插件已有 `permissions` 边界；锁定时宿主不运行插件卡片代码。
+- **兼容性**：旧插件不声明 `privacy` 时行为完全不变；内置 `mail` 已声明 `privacy: true`，核心 `vault` 由宿主核心卡片模板声明 `core:vault`。
+- **发布前自测**：锁定态不出现 iframe/卡片内容；解锁后恢复正常；切主题后锁定外壳与原卡片 presentation 一致。
+
+### 4.7 消息总线能力契约（`busContract`，可选）
+
+卡片如果想被未来 **AI 卡片**、其他卡片或外部程序通过消息总线控制/感知，可以在 `contributes.cardTypes[]` 中声明可选字段 `busContract`（完整规格见 [2026-12-21-card-bus-contract-design.md](superpowers/specs/2026-12-21-card-bus-contract-design.md)）：
+
+- **非强制原则**：纯展示卡片（如 `desktop-clock`）或独立小卡片可以不声明，行为零变化，卡片「⋯」菜单也不会显示「API 接口说明」按钮；
+- **声明即得三项能力**：
+  1. **AI / 程序结构化发现**：`bus_list_capabilities`（一级摘要，省 Token）+ `bus_describe_card`（二级完整 Schema），外部 HTTP 对应 `GET /v1/capabilities[?typeId=]`；
+  2. **用户快捷 API 视图**：声明了契约的卡片在「⋯」菜单自动出现 **「API 接口说明」**（支持参数表、示例 JSON、复制 `<TOKEN>` 占位 curl 与一键试调），并在「设置 → 关于」的高级与总线折叠区汇总展示；
+  3. **宿主校验与统一路由**：`bus_call` / `POST /v1/call` 会按契约校验入参并记录调用追踪（Trace，最近 100 条）。
+
+```json
+"busContract": {
+  "version": "1",
+  "summary": "一句话说明这张卡片能被用来做什么",
+  "multiInstance": false,
+  "apis": [
+    {
+      "id": "todo.create",
+      "kind": "command",
+      "title": "新建待办",
+      "description": "向待办清单添加一条任务",
+      "handler": "backend",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string" },
+          "priority": { "type": "string", "enum": ["high", "medium", "low"] }
+        }
+      },
+      "example": { "text": "明天上午整理周报", "priority": "high" }
+    }
+  ]
+}
+```
+
+**字段与规范约束：**
+
+| 字段 / 规则 | 说明 |
+| :--- | :--- |
+| `apis[].id` | 全局唯一，推荐 `<typeId>.<action>`（仅允许 `[A-Za-z0-9._-]`），**禁止声明 `vault` / `vault.*`** |
+| `apis[].kind` | 三类原语：`emit`（广播事件，落 `ingress_events` 环形表）/ `command`（指令，需回执）/ `query`（只读查询，需回执） |
+| `apis[].handler` | `command` / `query` 必填：`backend`（Rust 服务接管，卡片未打开也能执行）或 `frontend`（在线卡片实例通过 `useCardBusHandler` 执行） |
+| `apis[].risk` | 可选标签：`read` / `write` / `destructive` / `sensitive`（仅作 UI 提示与 AI 决策元数据，宿主不做逐卡开关阻塞） |
+| `apis[].inputSchema` | 标准 JSON Schema 子集（`type` / `required` / `properties` / `enum`），宿主执行基础校验，失败返回 `invalid_params` |
+| **离线行为** | `frontend` 类 API 目标卡片未挂载/已挂起/已隐藏时，宿主直接返回 `card_offline` 告知用户，不做离线队列 |
+| **多实例寻址** | 多实例卡片未传 `target.cardId` 且存在多个候选时，返回 `ambiguous_target` 及 `[{ cardId, title }]` 候选列表 |
+| **三条系统底线** | ① `vault.*` 永久禁入总线；② `privacy: true` 卡片锁定时统一返回 `locked`；③ `hop >= 4` 强制拦截返回 `loop_detected` |
+| **授权策略** | 声明了 `busContract` 的卡片默认对 AI 与已启用的外部网关可见可调用，无需逐卡手动授权 |
+
+原生 React 卡片接入 `frontend` 处理函数时，直接复用 `src/shared/cardBus.ts` 提供的 `useCardBusHandler`（自动完成实例注册、标题更新、隐藏/卸载注销与 `bus_reply` 回执）。
+
 ## 5. `configSchema` 与自动表单
 
 支持的字段类型：`string` / `number` / `boolean` / `select`。
@@ -347,7 +425,12 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 - 宿主注入的 `mode` 为 `desktop | drawer`，插件应据此调整密度，而不是假设只有一种形态；
 - `themeTokens` 是当前主题的 `--td-*` 变量快照，切换主题会重新推送；
-- 卡片尺寸变化通过 `onResize` 推送，插件应做成响应式而不是固定像素。
+- 卡片尺寸变化通过 `onResize` 推送，插件应做成响应式而不是固定像素；
+- 宿主已开放的通用免权限浮层能力（`CARD_SCOPED_METHODS`）：
+  - `ui.contextMenu`：将 iframe 局部坐标换算为宿主视口坐标，在顶层弹出主题化右键菜单，返回 `{ actionId }`（取消返回 `null`）；
+  - `ui.previewImage`：通过宿主 `ModalPortal`（含 `data-hit-region="modal"`）弹出全屏图片灯箱，支持 `open` / `update` / `close`，灯箱操作通过 `td-host-event`（`previewImage.action` / `previewImage.closed`）回传；
+- 最小权限链接打开能力：`url.open`（仅允许 `http://` / `https://` URL）；
+- 宿主实时事件通道 `{ type: "td-host-event", event, payload }`：向沙箱推送 `drawer.shown`、`window.focus`，以及对声明 `clipboard.read` 权限的插件推送 `clipboard.updated`。
 
 ## 6.1 插件提交提醒（reminders）
 
@@ -371,6 +454,18 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 - 用户点击胶囊的「打开来源」会收到 `card:reveal` 事件，插件可用它把自己的卡片置顶并翻页。
 - 插件卸载或卡片被删时，宿主自动调用归档，不会留下孤儿提醒。
 
+## 6.2 沙箱插件接入消息总线（`bus.subscribe` / `bus.publish`）
+
+`manifest.json` 权限白名单已开放两个可选总线权限（遵循最小权限原则）：
+
+| 权限 | 可调用的 Bridge RPC | 说明 |
+| :--- | :--- | :--- |
+| `bus.subscribe` | `bus.query`、`bus.subscribe` | 通过 `bus.query({ topicPrefix?, afterSeq?, limit? })` 回放 `ingress_events` 历史（`limit ≤ 50`）；调用 `bus.subscribe({ topicPrefixes: ["ci.*", "agent.*"] })` 后，宿主仅把匹配前缀的 `bus:event` 通过 `postMessage({ type: "td-bus-event", event })` 推入沙箱 iframe |
+| `bus.publish` | `bus.publish` | 向总线投递 `emit` 事件 `{ topic, payload, idempotencyKey?, openTarget? }`；宿主会**强制覆写** `source.kind = "plugin"` 与 `source.id = manifest.id`，防止插件伪造身份，并拒绝 `vault.*` 主题 |
+
+要点：
+- 沙箱插件无需了解外部 HTTP 端口或 Bearer Token，也无法读取网关令牌或 `vault.*`；
+- 宿主默认不转发无关主题给未匹配 `topicPrefixes` 的插件，建议插件初始化后尽早调用 `bus.subscribe` 声明兴趣前缀。
 
 ## 7. 样式规范
 
@@ -387,16 +482,18 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 ## 9. 本地开发与调试
 
-1. 将插件目录放到 `<exeDir>/plugins/<id>/`（程序目录下的 `plugins`，与市场安装同一个位置），`manifest.json` 的 `id` 与目录名一致；
-2. 启动 `npm run tauri dev`，宿主会扫描并加载；修改 `entry` 内容后重新打开卡片即可看到变化（主题/清单改动需要重启宿主）；
-3. 宿主会把校验错误写入控制台与设置窗的插件列表，先修清单再排查渲染；
-4. 新增卡片在桌面态与抽屉态都要自测一遍。
+1. **方式一（推荐，双仓独立调试）**：在独立插件仓库（如 `D:\navy_code\deck-pane-plugins\plugins`）直接开发；宿主 `npm run tauri dev` 会优先读取环境变量 `DECK_PANE_DEV_PLUGINS_DIR`（支持 `;` / `,` 分隔多目录，设 `none` 可关闭），未设置时在 debug 构建下会自动探测同级 `../deck-pane-plugins/plugins` 目录，以最高优先级只读挂载（标记为 `source: "dev"`，在插件管理页显示「本地调试」且禁止误卸载）；
+2. **方式二（手动放置）**：将插件目录放到 `<exeDir>/plugins/<id>/`（程序目录下的 `plugins`，与市场安装同一个位置），`manifest.json` 的 `id` 与目录名一致；
+3. 启动 `npm run tauri dev`，宿主会扫描并加载；修改 `entry` 内容后重新打开卡片或点「热重载插件」即可看到变化（清单/主题结构改动点热重载或重启宿主生效）；
+4. 宿主会把校验错误写入控制台与设置窗的插件列表，先修清单再排查渲染；
+5. 新增卡片在桌面态与抽屉态都要自测一遍。
 
 ## 10. 发布前检查清单
 
 - [ ] `manifest.json` 通过宿主校验，`id` / `typeId` 无冲突
 - [ ] 没有写入任何凭据、Token、内网域名或真实用户数据
 - [ ] 声明了最小必要的 `permissions`
+- [ ] 如需对接消息总线 / AI 卡片控制，已按 §4.7 声明合法的 `busContract`（未触碰 `vault.*`、`inputSchema` 与 `example` 匹配），且未擅自伪造调用来源
 - [ ] 唯一卡片已声明 `unique: true`（如适用）
 - [ ] 隐藏态不轮询、不采集
 - [ ] 未使用 `backdrop-blur-xl/2xl` 与写死颜色
@@ -414,9 +511,10 @@ await bridge.openExternal("https://...");   // 需 shell.openExternal 权限，�
 
 ## 11. 内置扩展卡（参考实现）
 
-| 卡片 | `kind` | 唯一 | 实现位置 |
+| 卡片 | `pluginTypeId` / `kind` | 唯一 | 声明与实现位置 |
 | :--- | :--- | :--- | :--- |
-| 邮箱聚合 | `mail` | 是 | `src/components/MailCard.tsx`，模板声明在 `src/shared/cardTemplates.ts` 的 `EXTENSION_CARD_TEMPLATES` |
-| 密钥保险箱 | `vault` | 是 | `src/components/VaultCard.tsx`，声明在 `CORE_CARD_TEMPLATES` |
+| 邮箱聚合 | `mail` | 是 | `bundled-plugins/builtin.mail/manifest.json` + `src/components/MailCard.tsx` |
+| AI 桌面助手 | `ai-assistant` | 是 | `bundled-plugins/builtin.ai/manifest.json` + `src/components/AiChatCard.tsx` |
+| 密钥保险箱 | `vault`（核心卡） | 是 | `src/shared/cardTemplates.ts`（`CORE_CARD_TEMPLATES`）+ `src/components/VaultCard.tsx` |
 
-内置扩展卡与第三方插件遵循同一套「唯一性 / 配置 / 双态 / 低内存」规则，差别只在实现形态（原生 React 组件 vs 沙箱 iframe）。
+内置扩展卡与第三方插件遵循同一套「唯一性 / 配置 / 双态 / 低内存」规则，差别只在实现形态（原生 React 组件 vs 沙箱 iframe）。历史 `folder_mirror` 已在 `CORE_CARD_TEMPLATES` 中标记 `deprecated: true`，不再用于新建。

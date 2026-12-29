@@ -3,7 +3,25 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
-import type { AppUpdateProgress, AppUpdateSnapshot, BusEventRecord, CardInstance, IngressStatus, PrivacyDomain, PrivacySettings, PrivacySnapshot, ThemeWorkspaceLayoutRef } from "./types";
+import type {
+  AppUpdateProgress,
+  AppUpdateSnapshot,
+  BusCallRequest,
+  BusCallResult,
+  BusEventRecord,
+  BusIncomingCall,
+  BusSource,
+  BusTraceEntry,
+  CardCapabilityDetail,
+  CardCapabilitySummary,
+  CardInstance,
+  IngressStatus,
+  OnlineCardInstance,
+  PrivacyDomain,
+  PrivacySettings,
+  PrivacySnapshot,
+  ThemeWorkspaceLayoutRef,
+} from "./types";
 import type { DockEdge } from "./types";
 import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
@@ -86,8 +104,8 @@ export interface LoadedPlugin {
   manifest: PluginManifest;
   pluginDir: string;
   themes: LoadedTheme[];
-  /** 来源：builtin=随应用安装目录分发（不可卸载）；user=市场装进数据目录（可卸载） */
-  source?: "builtin" | "user";
+  /** 来源：builtin=随应用安装目录分发（不可卸载）；user=市场装进数据目录（可卸载）；dev=本地调试目录只读挂载（不可卸载） */
+  source?: "builtin" | "user" | "dev";
   /** 悬浮球皮肤：模板 HTML + 清洗后的 CSS + 令牌（插件未贡献时为 undefined） */
   orb?: OrbSkinAssets;
 }
@@ -99,6 +117,8 @@ export interface NoteMeta {
   tags: string[];
   preview: string;
   fileName: string;
+  /** 最后修改时间（Unix 秒级时间戳，缺省不展示） */
+  updatedAt?: number;
 }
 
 /** 随笔完整内容详情 */
@@ -182,6 +202,42 @@ export interface ClipboardEntry {
   pinned: boolean;
 }
 
+const CLIPBOARD_IMAGE_KEY_RE = /^[0-9a-f]{16,64}\.png$/;
+// 兼容桌面端 tdclip://[localhost/]<hash>.png 与 Windows WebView2 Tauri v2 的 http(s)://tdclip.localhost/<hash>.png
+const CLIPBOARD_IMAGE_PROTOCOL_RE =
+  /^(?:tdclip:\/\/(?:localhost\/)?|https?:\/\/tdclip\.localhost\/)[0-9a-f]{16,64}\.png$/;
+const SAFE_CLIPBOARD_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i;
+
+/**
+ * 解析剪贴板历史图片的可渲染 URL
+ *
+ * 托管图片文件名 `<hash>.png` 通过只读 `tdclip://` 自定义协议按需加载，避免把大体积 base64 塞进 IPC；
+ * 仅额外放行本地 `tdclip://[localhost/]<16~64位小写hex>.png`、`http(s)://tdclip.localhost/<16~64位小写hex>.png` 与常见位图 base64 Data URL，拒绝远程 `http(s)://` 外联与 SVG Data URL。
+ */
+export function resolveClipboardImageSrc(
+  imagePath?: string | null,
+): string | undefined {
+  const trimmed = imagePath?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (
+    CLIPBOARD_IMAGE_PROTOCOL_RE.test(trimmed) ||
+    SAFE_CLIPBOARD_DATA_IMAGE_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  if (CLIPBOARD_IMAGE_KEY_RE.test(trimmed)) {
+    try {
+      return convertFileSrc(trimmed, "tdclip");
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 /** 系统实时资源统计 */
 export interface SystemStats {
   cpuPercent: number;
@@ -200,6 +256,10 @@ export interface DesktopShortcut {
   iconDataUrl?: string | null;
   /** 本地图标缓存文件名 `<hash>.png`，经 `tdicon` 协议按需加载 */
   iconCacheKey?: string | null;
+  /** 最后修改时间（Unix 毫秒时间戳；系统虚拟应用为空） */
+  modifiedAtMs?: number | null;
+  /** 文件大小（字节；目录与系统虚拟应用为空） */
+  sizeBytes?: number | null;
 }
 
 /**
@@ -251,6 +311,19 @@ export interface CreatedDesktopItem {
   path: string;
   name: string;
   isDir: boolean;
+}
+
+/** 外部拖入桌面卡片批量复制到桌面的执行结果 */
+export interface CopyItemsToDesktopResult {
+  copied: CreatedDesktopItem[];
+  skipped: string[];
+  failed: string[];
+}
+
+/** 桌面卡片向外部应用原生拖出复制的结果 */
+export interface DesktopFileDragResult {
+  dropped: boolean;
+  cancelled: boolean;
 }
 
 /** 纯浏览器/测试环境默认兜底的桌面新建模板列表 */
@@ -528,6 +601,10 @@ export interface IpcEventMap {
     screenY: number;
     occluded: boolean;
   };
+  /** 桌面态顶层覆盖模式开关变更广播 */
+  "desktop:overlay-changed": boolean;
+  /** 桌面态顶层覆盖模式细分广播（none / manual / cardPeek） */
+  "desktop:overlay-mode-changed": "none" | "manual" | "cardPeek";
   /** 桌面新增、删除或重命名快捷方式/文件夹/文件时的实时推送快照 */
   "desktop:shortcuts-changed": DesktopShortcutsChangedPayload;
   "card:reveal": { cardId: string };
@@ -547,6 +624,8 @@ export interface IpcEventMap {
   "app:update-progress": AppUpdateProgress;
   /** 外部/内部通用事件总线推送 */
   "bus:event": BusEventRecord;
+  /** 宿主派发给 frontend 卡片处理器的 command / query 调用 */
+  "bus:call": BusIncomingCall;
 }
 
 /** 判断当前是否处于 Tauri WebView 运行时环境中 */
@@ -738,6 +817,11 @@ export function readNote(id: string): Promise<NoteDetail> {
   }));
 }
 
+/** 删除单条随笔文件与 FTS5 索引记录 */
+export function deleteNote(id: string): Promise<boolean> {
+  return safeInvoke("delete_note", { id }, () => true);
+}
+
 /** 基于 SQLite FTS5 搜索随笔 */
 export function searchNotes(query: string): Promise<NoteMeta[]> {
   return safeInvoke("search_notes", { query }, () => []);
@@ -795,6 +879,11 @@ export async function launchTool(params: LaunchToolParams): Promise<void> {
   );
   // 只通知本窗口，避免从桌面启动时误收起抽屉。
   window.dispatchEvent(new Event("deck:launch-succeeded"));
+}
+
+/** 安全使用系统默认浏览器打开外部 http/https 链接（后端强制校验协议与主机名并直走 ShellExecuteW，不经过 launch_tool） */
+export async function openHttpUrl(url: string): Promise<void> {
+  await safeInvoke("open_http_url", { url }, () => undefined);
 }
 
 /** 把配置备份 JSON 写入数据目录下的 backups/，返回完整路径 */
@@ -883,6 +972,31 @@ export function hideDrawer(): Promise<void> {
   return safeInvoke("hide_drawer", undefined, () => undefined);
 }
 
+/** 设置桌面态顶层覆盖模式（true=置顶覆盖所有应用，false=沉回桌面层） */
+export function setDesktopOverlay(enabled: boolean): Promise<void> {
+  return safeInvoke("set_desktop_overlay", { enabled }, () => undefined);
+}
+
+/** 切换桌面态顶层覆盖模式并返回最新状态 */
+export function toggleDesktopOverlay(): Promise<boolean> {
+  return safeInvoke("toggle_desktop_overlay", undefined, () => false);
+}
+
+/** 轻量批量检测一组本机路径是否存在（供通用容器卡片标记失效条目） */
+export function checkLocalPathsExist(
+  paths: string[],
+): Promise<Record<string, boolean>> {
+  if (paths.length === 0) {
+    return Promise.resolve({});
+  }
+  return safeInvoke("check_local_paths_exist", { paths }, () => ({}));
+}
+
+/** 查询当前是否处于内部系统弹窗租约期（如 Windows Hello 解锁中，暂停失焦自动收起） */
+export function isAutoHideSuspended(): Promise<boolean> {
+  return safeInvoke("is_auto_hide_suspended", undefined, () => false);
+}
+
 /** 查询主显示器四个方向上是否存在相邻显示器 */
 export function getAdjacentEdges(): Promise<DockEdge[]> {
   return safeInvoke("get_adjacent_edges", undefined, () => []);
@@ -947,7 +1061,50 @@ export function insertClipboardEntry(params: {
   );
 }
 
-/** 按需同步一次系统剪贴板文本至历史库 */
+/** 删除单条剪贴板历史记录（同步清理不再被引用的本地图片文件） */
+export function deleteClipboardEntry(id: string): Promise<boolean> {
+  return safeInvoke("delete_clipboard_entry", { id }, () => false);
+}
+
+/** 批量删除多条剪贴板历史记录（同步清理不再被引用的本地图片文件） */
+export function deleteClipboardEntries(ids: string[]): Promise<number> {
+  if (!ids.length) {
+    return Promise.resolve(0);
+  }
+  return safeInvoke("delete_clipboard_entries", { ids }, () => 0);
+}
+
+/** 清空剪贴板历史记录（默认保留星标置顶条目，可按分类筛选） */
+export function clearClipboardHistory(params?: {
+  keepPinned?: boolean;
+  kindFilter?: string;
+}): Promise<number> {
+  return safeInvoke(
+    "clear_clipboard_history",
+    {
+      keepPinned: params?.keepPinned ?? true,
+      kindFilter: params?.kindFilter ?? "all",
+    },
+    () => 0,
+  );
+}
+
+/** 更新剪贴板历史文本与图片保留上限，立即裁剪超出配额的未星标记录 */
+export function setClipboardLimits(params: {
+  maxText?: number;
+  maxImages?: number;
+}): Promise<void> {
+  return safeInvoke(
+    "set_clipboard_limits",
+    {
+      maxText: params.maxText ?? null,
+      maxImages: params.maxImages ?? null,
+    },
+    () => undefined,
+  );
+}
+
+/** 按需同步一次系统剪贴板（支持文本、链接与图片）至历史库 */
 export function syncSystemClipboard(): Promise<boolean> {
   return safeInvoke("sync_system_clipboard", undefined, () => false);
 }
@@ -955,6 +1112,11 @@ export function syncSystemClipboard(): Promise<boolean> {
 /** 将普通文本写回系统剪贴板 */
 export function writeSystemClipboard(text: string): Promise<void> {
   return safeInvoke("write_system_clipboard", { text }, () => undefined);
+}
+
+/** 将托管的剪贴板历史图片写回系统剪贴板（同时写入 CF_DIB 与 PNG 格式） */
+export function writeSystemClipboardImage(imagePath: string): Promise<void> {
+  return safeInvoke("write_system_clipboard_image", { imagePath }, () => undefined);
 }
 
 /** 按需采样系统 CPU 与内存实时状态 */
@@ -994,6 +1156,20 @@ export function createDesktopItem(params: {
 /** 在系统资源管理器中打开当前用户真实桌面目录 */
 export function openUserDesktopFolder(): Promise<void> {
   return safeInvoke("open_user_desktop_folder", undefined, () => undefined);
+}
+
+/** 将外部拖入桌面卡片的文件/文件夹批量安全复制到用户真实桌面 */
+export function copyItemsToDesktop(
+  paths: string[],
+): Promise<CopyItemsToDesktopResult | null> {
+  return safeInvoke("copy_items_to_desktop", { paths }, () => null);
+}
+
+/** 发起 Windows 原生 OLE 文件/目录拖动复制，可拖放到资源管理器、微信、浏览器等外部窗口 */
+export function startDesktopFileDrag(
+  path: string,
+): Promise<DesktopFileDragResult | null> {
+  return safeInvoke("start_desktop_file_drag", { path }, () => null);
 }
 
 /** 执行快捷命令（默认在交互终端运行；silent=true 时无黑框静默执行并截取末尾 20 行） */
@@ -1129,8 +1305,16 @@ export function syncMailAccounts(
  * 前端遮罩只是表现层；把兜底设成锁定会让预览与测试环境整卡不可用。
  */
 export function emptyPrivacySnapshot(): PrivacySnapshot {
-  const open = { unlockedUntil: 9_999_999_999, timeoutMinutes: 5, lastActivity: 0 };
-  return { vault: { ...open }, mail: { ...open } };
+  const open = {
+    enabled: true,
+    unlockedUntil: 9_999_999_999,
+    timeoutMinutes: 5,
+    lastActivity: 0,
+  };
+  return {
+    "core:vault": { ...open },
+    "plugin:mail": { ...open },
+  };
 }
 
 /** 私密门禁：读取当前锁定状态 */
@@ -1194,6 +1378,27 @@ export function privacySetTimeout(
   );
 }
 
+/** 私密门禁：开启/关闭某个领域的隐私锁（开启会立即锁定；关闭需该领域已解锁） */
+export function privacySetProtection(
+  domain: PrivacyDomain,
+  enabled: boolean,
+): Promise<PrivacySnapshot> {
+  return safeInvoke("privacy_set_protection", { domain, enabled }, () => {
+    const snapshot = emptyPrivacySnapshot();
+    snapshot[domain] = {
+      ...(snapshot[domain] ?? {
+        enabled: true,
+        unlockedUntil: 9_999_999_999,
+        timeoutMinutes: 5,
+        lastActivity: 0,
+      }),
+      enabled,
+      unlockedUntil: enabled ? null : 9_999_999_999,
+    };
+    return snapshot;
+  });
+}
+
 /** 监听私密门禁状态变更 */
 export function listenPrivacyUpdated(
   handler: (snapshot: PrivacySnapshot) => void,
@@ -1206,7 +1411,7 @@ export interface ReminderDuePayload {
   id?: string;
   cardId: string;
   entryId: string;
-  sourceKind?: "card" | "plugin" | "external";
+  sourceKind?: "card" | "plugin" | "external" | "ai";
   sourceName?: string | null;
   openTarget?: string | null;
   title: string;
@@ -1236,7 +1441,7 @@ export interface ReminderView {
   id: string;
   producerCardId: string;
   producerEntryId: string;
-  sourceKind?: "card" | "plugin" | "external";
+  sourceKind?: "card" | "plugin" | "external" | "ai";
   sourceName?: string | null;
   openTarget?: string | null;
   title: string;
@@ -1925,6 +2130,8 @@ export interface MarketPlugin {
   versions?: MarketVersion[];
   yanked?: boolean;
   yankedReason?: string | null;
+  /** 索引摘要：是否至少包含一张声明了有效 busContract 的卡片 */
+  hasBusContract?: boolean;
 }
 
 /** 市场标签词表项 */
@@ -2160,6 +2367,82 @@ export function listenBusEvent(
   handler: (event: BusEventRecord) => void,
 ): Promise<UnlistenFn> {
   return listenEvent("bus:event", handler);
+}
+
+/** 实时订阅宿主派发给前端卡片的 command / query 调用 */
+export function listenBusCall(
+  handler: (call: BusIncomingCall) => void,
+): Promise<UnlistenFn> {
+  return listenEvent("bus:call", handler);
+}
+
+/** 一级能力发现：获取声明了总线契约的卡片摘要列表 */
+export function busListCapabilities(
+  includeOffline = true,
+): Promise<CardCapabilitySummary[]> {
+  return safeInvoke("bus_list_capabilities", { includeOffline }, () => []);
+}
+
+/** 二级能力发现：获取指定卡片类型的完整总线契约与 JSON Schema */
+export function busDescribeCard(typeId: string): Promise<CardCapabilityDetail> {
+  return invoke("bus_describe_card", { typeId });
+}
+
+/** 统一 command / query 调用入口 */
+export function busCall<T = unknown>(request: BusCallRequest): Promise<BusCallResult<T>> {
+  return safeInvoke(
+    "bus_call",
+    { request },
+    (): BusCallResult<T> => ({
+      id: request.id ?? "preview",
+      traceId: request.traceId ?? "preview",
+      ok: false,
+      error: {
+        code: "card_offline",
+        message: "当前处于纯浏览器预览环境，后端消息总线不可用",
+      },
+    }),
+  );
+}
+
+/** 内部卡片/AI 发布 emit 事件到统一总线 */
+export function busPublish(event: {
+  topic: string;
+  idempotencyKey?: string;
+  source?: BusSource;
+  payload?: unknown;
+  openTarget?: string;
+}): Promise<{ ok: boolean; seq: number; eventId: string }> {
+  return safeInvoke(
+    "bus_publish",
+    { event: { ...event, payload: event.payload ?? {} } },
+    () => ({ ok: true, seq: 0, eventId: "preview" }),
+  );
+}
+
+/** 前端卡片执行完 bus:call 后回传结果 */
+export function busReply(reply: {
+  id: string;
+  ok: boolean;
+  data?: unknown;
+  error?: { code: string; message: string; details?: unknown };
+}): Promise<boolean> {
+  return safeInvoke("bus_reply", { reply }, () => false);
+}
+
+/** 前端卡片挂载或标题变更时登记在线实例 */
+export function busRegisterInstance(instance: OnlineCardInstance): Promise<void> {
+  return safeInvoke("bus_register_instance", { instance }, () => undefined);
+}
+
+/** 前端卡片卸载或挂起时注销在线实例 */
+export function busUnregisterInstance(cardId: string, windowLabel: string): Promise<void> {
+  return safeInvoke("bus_unregister_instance", { cardId, windowLabel }, () => undefined);
+}
+
+/** 读取最近调用追踪记录 */
+export function busListTrace(limit = 50): Promise<BusTraceEntry[]> {
+  return safeInvoke("bus_list_trace", { limit }, () => []);
 }
 
 /** 读取外部接入网关脱敏状态（不含 Bearer Token 明文） */

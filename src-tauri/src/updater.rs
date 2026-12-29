@@ -36,11 +36,69 @@ const APP_UPDATE_STATE_FILE: &str = "app_update_state.json";
 /// 自动静默检查冷却周期（24 小时）
 pub const APP_UPDATE_CHECK_TTL_SECS: i64 = 24 * 60 * 60;
 
+/// 后台周期轮询唤醒间隔（1 小时）；每次唤醒仍受 24 小时冷却期与开关控制
+pub const AUTO_UPDATE_POLL_INTERVAL_SECS: u64 = 60 * 60;
+
+/// 静默检查失败后的退避重试间隔（秒）：先 2 分钟、再 10 分钟，之后回到 1 小时常规轮询
+pub const AUTO_UPDATE_RETRY_BACKOFF_SECS: &[u64] = &[2 * 60, 10 * 60];
+
 /// 下载进度事件节流间隔（毫秒）
 const PROGRESS_EMIT_INTERVAL_MS: u128 = 80;
 
 /// 启动延迟后再执行静默检查（秒），避免抢占窗口首屏初始化资源
 pub const STARTUP_UPDATE_DELAY_SECS: u64 = 10;
+
+/// 后台自动检查单轮结果（供退避重试调度决策）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCheckOutcome {
+    /// 检查成功（无更新或发现新版本）
+    Success,
+    /// 本轮未发请求（开关关闭、冷却期内或已有任务进行中）
+    Skipped,
+    /// 网络/代理/客户端初始化失败
+    Failed,
+}
+
+/// 计算下一轮后台检查等待秒数与新的连续失败计数
+pub fn next_auto_check_delay_secs(
+    outcome: AutoCheckOutcome,
+    consecutive_failures: u32,
+) -> (u64, u32) {
+    match outcome {
+        AutoCheckOutcome::Success | AutoCheckOutcome::Skipped => {
+            (AUTO_UPDATE_POLL_INTERVAL_SECS, 0)
+        }
+        AutoCheckOutcome::Failed => {
+            let delay = AUTO_UPDATE_RETRY_BACKOFF_SECS
+                .get(consecutive_failures as usize)
+                .copied()
+                .unwrap_or(AUTO_UPDATE_POLL_INTERVAL_SECS);
+            (delay, consecutive_failures.saturating_add(1))
+        }
+    }
+}
+
+/// 生成托盘菜单顶部动态更新项文案；无可用更新或已被用户跳过时返回 None
+pub fn resolve_tray_update_label(
+    snapshot: &AppUpdateSnapshot,
+    ignored_version: Option<&str>,
+) -> Option<String> {
+    if snapshot.status != AppUpdateStatus::Available {
+        return None;
+    }
+    let raw = snapshot.latest_version.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if ignored_version
+        .map(str::trim)
+        .is_some_and(|ignored| !ignored.is_empty() && ignored == raw)
+    {
+        return None;
+    }
+    let ver = raw.trim_start_matches('v');
+    Some(format!("发现新版本 v{ver}…"))
+}
 
 /// 应用安装形态
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,13 +325,14 @@ pub fn snapshot_from_cache(
     }
 }
 
-/// 更新内存快照并向所有窗口广播 `app:update-state`
+/// 更新内存快照、同步托盘菜单提示并向所有窗口广播 `app:update-state`
 fn publish_snapshot(app: &AppHandle, snapshot: AppUpdateSnapshot) {
     if let Some(runtime) = app.try_state::<AppUpdateRuntime>() {
         if let Ok(mut guard) = runtime.inner.lock() {
             guard.snapshot = Some(snapshot.clone());
         }
     }
+    crate::sync_tray_update_item(app, &snapshot);
     let _ = app.emit("app:update-state", &snapshot);
 }
 
@@ -334,7 +393,10 @@ fn format_update_error(err: &tauri_plugin_updater::Error) -> String {
 }
 
 /// 执行一次更新元数据检查，并更新内存及磁盘缓存
-async fn run_check(app: &AppHandle, silent_on_error: bool) -> Result<AppUpdateSnapshot, String> {
+async fn run_check(
+    app: &AppHandle,
+    silent_on_error: bool,
+) -> Result<(AppUpdateSnapshot, AutoCheckOutcome), String> {
     let runtime = app.state::<AppUpdateRuntime>();
     {
         let mut guard = runtime
@@ -342,10 +404,11 @@ async fn run_check(app: &AppHandle, silent_on_error: bool) -> Result<AppUpdateSn
             .lock()
             .map_err(|_| "更新状态锁已损坏".to_string())?;
         if guard.installing || guard.checking {
-            if let Some(existing) = guard.snapshot.as_ref() {
-                return Ok(existing.clone());
-            }
-            return Ok(get_app_update_snapshot(app));
+            let snap = guard
+                .snapshot
+                .clone()
+                .unwrap_or_else(|| get_app_update_snapshot(app));
+            return Ok((snap, AutoCheckOutcome::Skipped));
         }
         guard.checking = true;
     }
@@ -365,7 +428,7 @@ async fn run_check(app: &AppHandle, silent_on_error: bool) -> Result<AppUpdateSn
             let msg = format_update_error(&err);
             if silent_on_error {
                 eprintln!("[updater] 初始化更新客户端失败: {msg}");
-                return Ok(get_app_update_snapshot(app));
+                return Ok((get_app_update_snapshot(app), AutoCheckOutcome::Failed));
             }
             let snap = AppUpdateSnapshot {
                 current_version: current,
@@ -379,7 +442,7 @@ async fn run_check(app: &AppHandle, silent_on_error: bool) -> Result<AppUpdateSn
                 error: Some(msg),
             };
             publish_snapshot(app, snap.clone());
-            return Ok(snap);
+            return Ok((snap, AutoCheckOutcome::Failed));
         }
     };
 
@@ -400,7 +463,7 @@ async fn run_check(app: &AppHandle, silent_on_error: bool) -> Result<AppUpdateSn
                 let _ = save_persisted_cache(dir, &snap);
             }
             publish_snapshot(app, snap.clone());
-            Ok(snap)
+            Ok((snap, AutoCheckOutcome::Success))
         }
         Ok(None) => {
             let snap = AppUpdateSnapshot {
@@ -418,13 +481,13 @@ async fn run_check(app: &AppHandle, silent_on_error: bool) -> Result<AppUpdateSn
                 let _ = save_persisted_cache(dir, &snap);
             }
             publish_snapshot(app, snap.clone());
-            Ok(snap)
+            Ok((snap, AutoCheckOutcome::Success))
         }
         Err(err) => {
             let msg = format_update_error(&err);
             if silent_on_error {
-                eprintln!("[updater] 启动静默检查失败（已忽略）: {msg}");
-                return Ok(get_app_update_snapshot(app));
+                eprintln!("[updater] 后台静默检查失败（将按退避策略重试）: {msg}");
+                return Ok((get_app_update_snapshot(app), AutoCheckOutcome::Failed));
             }
             let snap = AppUpdateSnapshot {
                 current_version: current,
@@ -441,7 +504,7 @@ async fn run_check(app: &AppHandle, silent_on_error: bool) -> Result<AppUpdateSn
                 let _ = save_persisted_cache(dir, &snap);
             }
             publish_snapshot(app, snap.clone());
-            Ok(snap)
+            Ok((snap, AutoCheckOutcome::Failed))
         }
     }
 }
@@ -466,15 +529,26 @@ pub async fn check_app_update(app: &AppHandle, force: bool) -> Result<AppUpdateS
             }
         }
     }
-    run_check(app, false).await
+    let (snap, _) = run_check(app, false).await?;
+    Ok(snap)
 }
 
-/// 启动后低频静默检查：受 `auto_check_updates` 开关与 24 小时冷却期控制
+/// 启动后及常驻期间低频静默检查：受 `auto_check_updates` 开关、24 小时冷却期与失败退避重试控制
 pub async fn maybe_check_on_startup(app: &AppHandle) {
     tokio::time::sleep(Duration::from_secs(STARTUP_UPDATE_DELAY_SECS)).await;
 
+    let mut consecutive_failures = 0u32;
+    loop {
+        let outcome = run_auto_check_once(app).await;
+        let (wait_secs, next_failures) = next_auto_check_delay_secs(outcome, consecutive_failures);
+        consecutive_failures = next_failures;
+        tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+    }
+}
+
+async fn run_auto_check_once(app: &AppHandle) -> AutoCheckOutcome {
     let Some(state) = app.try_state::<AppState>() else {
-        return;
+        return AutoCheckOutcome::Skipped;
     };
     let auto_check = load_settings_from_paths(&state.paths)
         .map(|s| s.auto_check_updates)
@@ -488,15 +562,18 @@ pub async fn maybe_check_on_startup(app: &AppHandle) {
 
     if !auto_check {
         publish_snapshot(app, cached_snap);
-        return;
+        return AutoCheckOutcome::Skipped;
     }
 
     if !should_auto_check_with_ttl(cache.as_ref(), unix_now_secs(), APP_UPDATE_CHECK_TTL_SECS) {
         publish_snapshot(app, cached_snap);
-        return;
+        return AutoCheckOutcome::Skipped;
     }
 
-    let _ = run_check(app, true).await;
+    match run_check(app, true).await {
+        Ok((_, outcome)) => outcome,
+        Err(_) => AutoCheckOutcome::Failed,
+    }
 }
 
 /// 下载并校验 NSIS 安装包，在清理 Win32 运行时句柄后拉起原地更新并退出当前进程
@@ -840,5 +917,57 @@ mod tests {
             serde_json::from_str("{}").expect("deserialize legacy empty settings");
         assert!(parsed.auto_check_updates);
         assert_eq!(parsed.ignored_app_version, None);
+    }
+
+    #[test]
+    fn auto_check_backoff_retries_then_returns_to_hourly_poll() {
+        let (delay1, f1) = next_auto_check_delay_secs(AutoCheckOutcome::Failed, 0);
+        assert_eq!(delay1, 120);
+        assert_eq!(f1, 1);
+
+        let (delay2, f2) = next_auto_check_delay_secs(AutoCheckOutcome::Failed, f1);
+        assert_eq!(delay2, 600);
+        assert_eq!(f2, 2);
+
+        let (delay3, f3) = next_auto_check_delay_secs(AutoCheckOutcome::Failed, f2);
+        assert_eq!(delay3, AUTO_UPDATE_POLL_INTERVAL_SECS);
+        assert_eq!(f3, 3);
+
+        let (ok_delay, ok_f) = next_auto_check_delay_secs(AutoCheckOutcome::Success, f3);
+        assert_eq!(ok_delay, AUTO_UPDATE_POLL_INTERVAL_SECS);
+        assert_eq!(ok_f, 0);
+
+        let (skip_delay, skip_f) = next_auto_check_delay_secs(AutoCheckOutcome::Skipped, 2);
+        assert_eq!(skip_delay, AUTO_UPDATE_POLL_INTERVAL_SECS);
+        assert_eq!(skip_f, 0);
+    }
+
+    #[test]
+    fn resolve_tray_update_label_respects_status_and_ignored_version() {
+        let available = AppUpdateSnapshot {
+            current_version: "2.3.0".to_string(),
+            install_mode: AppInstallMode::Installed,
+            status: AppUpdateStatus::Available,
+            latest_version: Some("2.4.0".to_string()),
+            notes: None,
+            pub_date: None,
+            release_url: release_url_for(Some("2.4.0")),
+            checked_at: Some(1_700_000_000),
+            error: None,
+        };
+        assert_eq!(
+            resolve_tray_update_label(&available, None).as_deref(),
+            Some("发现新版本 v2.4.0…")
+        );
+        assert_eq!(resolve_tray_update_label(&available, Some("2.4.0")), None);
+        assert_eq!(
+            resolve_tray_update_label(&available, Some("2.3.9")).as_deref(),
+            Some("发现新版本 v2.4.0…")
+        );
+
+        let mut up_to_date = available.clone();
+        up_to_date.status = AppUpdateStatus::UpToDate;
+        up_to_date.latest_version = None;
+        assert_eq!(resolve_tray_update_label(&up_to_date, None), None);
     }
 }

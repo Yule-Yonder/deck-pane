@@ -11,6 +11,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// 设置页测试提醒的固定来源标识（一次性测试用途，不进入 Todo 日历视图与云同步）
+pub const SETTINGS_TEST_CARD_ID: &str = "settings-test";
+
 /// 标题长度上限（字符数）
 const MAX_TITLE: usize = 200;
 /// payload 序列化后的字节上限
@@ -679,6 +682,10 @@ impl ReminderStore {
     ) -> Result<Vec<ExpandedOccurrence>, String> {
         let mut out = Vec::new();
         for record in self.active()? {
+            // 设置页「发送测试提醒」仅用于验证胶囊/通知链路，不进入 Todo 日历视图
+            if record.producer_card_id == SETTINGS_TEST_CARD_ID {
+                continue;
+            }
             let item = record.to_item();
             if record.kind == "once" {
                 if let Some(at) = record.fire_at.as_deref() {
@@ -757,6 +764,64 @@ impl ReminderStore {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
+    }
+
+    /// 自动结算过期的周期性未处理触发点（策略 A1）
+    ///
+    /// - 仅处理 `kind = 'recurring'` 的活跃规则，一次性待办（`once`）永久保留等待用户处理；
+    /// - 若某个未处理的 `fired` 触发点已跨自然日（早于当天 00:00）或已被同规则更新的 `fired` 点替代，
+    ///   将其写入 `skip` 事件（`note = "missed"`），保留历史流水且不再挂在待提醒胶囊中。
+    pub fn expire_stale_recurring_fired(&mut self, now: DateTime<Local>) -> Result<usize, String> {
+        let today = now.date_naive();
+        let now_str = now.to_rfc3339();
+        let mut expired = 0usize;
+        for record in self.active()? {
+            if record.kind != "recurring" {
+                continue;
+            }
+            let unhandled = self.unhandled_fired_occurrences(&record.id)?;
+            if unhandled.is_empty() {
+                continue;
+            }
+            let mut parsed: Vec<(DateTime<Local>, String)> = unhandled
+                .into_iter()
+                .filter_map(|occ| {
+                    DateTime::parse_from_rfc3339(&occ)
+                        .ok()
+                        .map(|dt| (dt.with_timezone(&Local), occ))
+                })
+                .collect();
+            if parsed.is_empty() {
+                continue;
+            }
+            parsed.sort_by_key(|(dt, _)| dt.timestamp());
+            let latest_ts = parsed.last().map(|(dt, _)| dt.timestamp());
+            for (dt, occ_str) in parsed {
+                let crossed_day = dt.date_naive() < today;
+                let superseded = latest_ts.is_some_and(|latest| dt.timestamp() < latest);
+                if crossed_day || superseded {
+                    self.record_occurrence_action(
+                        &record.id,
+                        &occ_str,
+                        "skip",
+                        &now_str,
+                        Some("missed"),
+                    )?;
+                    expired += 1;
+                }
+            }
+        }
+        Ok(expired)
+    }
+
+    /// 是否还存在「已触发但还没处理」的未归档提醒（用于启动/重启后恢复胶囊窗口）
+    pub fn has_unhandled_fired(&self) -> Result<bool, String> {
+        for record in self.active()? {
+            if !self.unhandled_fired_occurrences(&record.id)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// 找出「已触发但还没有 done / skip / snooze」的最近一个触发点。
@@ -1245,6 +1310,24 @@ mod tests {
     }
 
     #[test]
+    fn has_unhandled_fired_tracks_pending_fired_occurrences() {
+        let mut store = store();
+        let id = store.upsert(put("t1", "站会")).unwrap().id;
+        assert!(!store.has_unhandled_fired().unwrap());
+        store.mark_fired(&id, "2026-12-10T09:00:00+08:00").unwrap();
+        assert!(store.has_unhandled_fired().unwrap());
+        store
+            .act(ReminderAct {
+                id: id.clone(),
+                occurrence_at: "2026-12-10T09:00:00+08:00".into(),
+                action: "done".into(),
+                note: None,
+            })
+            .unwrap();
+        assert!(!store.has_unhandled_fired().unwrap());
+    }
+
+    #[test]
     fn archive_by_source_hides_rows_from_default_query() {
         let mut store = store();
         let id = store.upsert(put("t1", "站会")).unwrap().id;
@@ -1639,5 +1722,101 @@ mod tests {
         let remaining = store.query(ReminderQuery::default()).unwrap();
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().any(|r| r.producer_entry_id == "active-1"));
+    }
+
+    #[test]
+    fn expire_stale_recurring_fired_skips_old_recurring_and_keeps_once_and_today() {
+        let mut store = store();
+        let now = chrono::Local::now();
+        let today_09 = now
+            .date_naive()
+            .and_hms_opt(9, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .unwrap()
+            .to_rfc3339();
+        let today_10 = now
+            .date_naive()
+            .and_hms_opt(10, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .unwrap()
+            .to_rfc3339();
+        let yesterday_11 = (now - chrono::Duration::days(1))
+            .date_naive()
+            .and_hms_opt(11, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .unwrap()
+            .to_rfc3339();
+
+        // 周期提醒：昨天未处理 + 今天 09:00 / 10:00（只保留最新 10:00，其余自动 skip）
+        let mut recurring = put("r1", "每日签到");
+        recurring.kind = "recurring".into();
+        recurring.fire_at = None;
+        recurring.recurrence = Some(serde_json::json!({
+            "mode": "cron",
+            "cron": "0 11 * * *",
+            "time": "11:00"
+        }));
+        let rec_id = store.upsert(recurring).unwrap().id;
+        store.mark_fired(&rec_id, &yesterday_11).unwrap();
+        store.mark_fired(&rec_id, &today_09).unwrap();
+        store.mark_fired(&rec_id, &today_10).unwrap();
+
+        // 一次性待办：昨天未处理必须保留
+        let once_id = store.upsert(put("o1", "提交周报")).unwrap().id;
+        store.mark_fired(&once_id, &yesterday_11).unwrap();
+
+        // 在 mark_fired 之后取当前时间执行过期结算，模拟真实调度时钟推进
+        let expire_now = chrono::Local::now() + chrono::Duration::seconds(1);
+        let expired = store.expire_stale_recurring_fired(expire_now).unwrap();
+        assert_eq!(expired, 2);
+        assert_eq!(
+            store.unhandled_fired_occurrences(&rec_id).unwrap(),
+            vec![today_10.clone()]
+        );
+        assert_eq!(
+            store
+                .occurrence_action(&rec_id, &yesterday_11)
+                .unwrap()
+                .as_deref(),
+            Some("skip")
+        );
+        assert_eq!(
+            store
+                .occurrence_action(&rec_id, &today_09)
+                .unwrap()
+                .as_deref(),
+            Some("skip")
+        );
+        assert_eq!(
+            store.unhandled_fired_occurrences(&once_id).unwrap(),
+            vec![yesterday_11]
+        );
+    }
+
+    #[test]
+    fn expand_excludes_settings_test_reminders() {
+        let mut store = store();
+        let now = chrono::Local::now();
+        let fire_at = (now + chrono::Duration::minutes(5)).to_rfc3339();
+        let mut test_put = put("test-1", "测试提醒");
+        test_put.producer_card_id = SETTINGS_TEST_CARD_ID.into();
+        test_put.fire_at = Some(fire_at.clone());
+        store.upsert(test_put).unwrap();
+
+        let mut real_put = put("real-1", "真实待办");
+        real_put.fire_at = Some(fire_at);
+        store.upsert(real_put).unwrap();
+
+        let expanded = store
+            .expand(
+                now - chrono::Duration::hours(1),
+                now + chrono::Duration::hours(1),
+            )
+            .unwrap();
+        assert_eq!(expanded.len(), 1);
+        assert_eq!(expanded[0].title, "真实待办");
     }
 }

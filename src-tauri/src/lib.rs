@@ -1,25 +1,35 @@
 // 存储、插件、邮箱、提醒调度与 Win32 桌面双态引擎模块声明
+pub mod ai;
+pub mod bus;
 pub mod commands;
+pub mod dual_mode;
 pub mod ingress;
 pub mod mail;
 mod organizer_wallpaper;
 pub mod plugins;
 pub mod reminders;
 pub mod storage;
+pub mod sync;
 pub mod updater;
 pub mod win32;
 
 use crate::commands::AppState;
 use crate::commands::DockSettingsData;
 use crate::commands::DrawerTrigger;
+use crate::commands::DualModeStyle;
 use crate::commands::VaultSession;
-use crate::plugins::loader::scan_plugin_dirs;
+use crate::plugins::loader::scan_plugin_dirs_with_sources;
+use crate::plugins::loader::LoadedPlugin;
 use crate::storage::clipboard_db::ClipboardDb;
 use crate::storage::mail_db::MailDb;
 use crate::storage::notes::NotesStore;
 use crate::storage::paths::bootstrap_file_path;
+#[cfg(debug_assertions)]
+use crate::storage::paths::parse_dev_plugins_env;
 use crate::storage::paths::read_bootstrap_custom_dir;
 use crate::storage::paths::DataPaths;
+use crate::win32::clipboard_watcher::start_clipboard_watcher;
+use crate::win32::clipboard_watcher::ClipboardWatcherHandle;
 use crate::win32::desktop_layer::apply_click_through;
 use crate::win32::desktop_layer::configure_desktop_window;
 use crate::win32::desktop_layer::request_ensure_desktop_layer;
@@ -41,6 +51,7 @@ use crate::win32::shell_ops;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -70,11 +81,16 @@ pub struct RuntimeHandles {
     pub hit_test_hook: Option<HitTestHookHandle>,
     pub foreground_watcher: Option<ForegroundWatcherHandle>,
     pub desktop_watcher: Option<DesktopWatcherHandle>,
+    pub clipboard_watcher: Option<ClipboardWatcherHandle>,
     pub hotkey_listener: Option<HotkeyListenerHandle>,
     pub hotkey_failures: Vec<String>,
     pub edge_handle: Option<EdgeHandleWindow>,
+    desktop_hwnd_raw: isize,
     desktop_active: Arc<AtomicBool>,
+    overlay_kind: Arc<AtomicU8>,
     pub autostart_menu_item: Option<CheckMenuItem<tauri::Wry>>,
+    pub tray_menu: Option<Menu<tauri::Wry>>,
+    pub tray_update_item: Option<MenuItem<tauri::Wry>>,
 }
 
 impl RuntimeHandles {
@@ -93,11 +109,131 @@ impl RuntimeHandles {
         if let Some(mut desktop_watcher) = self.desktop_watcher.take() {
             desktop_watcher.stop();
         }
+        if let Some(mut clipboard_watcher) = self.clipboard_watcher.take() {
+            clipboard_watcher.stop();
+        }
         if let Some(mut hotkeys) = self.hotkey_listener.take() {
             hotkeys.stop();
         }
         self.edge_handle.take();
         self.autostart_menu_item.take();
+        self.tray_update_item.take();
+        self.tray_menu.take();
+    }
+}
+
+/// 根据当前更新快照与跳过版本配置，动态维护托盘菜单顶部的「发现新版本」入口
+pub fn sync_tray_update_item(app: &AppHandle, snapshot: &updater::AppUpdateSnapshot) {
+    let ignored = app
+        .try_state::<AppState>()
+        .and_then(|state| commands::load_settings_from_paths(&state.paths).ok())
+        .and_then(|settings| settings.ignored_app_version);
+    let desired_label = updater::resolve_tray_update_label(snapshot, ignored.as_deref());
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(handles_state) = app_handle.try_state::<Mutex<RuntimeHandles>>() else {
+            return;
+        };
+        let Ok(mut handles) = handles_state.lock() else {
+            return;
+        };
+        let Some(menu) = handles.tray_menu.clone() else {
+            return;
+        };
+        match desired_label {
+            Some(label) => {
+                if let Some(existing) = handles.tray_update_item.as_ref() {
+                    let _ = existing.set_text(&label);
+                } else if let Ok(item) =
+                    MenuItem::with_id(&app_handle, "open_app_update", &label, true, None::<&str>)
+                {
+                    if menu.insert(&item, 0).is_ok() {
+                        handles.tray_update_item = Some(item);
+                    }
+                }
+            }
+            None => {
+                if let Some(existing) = handles.tray_update_item.take() {
+                    let _ = menu.remove(&existing);
+                }
+            }
+        }
+    });
+}
+
+/// 判断当前是否需要运行后台剪贴板监听：仅当存在已启用且声明 `clipboard.read` 权限的插件时才启用
+pub fn should_run_clipboard_watcher(plugins: &[LoadedPlugin], enabled_plugins: &[String]) -> bool {
+    plugins.iter().any(|plugin| {
+        enabled_plugins.contains(&plugin.manifest.id)
+            && plugin
+                .manifest
+                .permissions
+                .iter()
+                .any(|perm| perm == "clipboard.read")
+    })
+}
+
+/// 启动 Windows 原生零轮询剪贴板监听（AddClipboardFormatListener + 防抖 + 防重入补扫）
+fn spawn_clipboard_watcher_handle(app: &AppHandle) -> Result<ClipboardWatcherHandle, String> {
+    let clip_app = app.clone();
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let pending = Arc::new(AtomicBool::new(false));
+    start_clipboard_watcher(move || {
+        pending.store(true, Ordering::SeqCst);
+        if in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let app_clone = clip_app.clone();
+        let in_flight_clone = Arc::clone(&in_flight);
+        let pending_clone = Arc::clone(&pending);
+        tauri::async_runtime::spawn_blocking(move || loop {
+            pending_clone.store(false, Ordering::SeqCst);
+            if let Err(err) = commands::sync_system_clipboard_blocking(&app_clone) {
+                eprintln!("[clipboard-watcher] 自动同步剪贴板失败: {err}");
+            }
+            if !pending_clone.load(Ordering::SeqCst) {
+                in_flight_clone.store(false, Ordering::SeqCst);
+                // 释放锁后再二次检查 pending，消除极窄并发漏检窗口
+                if pending_clone.load(Ordering::SeqCst)
+                    && in_flight_clone
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        });
+    })
+}
+
+/// 根据当前已加载与已启用插件权限，按需动态启停系统剪贴板监听线程
+pub fn sync_clipboard_watcher(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let Some(handles_state) = app.try_state::<Mutex<RuntimeHandles>>() else {
+        return;
+    };
+    let plugins_snapshot = state.plugins.lock().map(|g| g.clone()).unwrap_or_default();
+    let settings = commands::load_settings_from_paths(&state.paths).unwrap_or_default();
+    let needed = should_run_clipboard_watcher(&plugins_snapshot, &settings.enabled_plugins);
+
+    let Ok(mut handles) = handles_state.lock() else {
+        return;
+    };
+    if needed && handles.clipboard_watcher.is_none() {
+        match spawn_clipboard_watcher_handle(app) {
+            Ok(watcher) => handles.clipboard_watcher = Some(watcher),
+            Err(err) => eprintln!("[clipboard-watcher] 动态启动剪贴板监听失败: {err}"),
+        }
+    } else if !needed {
+        if let Some(mut watcher) = handles.clipboard_watcher.take() {
+            watcher.stop();
+        }
     }
 }
 
@@ -143,6 +279,24 @@ fn resolve_runtime_paths() -> Result<(DataPaths, PathBuf), String> {
     // 否则市场安装会写进源码树、内置插件还会被当成"可卸载"。
     if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
         paths.apply_dev_bundled_dir(&workspace_root.join("bundled-plugins"));
+        // 仅 debug 构建允许挂载本地插件调试目录，Release 构建完全不编译该逻辑以杜绝外部环境变量注入
+        #[cfg(debug_assertions)]
+        match std::env::var("DECK_PANE_DEV_PLUGINS_DIR") {
+            Ok(raw) => {
+                let dirs = parse_dev_plugins_env(&raw);
+                paths.apply_dev_plugins_dirs(&dirs);
+            }
+            Err(_) => {
+                if let Some(sibling_plugins) = workspace_root
+                    .parent()
+                    .map(|p| p.join("deck-pane-plugins").join("plugins"))
+                {
+                    if sibling_plugins.is_dir() {
+                        paths.apply_dev_plugins_dirs(&[sibling_plugins]);
+                    }
+                }
+            }
+        }
     }
     paths
         .ensure_dirs()
@@ -272,45 +426,71 @@ fn hotkey_failures(state: tauri::State<'_, Mutex<RuntimeHandles>>) -> Result<Vec
         .map_err(|_| "运行时句柄锁已损坏".to_string())
 }
 
+pub use dual_mode::{
+    apply_virtual_desktop_pinning, current_dual_mode_style, set_desktop_overlay_mode,
+    toggle_desktop_overlay_mode, trigger_dual_mode_toggle,
+};
+
 /// 关闭悬停时销毁原生热区，避免透明窗口继续占用屏幕边缘。
 fn sync_edge_handle(app: &AppHandle, handles: &mut RuntimeHandles, settings: &DockSettingsData) {
     if settings.drawer_trigger == DrawerTrigger::Hotkey {
+        if let Some(layer) = handles.desktop_layer.as_ref() {
+            layer.set_edge_hwnd(0);
+        }
         handles.edge_handle.take();
         return;
     }
     if let Some(edge) = handles.edge_handle.as_ref() {
         edge.update_runtime_options(settings.hover_debounce_ms, settings.fullscreen_quiet);
+        if let Some(layer) = handles.desktop_layer.as_ref() {
+            layer.set_edge_hwnd(edge.raw_hwnd());
+        }
         return;
     }
     let edge_app = app.clone();
     let active = Arc::clone(&handles.desktop_active);
+    let own_desktop_hwnd = handles.desktop_hwnd_raw;
     let edge = EdgeHandleWindow::spawn(
         resolve_primary_screen_rect(app),
         settings.dock_edge,
-        Arc::clone(&active),
+        active,
+        own_desktop_hwnd,
         settings.hover_debounce_ms,
         settings.fullscreen_quiet,
         move || {
-            if active.load(Ordering::Acquire) {
-                return;
-            }
-            // 创建 WebView 需等待主线程，不能阻塞原生热区消息循环。
+            // 创建 WebView / 切换覆盖态需等待主线程，不能阻塞原生热区消息循环。
             let app = edge_app.clone();
-            std::thread::spawn(move || {
-                if app
-                    .get_webview_window("drawer")
-                    .is_some_and(|w| w.is_visible().unwrap_or(false))
-                {
-                    return;
+            std::thread::spawn(move || match current_dual_mode_style(&app) {
+                DualModeStyle::Drawer => {
+                    if app
+                        .get_webview_window("drawer")
+                        .is_some_and(|w| w.is_visible().unwrap_or(false))
+                    {
+                        return;
+                    }
+                    if commands::show_drawer_window(&app).is_ok() {
+                        let _ = app.emit("dual-mode:edge-triggered", ());
+                    }
                 }
-                if commands::show_drawer_window(&app).is_ok() {
-                    let _ = app.emit("dual-mode:edge-triggered", ());
+                DualModeStyle::Overlay => {
+                    // 先按宽限期 + 真实 Win32 WS_EX_TOPMOST 核验状态（绝不主动抢发 WM_APP_SET_OVERLAY(0) 导致闪烁）
+                    if dual_mode::reconcile_overlay_kind_with_win32(&app).is_active() {
+                        return;
+                    }
+                    if let Err(err) = set_desktop_overlay_mode(&app, true) {
+                        eprintln!("边缘热区唤起桌面覆盖态失败：{err}");
+                    }
                 }
             });
         },
     );
     match edge {
-        Ok(handle) => handles.edge_handle = Some(handle),
+        Ok(handle) => {
+            if let Some(layer) = handles.desktop_layer.as_ref() {
+                layer.set_edge_hwnd(handle.raw_hwnd());
+            }
+            handles.edge_handle = Some(handle);
+        }
         Err(err) => eprintln!("创建边缘热区失败：{err}"),
     }
 }
@@ -329,9 +509,7 @@ fn spawn_app_hotkey_listener(
             HotkeyAction::ToggleDrawer => {
                 let app = hk_app.clone();
                 std::thread::spawn(move || {
-                    if let Err(err) = commands::toggle_centered_drawer(&app) {
-                        eprintln!("居中呼出抽屉失败：{err}");
-                    }
+                    trigger_dual_mode_toggle(&app, true);
                 });
             }
             HotkeyAction::NewCard => {
@@ -345,6 +523,27 @@ fn spawn_app_hotkey_listener(
                 std::thread::spawn(move || {
                     let _ = commands::show_drawer_window(&app);
                     let _ = app.emit("hotkey:global-search", ());
+                });
+            }
+            HotkeyAction::ToggleCommandBar => {
+                let app = hk_app.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = commands::command_bar_show_inner(&app) {
+                        eprintln!("唤起 Command Bar 失败：{err}");
+                    }
+                });
+            }
+            HotkeyAction::ToggleSelectionAi => {
+                let app = hk_app.clone();
+                std::thread::spawn(move || {
+                    let selection = win32::selection::capture_selected_text();
+                    if let Err(err) = commands::command_bar_show_inner(&app) {
+                        eprintln!("划词唤起 Command Bar 失败：{err}");
+                        return;
+                    }
+                    if let Some(captured) = selection {
+                        let _ = app.emit("ai:selection-captured", &captured);
+                    }
                 });
             }
         },
@@ -399,36 +598,27 @@ pub fn apply_runtime_settings_reload(
     Ok(())
 }
 
-/// 构建并挂载系统托盘菜单与交互事件，返回开机自启复选菜单项句柄
+/// 构建并挂载系统托盘菜单与交互事件，返回托盘菜单与开机自启复选菜单项句柄
 fn setup_tray_icon(
     app: &AppHandle,
     initial_autostart: bool,
-) -> tauri::Result<CheckMenuItem<tauri::Wry>> {
-    let open_settings_item = MenuItem::with_id(
-        app,
-        "open_settings",
-        "打开设置与插件中心",
-        true,
-        None::<&str>,
-    )?;
+) -> tauri::Result<(Menu<tauri::Wry>, CheckMenuItem<tauri::Wry>)> {
+    let open_settings_item =
+        MenuItem::with_id(app, "open_settings", "打开设置", true, None::<&str>)?;
     let toggle_dual_item =
-        MenuItem::with_id(app, "toggle_dual_mode", "切换双态视图", true, None::<&str>)?;
+        MenuItem::with_id(app, "toggle_dual_mode", "切换显示", true, None::<&str>)?;
+    let separator_main = PredefinedMenuItem::separator(app)?;
     let restore_icons_item = MenuItem::with_id(
         app,
         "restore_desktop_icons",
-        "一键还原系统桌面图标",
+        "恢复桌面图标",
         true,
         None::<&str>,
     )?;
     let reload_plugins_item =
-        MenuItem::with_id(app, "reload_plugins", "重载本地插件", true, None::<&str>)?;
-    let backup_item = MenuItem::with_id(
-        app,
-        "backup_export_import",
-        "导出或导入备份",
-        true,
-        None::<&str>,
-    )?;
+        MenuItem::with_id(app, "reload_plugins", "重载插件", true, None::<&str>)?;
+    let backup_item =
+        MenuItem::with_id(app, "backup_export_import", "数据备份", true, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
         "toggle_autostart",
@@ -443,8 +633,9 @@ fn setup_tray_icon(
     let menu = Menu::with_items(
         app,
         &[
-            &open_settings_item,
             &toggle_dual_item,
+            &open_settings_item,
+            &separator_main,
             &restore_icons_item,
             &reload_plugins_item,
             &backup_item,
@@ -460,6 +651,12 @@ fn setup_tray_icon(
         .show_menu_on_left_click(false)
         .tooltip("Deck Pane")
         .on_menu_event(move |app, event| match event.id.as_ref() {
+            "open_app_update" => {
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = commands::show_settings_window_tab(&handle, Some("about"));
+                });
+            }
             "open_settings" => {
                 // 菜单事件跑在菜单的模态消息循环里，创建 WebView2 窗口会等嵌套消息循环而死锁
                 let handle = app.clone();
@@ -470,7 +667,7 @@ fn setup_tray_icon(
             "toggle_dual_mode" => {
                 let handle = app.clone();
                 std::thread::spawn(move || {
-                    let _ = commands::toggle_drawer_window(&handle);
+                    trigger_dual_mode_toggle(&handle, false);
                 });
             }
             "restore_desktop_icons" => {
@@ -515,7 +712,7 @@ fn setup_tray_icon(
             {
                 let handle = tray.app_handle().clone();
                 std::thread::spawn(move || {
-                    let _ = commands::toggle_drawer_window(&handle);
+                    trigger_dual_mode_toggle(&handle, false);
                 });
             }
         });
@@ -525,7 +722,7 @@ fn setup_tray_icon(
     }
 
     builder.build(app)?;
-    Ok(autostart_item)
+    Ok((menu, autostart_item))
 }
 
 /// 启动整理阈值：上次异常退出可能留下大 WAL，超过 512 KB 就先整理一次
@@ -604,6 +801,10 @@ pub fn run() {
         .register_uri_scheme_protocol("tdicon", |ctx, request| {
             commands::respond_icon_protocol(ctx.app_handle(), &request)
         })
+        // 剪贴板图片只读协议：只放行 clipboard-images 内的 `<hash>.png`
+        .register_uri_scheme_protocol("tdclip", |ctx, request| {
+            commands::respond_clipboard_image_protocol(ctx.app_handle(), &request)
+        })
         .setup(|app| {
             let (paths, bootstrap_file) = resolve_runtime_paths()?;
             let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
@@ -657,16 +858,12 @@ pub fn run() {
             }
 
             let settings = commands::load_settings_from_paths(&paths).unwrap_or_default();
-            if let Some(state_ref) = app.try_state::<AppState>() {
-                if let Ok(mut guard) = state_ref.privacy.lock() {
-                    guard.set_base_timeout(settings.privacy.auto_lock_minutes);
-                }
-            }
             let notes = NotesStore::open(&paths.notes_dir, &paths.db_file)?;
             let clipboard = ClipboardDb::open(&paths.db_file)?;
             let mail_db = MailDb::open(&paths.db_file)?;
             let vault_session = VaultSession::open(&paths.vault_file, None);
-            let loaded_plugins = scan_plugin_dirs(&paths.plugin_scan_dirs());
+            let loaded_plugins =
+                scan_plugin_dirs_with_sources(&paths.plugin_scan_dirs_with_sources());
             let hit_tracker = HitRegionTracker::default();
 
             // 打开提醒存储；调度器每 30 秒查表，不再依赖内存计划表
@@ -701,13 +898,20 @@ pub fn run() {
                 loaded_plugins,
             );
             let reminder_wakeup = Arc::clone(&state.reminder_wakeup);
+            let sync_engine = Arc::clone(&state.sync);
             app.manage(state);
+            if let Some(state_ref) = app.try_state::<AppState>() {
+                commands::sync_privacy_domains(app.handle(), &state_ref, true);
+            }
             crate::reminders::scheduler::start(app.handle().clone(), reminder_wakeup);
+            sync_engine.start_background(app.handle().clone());
             if let Err(err) = ingress_runtime.reconcile(app.handle(), ingress_enabled, ingress_port)
             {
                 eprintln!("[ingress] 启动接入网关失败: {err}");
             }
             app.manage(ingress_runtime);
+            app.manage(bus::BusRuntime::new());
+            app.manage(Arc::new(ai::AiRuntime::new()));
 
             // 启动整理 + 10 分钟周期整理：都投递到后台，setup 主线程只负责发车
             {
@@ -731,13 +935,15 @@ pub fn run() {
                 let _ = shell_ops::set_autostart_enabled(true);
             }
             let autostart_active = settings.autostart || shell_ops::is_autostart_enabled();
-            let autostart_menu_item = setup_tray_icon(app.handle(), autostart_active)?;
+            let (tray_menu, autostart_menu_item) = setup_tray_icon(app.handle(), autostart_active)?;
 
             let mut handles = RuntimeHandles {
                 autostart_menu_item: Some(autostart_menu_item),
+                tray_menu: Some(tray_menu),
                 ..Default::default()
             };
             let desktop_active = Arc::clone(&handles.desktop_active);
+            let mut overlay_kind = Arc::clone(&handles.overlay_kind);
             let fg_hit_tracker = hit_tracker.clone();
             #[allow(unused_mut)]
             let mut desktop_hwnd_raw: isize = 0;
@@ -747,15 +953,20 @@ pub fn run() {
                 #[cfg(windows)]
                 if let Ok(hwnd) = desktop_win.hwnd() {
                     desktop_hwnd_raw = hwnd.0 as isize;
+                    handles.desktop_hwnd_raw = desktop_hwnd_raw;
                     if let Ok(layer) = configure_desktop_window(desktop_hwnd_raw) {
+                        overlay_kind = layer.overlay_kind_flag();
+                        handles.overlay_kind = Arc::clone(&overlay_kind);
                         apply_click_through(desktop_hwnd_raw, true);
                         handles.desktop_layer = Some(layer);
                         let wheel_app = app.handle().clone();
                         let click_app = app.handle().clone();
+                        let peek_app = app.handle().clone();
                         if let Ok(hit_hook) = start_hit_test_hook(
                             desktop_hwnd_raw,
                             hit_tracker,
                             Arc::clone(&desktop_active),
+                            Arc::clone(&overlay_kind),
                             move |delta, screen_x, screen_y| {
                                 let _ = wheel_app.emit_to(
                                     "desktop",
@@ -778,11 +989,31 @@ pub fn run() {
                                     }),
                                 );
                             },
+                            move |enter| {
+                                dual_mode::handle_card_peek_signal(&peek_app, enter);
+                            },
                         ) {
                             handles.hit_test_hook = Some(hit_hook);
                         }
                         let _ = desktop_win.show();
+                        // 显示后再次强制 TOOLWINDOW + 去 APPWINDOW + ITaskbarList::DeleteTab，抑制任务栏/切换器残留
+                        let _ = crate::win32::window_visibility::hide_from_taskbar_and_switchers(
+                            desktop_hwnd_raw,
+                        );
                         request_ensure_desktop_layer(desktop_hwnd_raw);
+                        // 按设置异步固定到全部 Windows 虚拟桌面（单窗口由 DWM 跨桌面绘制，无 ×N 消耗）
+                        if settings.show_on_all_virtual_desktops {
+                            let pin_hwnd = desktop_hwnd_raw;
+                            std::thread::spawn(move || {
+                                if let Err(err) =
+                                    crate::win32::virtual_desktop::set_window_pinned_all_desktops(
+                                        pin_hwnd, true,
+                                    )
+                                {
+                                    eprintln!("[virtual-desktop] 启动固定全桌面失败: {err}");
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -794,17 +1025,51 @@ pub fn run() {
 
             let fg_app = app.handle().clone();
             let fg_desktop_active = Arc::clone(&desktop_active);
+            let fg_overlay_kind = Arc::clone(&overlay_kind);
             if let Ok(watcher) = start_foreground_watcher(desktop_hwnd_raw, move |is_desktop| {
                 fg_desktop_active.store(is_desktop, Ordering::Release);
+                // 覆盖态下切到其他应用（排除原生右键菜单 #32768）时自动收起回到桌面层
+                if win32::desktop_overlay::DesktopOverlayKind::from_u8(
+                    fg_overlay_kind.load(Ordering::Acquire),
+                )
+                .is_active()
+                {
+                    #[cfg(windows)]
+                    let is_popup_menu = crate::win32::foreground_hook::is_popup_menu_foreground();
+                    #[cfg(not(windows))]
+                    let is_popup_menu = false;
+                    let suspended = dual_mode::is_auto_hide_suspended();
+                    if dual_mode::should_exit_overlay_on_foreground(
+                        is_desktop,
+                        is_popup_menu,
+                        suspended,
+                    ) {
+                        // 用户已主动切换到其他应用窗口，退出覆盖态时绝不能把焦点抢回旧窗口
+                        let _ = dual_mode::set_desktop_overlay_kind(
+                            &fg_app,
+                            win32::desktop_overlay::DesktopOverlayKind::None,
+                            false,
+                        );
+                    }
+                    let _ = fg_app.emit("dual-mode:foreground-changed", is_desktop);
+                    return;
+                }
                 // 统一唤醒单一穿透同步线程按实时光标与遮挡状况校准 WS_EX_TRANSPARENT，避免跨线程状态脱节
                 fg_hit_tracker.notify_sync();
                 if desktop_hwnd_raw != 0 {
                     request_ensure_desktop_layer(desktop_hwnd_raw);
                     if is_desktop {
                         // Win+D 切换桌面时系统可能异步抬升 WorkerW，80ms 后二次校准层级
+                        let overlay_guard = Arc::clone(&fg_overlay_kind);
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(80));
-                            request_ensure_desktop_layer(desktop_hwnd_raw);
+                            if !win32::desktop_overlay::DesktopOverlayKind::from_u8(
+                                overlay_guard.load(Ordering::Acquire),
+                            )
+                            .is_active()
+                            {
+                                request_ensure_desktop_layer(desktop_hwnd_raw);
+                            }
                         });
                     }
                 }
@@ -824,6 +1089,23 @@ pub fn run() {
                     Err(err) => eprintln!("[desktop-watcher] 启动桌面目录监听失败: {err}"),
                 }
             }
+            // 按需启动 Windows 原生零轮询剪贴板监听：仅当存在已启用且声明了 clipboard.read 的插件时才运行
+            {
+                let plugins_snapshot = app
+                    .state::<AppState>()
+                    .plugins
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                if should_run_clipboard_watcher(&plugins_snapshot, &settings.enabled_plugins) {
+                    match spawn_clipboard_watcher_handle(app.handle()) {
+                        Ok(clipboard_watcher) => {
+                            handles.clipboard_watcher = Some(clipboard_watcher)
+                        }
+                        Err(err) => eprintln!("[clipboard-watcher] 启动系统剪贴板监听失败: {err}"),
+                    }
+                }
+            }
             match spawn_app_hotkey_listener(app.handle(), settings.hotkeys, settings.drawer_trigger)
             {
                 Ok((hk_handle, failed)) => {
@@ -840,6 +1122,23 @@ pub fn run() {
                 start_display_change_worker(app.handle().clone(), rx);
             }
             app.manage(Mutex::new(handles));
+            // 立即用本地缓存水合托盘顶部更新提示（未跳过的新版本无需等待 10 秒检查）
+            {
+                let cached_update = updater::get_app_update_snapshot(app.handle());
+                sync_tray_update_item(app.handle(), &cached_update);
+            }
+            // 后台静默预热常驻 Shell STA 发射器与终端路径缓存，消除首次点击「打开文件夹/终端」冷启动延迟
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                shell_ops::prewarm_shell_launcher();
+            });
+            // 后台静默执行轻量存储维护（清 staging 残留、裁超量临时 AI 会话、清孤立剪贴板图片）
+            {
+                let maint_paths = app.state::<AppState>().paths.clone();
+                std::thread::spawn(move || {
+                    storage::maintenance::run_startup_maintenance(&maint_paths);
+                });
+            }
             // 启动 10 秒后低频静默检查应用更新（受 autoCheckUpdates 与 24 小时冷却期控制）
             {
                 let update_handle = app.handle().clone();
@@ -878,6 +1177,65 @@ pub fn run() {
             commands::reminder_delete,
             commands::reminder_delete_by_source,
             commands::bus_query_events,
+            commands::bus_list_capabilities,
+            commands::bus_describe_card,
+            commands::bus_call,
+            commands::bus_publish,
+            commands::bus_reply,
+            commands::bus_register_instance,
+            commands::bus_unregister_instance,
+            commands::bus_list_trace,
+            commands::ai_get_settings,
+            commands::ai_save_settings,
+            commands::ai_list_providers,
+            commands::ai_upsert_provider,
+            commands::ai_delete_provider,
+            commands::ai_test_provider,
+            commands::ai_fetch_provider_models,
+            commands::ai_list_sessions,
+            commands::ai_create_session,
+            commands::ai_get_session_messages,
+            commands::ai_get_active_turn,
+            commands::ai_delete_session,
+            commands::ai_clear_ephemeral_sessions,
+            commands::ai_clear_all_sessions,
+            commands::ai_compact_session,
+            commands::ai_handoff_new_session,
+            commands::ai_promote_session,
+            commands::ai_chat_stream,
+            commands::ai_cancel_stream,
+            commands::ai_resolve_confirm,
+            commands::ai_quick_run,
+            commands::command_bar_show,
+            commands::command_bar_hide,
+            commands::ai_rename_session,
+            commands::ai_search_sessions,
+            commands::ai_list_memories,
+            commands::ai_upsert_memory,
+            commands::ai_delete_memory,
+            commands::ai_list_presets,
+            commands::ai_upsert_preset,
+            commands::ai_delete_preset,
+            commands::ai_list_automations,
+            commands::ai_upsert_automation,
+            commands::ai_delete_automation,
+            commands::ai_list_mention_cards,
+            commands::ai_get_mcp_config_snippet,
+            commands::ai_copy_mcp_config,
+            commands::ai_list_clipboard_images,
+            commands::ai_load_clipboard_image_attachment,
+            commands::storage_scan_usage,
+            commands::storage_clean_items,
+            commands::storage_vacuum_dbs,
+            commands::storage_open_dir,
+            commands::sync_get_config,
+            commands::sync_save_config,
+            commands::sync_clear_credentials,
+            commands::sync_test_connection,
+            commands::sync_get_status,
+            commands::sync_run_now,
+            commands::sync_get_checklist,
+            commands::sync_delete_remote_card,
             commands::get_ingress_status,
             commands::rotate_ingress_token,
             commands::copy_ingress_token,
@@ -906,6 +1264,7 @@ pub fn run() {
             commands::check_plugin_updates,
             commands::save_note,
             commands::read_note,
+            commands::delete_note,
             commands::list_notes,
             commands::search_notes,
             commands::unlock_vault,
@@ -915,6 +1274,7 @@ pub fn run() {
             commands::copy_vault_secret,
             commands::copy_vault_secret_and_schedule_clear,
             commands::launch_tool,
+            commands::open_http_url,
             commands::open_folder_or_terminal,
             commands::pick_directory,
             commands::show_native_context_menu,
@@ -926,9 +1286,11 @@ pub fn run() {
             commands::privacy_lock,
             commands::privacy_unlock_with_hello,
             commands::privacy_unlock_with_master_password,
+            commands::is_auto_hide_suspended,
             commands::privacy_lock_all,
             commands::privacy_set_options,
             commands::privacy_set_timeout,
+            commands::privacy_set_protection,
             commands::set_desktop_icons_hidden,
             commands::restore_desktop_icons_if_dirty,
             commands::update_desktop_hit_rects,
@@ -937,6 +1299,9 @@ pub fn run() {
             commands::toggle_drawer,
             commands::drawer_centered,
             commands::hide_drawer,
+            commands::set_desktop_overlay,
+            commands::toggle_desktop_overlay,
+            commands::check_local_paths_exist,
             commands::get_adjacent_edges,
             commands::open_settings_window,
             commands::read_wallpaper_info,
@@ -945,13 +1310,20 @@ pub fn run() {
             commands::query_clipboard_history,
             commands::toggle_clipboard_pin,
             commands::insert_clipboard_entry,
+            commands::delete_clipboard_entry,
+            commands::delete_clipboard_entries,
+            commands::clear_clipboard_history,
+            commands::set_clipboard_limits,
             commands::sync_system_clipboard,
             commands::write_system_clipboard,
+            commands::write_system_clipboard_image,
             commands::get_system_stats,
             commands::list_desktop_shortcuts,
             commands::list_desktop_new_templates,
             commands::create_desktop_item,
             commands::open_user_desktop_folder,
+            commands::copy_items_to_desktop,
+            commands::start_desktop_file_drag,
             commands::classify_dropped_paths,
             commands::run_quick_command,
             commands::read_plugin_entry,

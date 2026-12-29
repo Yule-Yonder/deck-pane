@@ -2,8 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {
+  ArrowDownUp,
   Box,
   Check,
+  Clock,
   FilePlus,
   FolderPlus,
   Image as ImageIcon,
@@ -24,7 +26,9 @@ import {
   ORGANIZER_FLOW_SIZE_RANGE,
   ORGANIZER_GRID_PRESETS,
   ORGANIZER_GRID_SIZE_RANGE,
+  buildDesktopShortcutTooltip,
   clampOrganizerTileSize,
+  formatDesktopModifiedCompact,
   isShellNamespacePath,
   resolveFlowTileMetrics,
   resolveGridTileMetrics,
@@ -51,52 +55,59 @@ import { CardSettingsModal } from "./CardSettingsModal";
 import { ModalPortal } from "./ModalPortal";
 import {
   DEFAULT_DESKTOP_NEW_TEMPLATES,
+  copyItemsToDesktop,
   createDesktopItem,
   getSystemStats,
   launchTool,
   listDesktopNewTemplates,
   listDesktopShortcuts,
   listenDesktopShortcutsChanged,
-  listenEvent,
   openFolderOrTerminal,
   openUserDesktopFolder,
   renameLocalPath,
   resolveShortcutIconSrc,
+  startDesktopFileDrag,
 } from "../shared/ipc";
 import type { DesktopNewTemplate } from "../shared/ipc";
 import {
+  getLastNativeDragOutEndedAt,
+  isNativeDragOutActive,
   openDeckContextMenu,
   openNativeShellContextMenu,
+  setNativeDragOutActive,
   splitEditableFileName,
   validateLocalFileName,
 } from "../shared/nativeContextMenu";
+import {
+  NATIVE_DRAG_HOVER_EVENT,
+  NATIVE_FILE_DROP_EVENT,
+} from "../shared/useNativeFileDrop";
+import type {
+  NativeDragHoverDetail,
+  NativeFileDropDetail,
+} from "../shared/useNativeFileDrop";
 import type { CustomContextMenuAction } from "../shared/nativeContextMenu";
 import { selectTileElement } from "../shared/tileSelection";
 import { resolveCardPresentation } from "../shared/themeEngine";
-import { useCardPreview } from "../shared/cardPreview";
 import {
   useThemeAppearance,
   useThemeFontScale,
 } from "../shared/useThemeFontScale";
 import { CompactCommandsStrip } from "./CompactCommandsStrip";
 import { CompactTodoSticker } from "./CompactTodoSticker";
-import { queryClipboardHistory } from "../shared/ipc";
 import { runQuickCommand } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
-import { syncSystemClipboard } from "../shared/ipc";
-import { toggleClipboardPin } from "../shared/ipc";
-import { writeSystemClipboard } from "../shared/ipc";
 import { reminderAct } from "../shared/ipc";
 import { reminderDeleteBySource } from "../shared/ipc";
 import { reminderPreview } from "../shared/ipc";
-import { reminderPut } from "../shared/ipc";
+import { useCardBusHandler } from "../shared/cardBus";
+import { busPublish, reminderPut } from "../shared/ipc";
 import { reminderQuery } from "../shared/ipc";
 import { capsuleShow } from "../shared/ipc";
 import { listenRemindersUpdated } from "../shared/ipc";
 import { loadSettings } from "../shared/ipc";
 import { openSettingsWindow } from "../shared/ipc";
 import { sortTodos } from "../shared/todoSort";
-import type { ClipboardEntry } from "../shared/ipc";
 import type { ReminderView } from "../shared/ipc";
 import type { DesktopShortcut } from "../shared/ipc";
 import type { LoadedPlugin } from "../shared/ipc";
@@ -104,6 +115,7 @@ import type { QuickCommandResult } from "../shared/ipc";
 import type { QuickCommandShell } from "../shared/ipc";
 import type { CardInstance, DesktopRect, SchemaField, TodoEntry } from "../shared/types";
 import { CardShell } from "./CardShell";
+import { AiChatCard } from "./AiChatCard";
 import type { Recurrence } from "../shared/reminderTypes";
 import {
   formatRemindLabel,
@@ -119,10 +131,10 @@ const BUILTIN_NATIVE_TYPES = new Set<string>([
   "desktop-organizer",
   "todo-list",
   "reminder-board",
-  "clipboard-history",
   "quick-commands",
   "system-monitor",
   "pomodoro-timer",
+  "ai-assistant",
 ]);
 
 /**
@@ -137,27 +149,6 @@ export function isBuiltinOfficialCard(
       pluginTypeId &&
       BUILTIN_NATIVE_TYPES.has(pluginTypeId),
   );
-}
-
-/**
- * 安全订阅 Tauri IPC 事件（兼容测试环境 mock 返回 undefined）
- */
-function safeSubscribe(
-  subscribe: () => Promise<(() => void) | void> | undefined,
-  cleanups: Array<() => void>,
-) {
-  try {
-    const res = subscribe();
-    if (res && typeof res.then === "function") {
-      void res.then((unsub) => {
-        if (typeof unsub === "function") {
-          cleanups.push(unsub);
-        }
-      });
-    }
-  } catch {
-    // 忽略测试降级环境事件绑定异常
-  }
 }
 
 interface BuiltinCardProps {
@@ -176,6 +167,7 @@ interface BuiltinCardProps {
 
 type OrganizerGroupKind = "app" | "url" | "folder" | "file";
 type OrganizerTileView = "flow" | "grid";
+type OrganizerSortBy = "name" | "modified";
 
 const ORGANIZER_GROUP_META: Record<
   OrganizerGroupKind,
@@ -245,6 +237,7 @@ export function DesktopOrganizerNativeCard({
         ? cfg.hideSystemDesktopIcons
         : true;
   const tileView: OrganizerTileView = cfg.tileView === "grid" ? "grid" : "flow";
+  const sortBy: OrganizerSortBy = cfg.sortBy === "modified" ? "modified" : "name";
   const [recommending, setRecommending] = useState(false);
   const [editingBackground, setEditingBackground] = useState(false);
   const lastRefreshSeqRef = useRef(refreshSeq);
@@ -280,6 +273,11 @@ export function DesktopOrganizerNativeCard({
   const [iconBoxSize, setIconBoxSize] = useState<{ width: number; height: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [externalDragOver, setExternalDragOver] = useState(false);
+  const draggingOutRef = useRef(false);
+  const copyingInFlightRef = useRef(false);
+  const noticeTimerRef = useRef<number | null>(null);
   // 懒加载缓存的桌面「新建」模板清单（含 Windows 注册表 ShellNew 探测项）
   const newTemplatesCacheRef = useRef<DesktopNewTemplate[] | null>(null);
   // 建完即命名（对齐 Windows 原生右键新建）与自定义文件创建弹窗状态
@@ -331,13 +329,13 @@ export function DesktopOrganizerNativeCard({
     return () => window.clearTimeout(timer);
   }, [createDialog?.mode, createDialog?.mode === "rename-created" ? createDialog.path : ""]);
 
-  const updateOrganizer = (patch: Record<string, unknown>) => {
+  const updateOrganizer = useCallback((patch: Record<string, unknown>) => {
     const current = cardRef.current;
     onUpdateCardRef.current({
       ...current,
       pluginConfig: { ...current.pluginConfig, ...patch },
     });
-  };
+  }, []);
 
   const loadShortcuts = useCallback(async () => {
     setLoading(true);
@@ -518,6 +516,32 @@ export function DesktopOrganizerNativeCard({
       });
 
       if (source === "blank") {
+        if (mode === "auto") {
+          actions.push(
+            {
+              id: "desktop-sort-name",
+              label: "按名称排序",
+              shortcut: sortBy === "name" ? "当前" : undefined,
+              icon: "sort",
+              onSelect: () => {
+                if (sortBy !== "name") {
+                  updateOrganizer({ sortBy: "name" });
+                }
+              },
+            },
+            {
+              id: "desktop-sort-modified",
+              label: "按修改日期排序",
+              shortcut: sortBy === "modified" ? "当前" : undefined,
+              icon: "sort",
+              onSelect: () => {
+                if (sortBy !== "modified") {
+                  updateOrganizer({ sortBy: "modified" });
+                }
+              },
+            },
+          );
+        }
         actions.push(
           {
             id: "desktop-refresh",
@@ -555,7 +579,7 @@ export function DesktopOrganizerNativeCard({
         actions,
       });
     },
-    [ensureDesktopNewTemplates, handleQuickCreateFromTemplate, loadShortcuts],
+    [ensureDesktopNewTemplates, handleQuickCreateFromTemplate, loadShortcuts, mode, sortBy, updateOrganizer],
   );
 
   // 响应标题栏「⋯」菜单的手动刷新触发
@@ -672,6 +696,126 @@ export function DesktopOrganizerNativeCard({
     [createDialog, loadShortcuts],
   );
 
+  const showNotice = useCallback((message: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    setNoticeMsg(message);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNoticeMsg(null);
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      if (draggingOutRef.current) {
+        draggingOutRef.current = false;
+        setNativeDragOutActive(false);
+      }
+    };
+  }, []);
+
+  // 接管外部文件/目录拖入桌面卡片：自动安全复制到真实桌面（跨多卡片共享拖出状态，防并发重入与自拖出误落回）
+  useEffect(() => {
+    const handleHover = (evt: Event) => {
+      const detail = (evt as CustomEvent<NativeDragHoverDetail>).detail;
+      setExternalDragOver(
+        Boolean(detail?.cardId === card.id) &&
+          !draggingOutRef.current &&
+          !isNativeDragOutActive(),
+      );
+    };
+
+    const handleNativeDrop = (evt: Event) => {
+      const detail = (evt as CustomEvent<NativeFileDropDetail>).detail;
+      if (!detail || detail.cardId !== card.id || detail.items.length === 0) {
+        return;
+      }
+      setExternalDragOver(false);
+      if (
+        draggingOutRef.current ||
+        isNativeDragOutActive() ||
+        Date.now() - getLastNativeDragOutEndedAt() < 450
+      ) {
+        return;
+      }
+      if (copyingInFlightRef.current) {
+        showNotice("正在复制到桌面，请稍候…");
+        return;
+      }
+      const paths = detail.items.map((item) => item.path).filter(Boolean);
+      if (paths.length === 0) {
+        return;
+      }
+      copyingInFlightRef.current = true;
+      setErrorMsg(null);
+      void copyItemsToDesktop(paths)
+        .then((res) => {
+          if (!res) {
+            return;
+          }
+          if (res.copied.length > 0) {
+            void loadShortcuts();
+            showNotice(
+              res.copied.length === 1
+                ? `已复制「${res.copied[0].name}」到桌面`
+                : `已复制 ${res.copied.length} 项到桌面`,
+            );
+          }
+          if (res.failed.length > 0) {
+            setErrorMsg(res.failed[0]);
+          }
+        })
+        .catch((err) => {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+                ? err
+                : "复制文件到桌面失败",
+          );
+        })
+        .finally(() => {
+          copyingInFlightRef.current = false;
+        });
+    };
+
+    window.addEventListener(NATIVE_DRAG_HOVER_EVENT, handleHover);
+    window.addEventListener(NATIVE_FILE_DROP_EVENT, handleNativeDrop);
+    return () => {
+      window.removeEventListener(NATIVE_DRAG_HOVER_EVENT, handleHover);
+      window.removeEventListener(NATIVE_FILE_DROP_EVENT, handleNativeDrop);
+    };
+  }, [card.id, loadShortcuts, showNotice]);
+
+  // 发起 Windows 原生 OLE 拖动复制，支持将桌面文件/文件夹拖到微信、浏览器、资源管理器等外部窗口
+  const handleDragOutShortcut = useCallback(async (item: DesktopShortcut) => {
+    if (draggingOutRef.current || isNativeDragOutActive()) {
+      return;
+    }
+    draggingOutRef.current = true;
+    setNativeDragOutActive(true);
+    setErrorMsg(null);
+    try {
+      await startDesktopFileDrag(item.path);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+            ? err
+            : `拖动复制「${item.name}」失败`,
+      );
+    } finally {
+      draggingOutRef.current = false;
+      setNativeDragOutActive(false);
+    }
+  }, []);
+
   const handleOpenShortcut = async (item: DesktopShortcut, kind: OrganizerGroupKind) => {
     if (launching.current) return;
     launching.current = true;
@@ -696,8 +840,20 @@ export function DesktopOrganizerNativeCard({
   const effectiveKind: "all" | OrganizerGroupKind = lockedKind ?? activeKind;
 
   const { kindCounts, grouped, filtered } = useMemo(() => {
+    const compareByModified = (a: DesktopShortcut, b: DesktopShortcut) => {
+      const aMs = typeof a.modifiedAtMs === "number" && Number.isFinite(a.modifiedAtMs) ? a.modifiedAtMs : -1;
+      const bMs = typeof b.modifiedAtMs === "number" && Number.isFinite(b.modifiedAtMs) ? b.modifiedAtMs : -1;
+      if (bMs !== aMs) {
+        return bMs - aMs;
+      }
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    };
+
+    const sortedShortcuts =
+      sortBy === "modified" ? [...shortcuts].sort(compareByModified) : shortcuts;
+
     const counts: Record<"all" | OrganizerGroupKind, number> = {
-      all: shortcuts.length,
+      all: sortedShortcuts.length,
       app: 0,
       url: 0,
       folder: 0,
@@ -709,7 +865,7 @@ export function DesktopOrganizerNativeCard({
       folder: [],
       file: [],
     };
-    for (const item of shortcuts) {
+    for (const item of sortedShortcuts) {
       if (
         item.kind === "app" ||
         item.kind === "url" ||
@@ -723,9 +879,9 @@ export function DesktopOrganizerNativeCard({
     return {
       kindCounts: counts,
       grouped: buckets,
-      filtered: effectiveKind === "all" ? shortcuts : buckets[effectiveKind],
+      filtered: effectiveKind === "all" ? sortedShortcuts : buckets[effectiveKind],
     };
-  }, [shortcuts, effectiveKind]);
+  }, [shortcuts, effectiveKind, sortBy]);
 
   const order: OrganizerGroupKind[] = ["app", "url", "folder", "file"];
   const appearance = useThemeAppearance();
@@ -802,12 +958,8 @@ export function DesktopOrganizerNativeCard({
     const visual = resolveShortcutTileVisual(item);
     // 图标走 tdicon 协议按需加载（旧数据/单测回退内联 data URL），避免 base64 常驻内存
     const iconSrc = resolveShortcutIconSrc(item);
-    const shapeClass =
-      visual.shape === "folder"
-        ? "td-metro-tile-folder"
-        : visual.shape === "file"
-          ? "td-metro-tile-file"
-          : "";
+    // 文件夹磁贴与镜像卡片保持一致，不挂载顶部短横线装饰类
+    const shapeClass = visual.shape === "file" ? "td-metro-tile-file" : "";
 
     const tileStyle: CSSProperties =
       tileView === "grid"
@@ -830,14 +982,18 @@ export function DesktopOrganizerNativeCard({
     } as CSSProperties;
 
     const isSystemApp = item.scope === "system" || isShellNamespacePath(item.path);
-    const tileTooltip = isSystemApp
-      ? `系统应用 · ${item.name}（${singleClickOpen ? "单击打开" : "双击打开"}）`
-      : `${item.path}（${singleClickOpen ? "单击打开" : "双击打开"}）`;
+    const canDragOut = !isSystemApp && !(custom && boardEditing) && !orbit;
+    const tileTooltip = buildDesktopShortcutTooltip(item, visual, singleClickOpen);
+    const compactModified = formatDesktopModifiedCompact(item.modifiedAtMs);
+    const flowMetaText = compactModified
+      ? `${visual.metaText} · ${compactModified}`
+      : visual.metaText;
 
     return (
       <button
         key={`${kind}-${item.path}`}
         type="button"
+        draggable={canDragOut}
         data-selectable-tile="true"
         data-metro-kind={kind}
         data-metro-tone={visual.tone}
@@ -845,6 +1001,15 @@ export function DesktopOrganizerNativeCard({
         data-metro-size={String(metrics.minWidth)}
         style={isIconOnly && !custom && !orbit ? iconOnlyTileStyle : tileStyle}
         title={tileTooltip}
+        onDragStart={
+          canDragOut
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void handleDragOutShortcut(item);
+              }
+            : undefined
+        }
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -919,6 +1084,8 @@ export function DesktopOrganizerNativeCard({
             title: item.name,
             iconDataUrl: item.iconDataUrl,
             iconCacheKey: item.iconCacheKey,
+            modifiedAtMs: item.modifiedAtMs,
+            sizeBytes: item.sizeBytes,
             shiftKey: e.shiftKey,
             onRenamed: (res) => {
               const currentLayout = readOrganizerLayout(
@@ -1116,9 +1283,9 @@ export function DesktopOrganizerNativeCard({
               >
                 <span
                   style={{ fontSize: `${flowMetrics.metaSize}px` }}
-                  className="truncate td-metro-meta"
+                  className="truncate tabular-nums td-metro-meta"
                 >
-                  {visual.metaText}
+                  {flowMetaText}
                 </span>
                 <span
                   data-td-tile-badge="true"
@@ -1337,6 +1504,46 @@ export function DesktopOrganizerNativeCard({
           </div>
         )}
 
+        {mode === "auto" && (
+          <div className="space-y-1.5">
+            <span className="block text-[0.6875rem] font-semibold text-[var(--td-text-primary)]">
+              排序方式
+            </span>
+            <div
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl td-surface-hover"
+              role="group"
+              aria-label="排序方式"
+            >
+              <button
+                type="button"
+                data-testid="organizer-sort-name"
+                aria-pressed={sortBy === "name"}
+                data-active={sortBy === "name" ? "true" : "false"}
+                onClick={() => {
+                  if (sortBy !== "name") updateOrganizer({ sortBy: "name" });
+                }}
+                className="td-surface-tab flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+              >
+                <ArrowDownUp size={13} />
+                <span>按名称</span>
+              </button>
+              <button
+                type="button"
+                data-testid="organizer-sort-modified"
+                aria-pressed={sortBy === "modified"}
+                data-active={sortBy === "modified" ? "true" : "false"}
+                onClick={() => {
+                  if (sortBy !== "modified") updateOrganizer({ sortBy: "modified" });
+                }}
+                className="td-surface-tab flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[0.6875rem] font-medium cursor-pointer"
+              >
+                <Clock size={13} />
+                <span>按修改日期</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <span className="block text-[0.6875rem] font-semibold text-[var(--td-text-primary)]">
             图标尺寸
@@ -1400,8 +1607,11 @@ export function DesktopOrganizerNativeCard({
   return (
     <div
       ref={container}
-      className={`relative h-full flex flex-col gap-1.5 ${orbit ? "organizer-3d" : "min-h-0"}`}
+      className={`relative h-full flex flex-col gap-1.5 ${orbit ? "organizer-3d" : "min-h-0"} ${
+        externalDragOver ? "ring-2 ring-[var(--td-accent)] rounded-xl" : ""
+      }`}
       data-organizer-custom={custom}
+      data-external-drag-over={externalDragOver ? "true" : undefined}
       onContextMenu={(e) => {
         const targetEl = e.target as HTMLElement | null;
         if (
@@ -1629,6 +1839,33 @@ export function DesktopOrganizerNativeCard({
         </div>
       )}
 
+      {externalDragOver && (
+        <div
+          data-testid="organizer-drop-copy-hint"
+          className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex items-center justify-center rounded-xl border td-border-soft td-modal-surface px-3 py-1.5 text-[0.6875rem] font-semibold text-[var(--td-accent)] shadow-lg"
+        >
+          松开以复制到桌面
+        </div>
+      )}
+
+      {noticeMsg && (
+        <div
+          role="status"
+          data-testid="organizer-copy-notice"
+          className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl td-surface-item border td-border-soft text-[var(--td-text-primary)] text-[0.625rem] shrink-0"
+        >
+          <span className="truncate">{noticeMsg}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeMsg(null)}
+            className="px-1 leading-none text-[var(--td-text-muted)]"
+            aria-label="关闭提示"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 text-[0.625rem] shrink-0">
           <span role="alert" title={errorMsg} className="truncate">{errorMsg}</span>
@@ -1818,7 +2055,6 @@ function TodoListNativeCard({
   compactVariant?: boolean;
   initialTabOverride?: "once" | "recurring" | "calendar";
 }) {
-  const { embedded: isCardPreview } = useCardPreview();
   const cfg = card.pluginConfig ?? {};
   const todos: TodoEntry[] = Array.isArray(cfg.todos)
     ? (cfg.todos as TodoEntry[])
@@ -1829,7 +2065,7 @@ function TodoListNativeCard({
       ? (cfg.defaultPriority as TodoEntry["priority"])
       : "medium";
 
-  // 卡级设置：默认 Tab 与默认筛选只在挂载时生效（「默认值」语义，不跟随设置实时改）；
+  // 卡级设置：默认 Tab / 默认筛选取卡片配置，设置项变化时通过下方 effect 同步到当前卡片；
   const defaultTab: "once" | "recurring" | "calendar" =
     initialTabOverride ??
     (cfg.defaultTab === "recurring"
@@ -1837,14 +2073,34 @@ function TodoListNativeCard({
       : cfg.defaultTab === "calendar"
         ? "calendar"
         : "once");
-  // 卡栈缩略/hover 只读预览默认展示「全部」待办，避免用户的已完成条目在静态缩略里完全不可见
-  const defaultFilter: TodoFilter =
-    isCardPreview || cfg.defaultFilter === "all" ? "all" : "active";
+  // 新主题（卡栈缩略/hover 放大预览）同样遵循用户的「默认筛选」设置：
+  // 未设置为 active 时隐藏已完成条目，设置为 all 时才展示全部（不再强制预览显示全部）。
+  const defaultFilter: TodoFilter = cfg.defaultFilter === "all" ? "all" : "active";
 
   const [filter, setFilter] = useState<TodoFilter>(defaultFilter);
   const [tab, setTab] = useState<"once" | "recurring" | "calendar">(defaultTab);
+
+  useCardBusHandler({
+    cardId: card.id,
+    typeId: "todo-list",
+    title: card.title,
+    handlers: {
+      "todo.focus_tab": (params) => {
+        const nextTab = params.tab;
+        if (nextTab === "once" || nextTab === "recurring" || nextTab === "calendar") {
+          setTab(nextTab);
+          return { tab: nextTab };
+        }
+        throw new Error("tab 仅支持 once / recurring / calendar");
+      },
+    },
+  });
   const [editorOpen, setEditorOpen] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; recurrence: Recurrence } | null>(null);
+  const [editing, setEditing] = useState<{
+    id: string;
+    text: string;
+    recurrence: Recurrence;
+  } | null>(null);
   const [draftPriority, setDraftPriority] =
     useState<TodoEntry["priority"]>(defaultPriority);
   const [draftText, setDraftText] = useState("");
@@ -1854,6 +2110,16 @@ function TodoListNativeCard({
   useEffect(() => {
     setDraftPriority(defaultPriority);
   }, [defaultPriority]);
+
+  // 默认 Tab / 默认筛选是“设置项即改即生效”的默认值：仅在配置里的默认值真的变化时同步到当前卡片，
+  // 用户手动切换 Tab / 筛选后，其他设置（或待办数据）变化不会把视图重置回默认值。
+  useEffect(() => {
+    setTab(defaultTab);
+  }, [defaultTab]);
+
+  useEffect(() => {
+    setFilter(defaultFilter);
+  }, [defaultFilter]);
 
   const updateTodos = (nextTodos: TodoEntry[]) => {
     onUpdateCard({
@@ -2326,12 +2592,21 @@ function TodoListNativeCard({
                     onEdit={() =>
                       setEditing({
                         id: item.id,
+                        text: item.text,
                         recurrence: item.recurrence as Recurrence,
                       })
                     }
                     onDelete={() => deleteRecurring(item)}
                   >
                     <div
+                      title="双击编辑"
+                      onDoubleClick={() =>
+                        setEditing({
+                          id: item.id,
+                          text: item.text,
+                          recurrence: item.recurrence as Recurrence,
+                        })
+                      }
                       style={
                         doneToday
                           ? {
@@ -2341,7 +2616,7 @@ function TodoListNativeCard({
                             }
                           : undefined
                       }
-                      className={`text-[0.6875rem] break-words ${
+                      className={`text-[0.6875rem] break-words cursor-text ${
                         doneToday
                           ? "line-through opacity-65 text-[var(--td-text-muted)]"
                           : "text-[var(--td-text-primary)]"
@@ -2352,10 +2627,11 @@ function TodoListNativeCard({
                     <button
                       type="button"
                       data-testid={`todo-edit-recurring-${item.id}`}
-                      title="点击修改周期规则"
+                      title="点击编辑标题与周期规则"
                       onClick={() =>
                         setEditing({
                           id: item.id,
+                          text: item.text,
                           recurrence: item.recurrence as Recurrence,
                         })
                       }
@@ -2472,15 +2748,25 @@ function TodoListNativeCard({
       {tab === "recurring" && (editorOpen || editing ? (
         <div className="shrink-0">
           <RecurrenceEditor
+            key={editing?.id ?? "new"}
             initial={editing?.recurrence}
+            initialTitle={editing ? editing.text : draftText.trim()}
             onCancel={() => {
               setEditing(null);
               setEditorOpen(false);
             }}
-            onCommit={(recurrence) => {
+            onCommit={(recurrence, nextTitle) => {
               if (editing) {
                 updateTodos(
-                  todos.map((t) => (t.id === editing.id ? { ...t, recurrence } : t)),
+                  todos.map((t) =>
+                    t.id === editing.id
+                      ? {
+                          ...t,
+                          text: nextTitle ?? t.text,
+                          recurrence,
+                        }
+                      : t,
+                  ),
                 );
                 setEditing(null);
                 return;
@@ -2489,7 +2775,7 @@ function TodoListNativeCard({
                 ...todos,
                 {
                   id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                  text: draftText.trim() || "新周期提醒",
+                  text: nextTitle ?? (draftText.trim() || "新周期提醒"),
                   done: false,
                   priority: draftPriority,
                   kind: "recurring",
@@ -2532,182 +2818,6 @@ function ReminderBoardNativeCard({
       card={card}
       onOpenSettings={() => void openSettingsWindow("reminders")}
     />
-  );
-}
-function ClipboardHistoryNativeCard() {
-  const [activeKind, setActiveKind] = useState<"all" | "text" | "image" | "link">(
-    "all",
-  );
-  const [keyword, setKeyword] = useState("");
-  const [items, setItems] = useState<ClipboardEntry[]>([]);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const filterRef = useRef({ activeKind, keyword });
-  filterRef.current = { activeKind, keyword };
-
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => setToastMsg(null), 1200);
-  }, []);
-
-  const refresh = useCallback(
-    async (syncFirst: boolean, kindOverride?: string, kwOverride?: string) => {
-      try {
-        if (syncFirst) {
-          await syncSystemClipboard().catch(() => false);
-        }
-        const kind = kindOverride ?? filterRef.current.activeKind;
-        const kw = kwOverride ?? filterRef.current.keyword;
-        const list = await queryClipboardHistory(kind, kw);
-        setItems(Array.isArray(list) ? list : []);
-      } catch {
-        setItems([]);
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    void refresh(true, activeKind, keyword);
-  }, [activeKind, keyword, refresh]);
-
-  useEffect(() => {
-    const cleanups: Array<() => void> = [];
-    const onVisible = () => {
-      if (!document.hidden) {
-        void refresh(true);
-      }
-    };
-    window.addEventListener("focus", onVisible);
-    document.addEventListener("visibilitychange", onVisible);
-    safeSubscribe(
-      () =>
-        listenEvent("state:clipboard-updated", () => {
-          void refresh(false);
-        }),
-      cleanups,
-    );
-    safeSubscribe(
-      () =>
-        listenEvent("drawer:shown", () => {
-          void refresh(true);
-        }),
-      cleanups,
-    );
-    return () => {
-      window.removeEventListener("focus", onVisible);
-      document.removeEventListener("visibilitychange", onVisible);
-      cleanups.forEach((fn) => fn());
-    };
-  }, [refresh]);
-
-  const kindLabel = (kind: string) => {
-    if (kind === "image") return "图片";
-    if (kind === "link") return "链接";
-    return "文本";
-  };
-
-  return (
-    <div className="relative h-full flex flex-col gap-1.5 min-h-0">
-      <div className="flex items-center gap-1 shrink-0">
-        <input
-          type="text"
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-          placeholder="搜索剪贴板历史..."
-          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
-        />
-        <button
-          type="button"
-          title="同步系统剪贴板"
-          onClick={() => void refresh(true)}
-          className="td-surface-tab px-2 py-1 rounded-lg text-[0.6875rem] shrink-0"
-        >
-          同步
-        </button>
-      </div>
-
-      <div className="flex gap-1 shrink-0">
-        {(
-          [
-            { id: "all", label: "全部" },
-            { id: "text", label: "文本" },
-            { id: "image", label: "图片" },
-            { id: "link", label: "链接" },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            data-active={activeKind === tab.id ? "true" : "false"}
-            onClick={() => setActiveKind(tab.id)}
-            className="td-surface-tab flex-1 py-1 px-1.5 rounded-lg text-[0.6875rem]"
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
-        {items.length === 0 ? (
-          <div className="h-full min-h-[80px] flex items-center justify-center text-center text-[0.6875rem] text-[var(--td-text-muted)] px-3">
-            暂无匹配的剪贴板记录（自动跳过保险箱敏感凭据）
-          </div>
-        ) : (
-          items.map((entry) => {
-            const entryRgb =
-              entry.kind === "image"
-                ? METRO_TONE_RGB["file-media"]
-                : entry.kind === "link"
-                  ? METRO_TONE_RGB.url
-                  : METRO_TONE_RGB["file-doc"];
-            return (
-              <div
-                key={entry.id}
-                style={{ "--tile-rgb": entryRgb } as CSSProperties}
-                onClick={() => {
-                  void writeSystemClipboard(entry.content)
-                    .then(() => showToast("已复制到剪贴板"))
-                    .catch(() => showToast("复制失败"));
-                }}
-                className="flex items-start gap-1.5 px-2 py-1.5 rounded-lg td-surface-row td-row-pressable cursor-pointer"
-              >
-                <div className="flex-1 min-w-0">
-                  <div className="text-[0.6875rem] leading-snug break-all line-clamp-2">
-                    {entry.content || entry.imagePath || ""}
-                  </div>
-                  <div className="mt-0.5 text-[0.625rem] text-[var(--td-text-muted)]">
-                    {kindLabel(entry.kind)}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  title={entry.pinned ? "取消星标" : "星标置顶"}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void toggleClipboardPin(entry.id)
-                      .then(() => refresh(false))
-                      .catch(() => showToast("置顶失败"));
-                  }}
-                  className={`text-xs px-1 leading-none ${
-                    entry.pinned
-                      ? "text-amber-500"
-                      : "text-[var(--td-text-muted)] hover:text-amber-500"
-                  }`}
-                >
-                  {entry.pinned ? "★" : "☆"}
-                </button>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {toastMsg && (
-        <div className="absolute right-1 bottom-1 px-2.5 py-0.5 rounded-full bg-[var(--td-accent)] text-white text-[0.625rem] shadow pointer-events-none">
-          {toastMsg}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -2931,7 +3041,7 @@ function QuickCommandsNativeCard({
           onChange={(e) => saveShell(resolveQuickShell(e.target.value))}
           title="执行终端"
           aria-label="执行终端"
-          className="shrink-0 px-1 py-1 rounded-lg border td-border-soft td-surface-item text-[0.625rem] text-[var(--td-text-primary)] outline-none cursor-pointer"
+          className="shrink-0 px-1.5 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] font-medium text-[var(--td-text-primary)] outline-none cursor-pointer"
         >
           {QUICK_SHELL_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -2947,12 +3057,12 @@ function QuickCommandsNativeCard({
             if (e.key === "Enter") addCommand();
           }}
           placeholder="输入新命令（如 git status -s）..."
-          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-[0.6875rem] font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border td-border-soft td-surface-item text-xs font-mono text-[var(--td-text-primary)] placeholder:text-[var(--td-text-muted)] outline-none focus:border-[var(--td-accent)]"
         />
         <button
           type="button"
           onClick={addCommand}
-          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.625rem] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
+          className="px-2.5 py-1 rounded-lg bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium shrink-0 hover:brightness-110 active:scale-[0.98] transition"
         >
           添加
         </button>
@@ -2976,7 +3086,7 @@ function QuickCommandsNativeCard({
                 }}
                 placeholder="显示名称"
                 aria-label="显示名称"
-                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent text-[0.6875rem] font-semibold text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+                className="w-full px-1.5 py-0.5 rounded border td-border-soft bg-transparent text-xs font-semibold text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
               />
               <input
                 value={draftCommand}
@@ -2988,7 +3098,7 @@ function QuickCommandsNativeCard({
                 }}
                 placeholder="要执行的命令"
                 aria-label="命令"
-                className="w-full px-1 py-0.5 rounded border td-border-soft bg-transparent font-mono text-[0.625rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
+                className="w-full px-1.5 py-0.5 rounded border td-border-soft bg-transparent font-mono text-[0.6875rem] text-[var(--td-text-primary)] outline-none focus:border-[var(--td-accent)]"
               />
               <div className="flex items-center gap-1">
                 <select
@@ -2997,7 +3107,7 @@ function QuickCommandsNativeCard({
                     setDraftShell(e.target.value as QuickCommandShell | "")
                   }
                   aria-label="命令终端"
-                  className="flex-1 min-w-0 px-1 py-0.5 rounded border td-border-soft td-surface-item text-[0.625rem] text-[var(--td-text-primary)] outline-none"
+                  className="flex-1 min-w-0 px-1.5 py-0.5 rounded border td-border-soft td-surface-item text-[0.6875rem] text-[var(--td-text-primary)] outline-none"
                 >
                   <option value="">
                     跟随卡片（{QUICK_SHELL_BADGE[shell]}）
@@ -3011,14 +3121,14 @@ function QuickCommandsNativeCard({
                 <button
                   type="button"
                   onClick={() => saveEdit(item.id)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 active:scale-[0.98] transition"
                 >
                   保存
                 </button>
                 <button
                   type="button"
                   onClick={cancelEdit}
-                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem]"
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.6875rem] font-medium"
                 >
                   取消
                 </button>
@@ -3036,18 +3146,18 @@ function QuickCommandsNativeCard({
                 onClick={() => startEdit(item)}
                 className="flex-1 min-w-0 text-left"
               >
-                <div className="flex items-center gap-1 min-w-0">
-                  <span className="text-[0.6875rem] font-semibold truncate">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-semibold truncate">
                     {item.label || item.command}
                   </span>
                   <span
                     title={`终端：${effectiveQuickShell(item, shell)}`}
-                    className="shrink-0 px-1 rounded border td-border-soft text-[0.5625rem] leading-3 text-[var(--td-text-muted)]"
+                    className="shrink-0 px-1.5 py-0.5 rounded td-surface-hover text-[0.625rem] leading-none font-medium text-[var(--td-text-secondary)]"
                   >
                     {QUICK_SHELL_BADGE[effectiveQuickShell(item, shell)]}
                   </span>
                 </div>
-                <div className="text-[0.625rem] font-mono text-[var(--td-text-muted)] truncate">
+                <div className="text-[0.6875rem] font-mono text-[var(--td-text-secondary)] truncate">
                   {item.command}
                 </div>
               </button>
@@ -3056,7 +3166,7 @@ function QuickCommandsNativeCard({
                   type="button"
                   title="在交互终端中打开运行（默认）"
                   onClick={() => void runItem(item, false)}
-                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.625rem] hover:brightness-110 active:scale-[0.98] transition"
+                  className="px-2 py-0.5 rounded-md bg-[var(--td-accent)] text-white text-[0.6875rem] font-medium hover:brightness-110 active:scale-[0.98] transition"
                 >
                   终端运行
                 </button>
@@ -3065,7 +3175,7 @@ function QuickCommandsNativeCard({
                   title="无黑框静默执行并截取末尾 20 行输出"
                   disabled={runningId === item.id}
                   onClick={() => void runItem(item, true)}
-                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem] disabled:opacity-60"
+                  className="px-2 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.6875rem] font-medium disabled:opacity-60"
                 >
                   {runningId === item.id ? "执行中" : "静默运行"}
                 </button>
@@ -3075,7 +3185,7 @@ function QuickCommandsNativeCard({
                   onClick={() =>
                     saveCommands(commands.filter((c) => c.id !== item.id))
                   }
-                  className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.625rem] hover:text-rose-500"
+                  className="px-1.5 py-0.5 rounded-md border td-border-soft td-surface-item text-[0.6875rem] font-medium hover:text-rose-500"
                 >
                   ×
                 </button>
@@ -3086,7 +3196,7 @@ function QuickCommandsNativeCard({
       </div>
 
       {output && (
-        <div className="max-h-24 overflow-y-auto px-2 py-1.5 rounded-lg bg-slate-900/90 text-slate-200 font-mono text-[0.625rem] leading-snug whitespace-pre-wrap break-all shrink-0">
+        <div className="max-h-24 overflow-y-auto px-2 py-1.5 rounded-lg bg-slate-900/90 text-slate-200 font-mono text-[0.6875rem] leading-snug whitespace-pre-wrap break-all shrink-0">
           <div className="flex justify-between text-slate-400 mb-0.5">
             <span>{output.title}</span>
             <span>exit: {output.exitCode}</span>
@@ -3277,6 +3387,15 @@ function PomodoroTimerNativeCard({
               completedCount: prevDone + 1,
             },
           });
+          try {
+            void busPublish({
+              topic: "pomodoro.finished",
+              source: { kind: "card", id: latest.id, name: latest.title },
+              payload: { cardId: latest.id, phase: "focus", completedCount: prevDone + 1 },
+            });
+          } catch {
+            // 兼容未 mock 总线的测试环境
+          }
           setPhase("break");
           return breakSec;
         }
@@ -3286,6 +3405,66 @@ function PomodoroTimerNativeCard({
     }, 1000);
     return () => window.clearInterval(id);
   }, [breakSec, focusSec, phase, running]);
+
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const remainingRef = useRef(remainingSec);
+  remainingRef.current = remainingSec;
+  const runningRef = useRef(running);
+  runningRef.current = running;
+
+  useCardBusHandler({
+    cardId: card.id,
+    typeId: "pomodoro-timer",
+    title: card.title,
+    handlers: {
+      "pomodoro.status": () => ({
+        cardId: card.id,
+        phase: phaseRef.current,
+        running: runningRef.current,
+        remainingSec: remainingRef.current,
+        completedCount,
+      }),
+      "pomodoro.start": (params) => {
+        const nextPhase =
+          params.phase === "focus" || params.phase === "break"
+            ? params.phase
+            : phaseRef.current;
+        if (nextPhase !== phaseRef.current) {
+          setPhase(nextPhase);
+          setRemainingSec(nextPhase === "focus" ? focusSec : breakSec);
+        }
+        if (typeof params.minutes === "number" && Number.isFinite(params.minutes) && params.minutes > 0) {
+          setRemainingSec(Math.round(params.minutes) * 60);
+        }
+        setRunning(true);
+        return { phase: nextPhase, running: true };
+      },
+      "pomodoro.pause": () => {
+        setRunning(false);
+        return { phase: phaseRef.current, running: false, remainingSec: remainingRef.current };
+      },
+      "pomodoro.reset": () => {
+        setRunning(false);
+        const nextSec = phaseRef.current === "focus" ? focusSec : breakSec;
+        setRemainingSec(nextSec);
+        return { phase: phaseRef.current, running: false, remainingSec: nextSec };
+      },
+      "pomodoro.switch_mode": (params) => {
+        const targetPhase =
+          params.phase === "focus" || params.phase === "break"
+            ? params.phase
+            : phaseRef.current === "focus"
+              ? "break"
+              : "focus";
+        setRunning(false);
+        setPhase(targetPhase);
+        const nextSec = targetPhase === "focus" ? focusSec : breakSec;
+        setRemainingSec(nextSec);
+        return { phase: targetPhase, running: false, remainingSec: nextSec };
+      },
+    },
+  });
 
   const total = phase === "focus" ? focusSec : breakSec;
   const circumference = 2 * Math.PI * 52;
@@ -3457,8 +3636,6 @@ export function BuiltinPluginCard({
         );
       case "reminder-board":
         return <ReminderBoardNativeCard card={card} />;
-      case "clipboard-history":
-        return <ClipboardHistoryNativeCard />;
       case "quick-commands":
         return (
           <QuickCommandsNativeCard
@@ -3472,6 +3649,12 @@ export function BuiltinPluginCard({
       case "pomodoro-timer":
         return (
           <PomodoroTimerNativeCard card={card} onUpdateCard={onUpdateCard} />
+        );
+      case "ai-assistant":
+        return (
+          <AiChatCard
+            onOpenSettings={() => void openSettingsWindow("ai")}
+          />
         );
       default:
         return null;

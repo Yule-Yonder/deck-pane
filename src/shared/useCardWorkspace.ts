@@ -24,6 +24,12 @@ import { desktopRectsOverlap } from "./layoutEngine";
 import { findEmptyDesktopSlot, type SafeInsets, type SlotBounds } from "./layoutEngine";
 import { switchViewportLayout } from "./responsiveLayout";
 import {
+  formatLegacyViewportKey,
+  formatViewportProfileKey,
+  resolveElasticViewportLayout,
+  type ViewportMetrics,
+} from "./elasticCardLayout";
+import {
   arrangeThemeRecommendedLayout,
   findCrossPageSlot,
   MAX_DESKTOP_PAGES,
@@ -93,8 +99,7 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
 
   const toolsRows = Math.min(12, Math.max(8, Math.floor(frame.rows * 0.5)));
   const notesRows = Math.max(6, Math.min(8, frame.rows - toolsRows));
-  const todoRows = Math.min(10, Math.max(8, Math.floor(frame.rows * 0.42)));
-  const clipRows = Math.max(6, Math.min(8, frame.rows - todoRows));
+  const todoRows = Math.min(12, Math.max(8, Math.floor(frame.rows * 0.5)));
 
   const toRect = (
     col: number,
@@ -154,16 +159,6 @@ export function buildStarterTemplates(vp: { width: number; height: number }) {
       hiddenInDrawer: false,
       drawerOrder: 3,
       preferredLayout: toRect(rightStartCol, toolsRows, colSpanStd, notesRows),
-    },
-    {
-      id: "starter-clipboard",
-      kind: "plugin" as const,
-      title: "剪贴板历史",
-      pluginTypeId: "clipboard-history",
-      pluginConfig: { maxText: 200, maxImages: 30 },
-      hiddenInDrawer: false,
-      drawerOrder: 4,
-      preferredLayout: toRect(col2StartCol, todoRows, colSpanStd, clipRows),
     },
   ];
 }
@@ -356,6 +351,8 @@ export function useCardWorkspace({
   );
 
   const cardsRef = useRef<CardInstance[]>(cards);
+  const settingsRef = useRef<DockSettings>(settings);
+  settingsRef.current = settings;
   const viewportChangeSeq = useRef(0);
   cardsRef.current = cards;
   const layoutHistoryRef = useRef<LayoutHistoryEntry[]>(layoutHistory);
@@ -680,7 +677,7 @@ export function useCardWorkspace({
     [enableLayoutHistory],
   );
 
-  const handleViewportChange = useCallback((source: { width: number; height: number }, target: { width: number; height: number }, reflowPage?: number) => {
+  const handleViewportChange = useCallback((source: ViewportMetrics, target: ViewportMetrics, reflowPage?: number) => {
     if (cardsRef.current.length === 0) return false;
     let previous = cardsRef.current;
     let sourcePane: number | undefined;
@@ -690,7 +687,12 @@ export function useCardWorkspace({
         if (stored > 0 && stored < source.width) sourcePane = stored;
       }
     } catch { /* 使用整理卡几何信息 */ }
-    let next = switchViewportLayout(previous, source, target, sourcePane, reflowPage);
+    const isElastic = settingsRef.current.desktopLayoutMode === "elastic";
+    const computeNext = (base: CardInstance[]) =>
+      isElastic
+        ? resolveElasticViewportLayout(base, source, target, sourcePane, reflowPage)
+        : switchViewportLayout(base, source, target, sourcePane, reflowPage);
+    let next = computeNext(previous);
     if (!next) {
       setViewportError("当前屏幕空间不足，无法安全调整布局；原有卡片和布局已保留。");
       return false;
@@ -710,14 +712,19 @@ export function useCardWorkspace({
             if (attempt >= 2 || !String(error).includes("卡片列表已变化")) throw error;
             previous = await loadCards();
             if (sequence !== viewportChangeSeq.current) return;
-            next = switchViewportLayout(previous, source, target, sourcePane, reflowPage);
+            next = computeNext(previous);
             if (!next) throw new Error("当前屏幕空间不足");
             cardsRef.current = next;
             setCards(next);
           }
         }
         if (sequence === viewportChangeSeq.current) {
-          try { window.localStorage.setItem("td_active_viewport_v1", `${Math.round(target.width)}x${Math.round(target.height)}`); } catch { /* 存储不可用时保留现有布局数据 */ }
+          try {
+            const activeKey = isElastic
+              ? formatViewportProfileKey(target)
+              : formatLegacyViewportKey(target);
+            window.localStorage.setItem("td_active_viewport_v1", activeKey);
+          } catch { /* 存储不可用时保留现有布局数据 */ }
           if (reflowPage !== undefined) commitHistorySnapshot(previous, next!, "compact_bento");
         }
       } catch {
@@ -1287,6 +1294,10 @@ export function useCardWorkspace({
     (draft: CardTemplateDraft, slotBounds?: SlotBounds) => {
       let vp = getViewportSizeRef.current();
       const prev = cardsRef.current;
+      // 已废弃卡片二次防线：禁止通过任何入口新建 folder_mirror（既有实例仍保留兼容）
+      if (draft.kind === "folder_mirror") {
+        return false;
+      }
       // 唯一卡片二次防线：即使绕过画廊也不允许出现第二张（隐藏卡片同样计入）
       if (isDuplicateUniqueCard(prev, draft)) {
         return;

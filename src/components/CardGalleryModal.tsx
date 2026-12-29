@@ -1,6 +1,9 @@
 // 新建卡片画廊弹窗：核心卡片与扩展卡片（内置扩展 + 插件扩展）选择
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CORE_CARD_TEMPLATES, isDuplicateUniqueCard } from "../shared/cardTemplates";
+import { isActiveBusContract, isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
+import { syncGetStatus } from "../shared/syncIpc";
+import { BusBadge } from "./BusBadge";
 import type { BuiltinCardTemplate } from "../shared/cardTemplates";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { CardInstance } from "../shared/types";
@@ -45,6 +48,30 @@ export function CardGalleryModal({
 }: Props) {
   const [customTitle, setCustomTitle] = useState("");
   const [creationError, setCreationError] = useState(false);
+  const [stagedCardCount, setStagedCardCount] = useState(0);
+  const busTypeIds = useBusTypeIds(open, plugins);
+
+  // 画廊打开时轻量查询缺失插件的云端卡片数；失败或预览环境降级时静默忽略
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    let cancelled = false;
+    setStagedCardCount((prev) => (prev === 0 ? prev : 0));
+    void syncGetStatus()
+      .then((status) => {
+        if (cancelled) return;
+        const staged = Array.isArray(status?.stagedCards) ? status.stagedCards : [];
+        // 无暂存卡片时不触发额外状态更新，避免干扰已有关闭/打开流程
+        if (staged.length > 0) {
+          setStagedCardCount(staged.length);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) {
     return null;
@@ -107,6 +134,29 @@ export function CardGalleryModal({
           </button>
         </div>
 
+        {stagedCardCount > 0 && (
+          <div
+            data-testid="gallery-staged-sync-banner"
+            className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 border td-border-soft td-surface-item"
+          >
+            <span className="text-xs text-[var(--td-text-primary)]">
+              云端有 {stagedCardCount} 张卡片需要安装对应插件
+            </span>
+            <button
+              type="button"
+              data-testid="gallery-staged-sync-link"
+              onClick={() => {
+                void import("../shared/ipc")
+                  .then((mod) => mod.openSettingsWindow("sync"))
+                  .catch(() => {});
+              }}
+              className="px-2.5 py-1 rounded-lg td-surface-hover border td-border-soft text-[0.6875rem] text-[var(--td-text-primary)] shrink-0"
+            >
+              前往云同步
+            </button>
+          </div>
+        )}
+
         <input
           type="text"
           value={customTitle}
@@ -121,7 +171,7 @@ export function CardGalleryModal({
             <div className="min-w-0">
               <div className="text-xs font-semibold">推荐初始卡片组</div>
               <div className="text-[0.625rem] text-[var(--td-text-muted)]">
-                开发工具、桌面整理、随笔速记、Todo 与剪贴板（14px 非等高紧凑排布）
+                开发工具、桌面整理、随笔速记与 Todo（14px 非等高紧凑排布）
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -141,7 +191,7 @@ export function CardGalleryModal({
             核心卡片
           </div>
           <div className="grid grid-cols-2 gap-2.5">
-            {CORE_CARD_TEMPLATES.map((tpl) => {
+            {CORE_CARD_TEMPLATES.filter((tpl) => !tpl.deprecated).map((tpl) => {
               const added = isAdded({ kind: tpl.kind, unique: tpl.unique });
               return (
                 <button
@@ -156,6 +206,7 @@ export function CardGalleryModal({
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
                     <span>{tpl.icon}</span>
                     <span>{tpl.title}</span>
+                    {busTypeIds.has(tpl.kind) && <BusBadge size="sm" />}
                     {added && (
                       <span className="ml-auto text-[0.5625rem] px-1 py-px rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                         已添加
@@ -214,8 +265,14 @@ export function CardGalleryModal({
                   className="td-surface-row relative text-left rounded-xl p-3 space-y-1 disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold">{cardType.title}</span>
-                    <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-semibold truncate">{cardType.title}</span>
+                      {(busTypeIds.has(cardType.typeId) ||
+                        isActiveBusContract(cardType.busContract)) && (
+                        <BusBadge size="sm" />
+                      )}
+                    </span>
+                    <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover shrink-0">
                       {added
                         ? "已添加"
                         : cardType.rendering === "native"
@@ -248,6 +305,7 @@ export function CardGalleryModal({
                     <span className="text-xs font-medium truncate">
                       {card.title}
                     </span>
+                    {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
                     <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover text-[var(--td-text-muted)] shrink-0">
                       {card.kind}
                     </span>

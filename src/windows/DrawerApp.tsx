@@ -7,7 +7,7 @@ import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { EdgeDrawerBar } from "../components/EdgeDrawerBar";
 import { PageDots } from "../components/PageDots";
-import { hideDrawer, isDrawerCentered, listenDrawerShown } from "../shared/ipc";
+import { hideDrawer, isAutoHideSuspended, isDrawerCentered, listenDrawerShown } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { listenHotkeyGlobalSearch } from "../shared/ipc";
 import { openSettingsWindow } from "../shared/ipc";
@@ -19,6 +19,8 @@ import { paginateItems } from "../shared/pagination";
 import type { CardInstance } from "../shared/types";
 import type { DockSettings } from "../shared/types";
 import { TodoSourcesProvider } from "../shared/todoSources";
+import { ContainerCardActionsProvider } from "../shared/containerCardContext";
+import { useContainerCardActionsValue } from "../shared/useContainerCardActions";
 import { buildRuntimeFontTokens } from "../shared/themeEngine";
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 import {
@@ -49,6 +51,9 @@ function matchesSearchQuery(card: CardInstance, keyword: string): boolean {
     return true;
   }
   if (card.mirrorFolderPath?.toLowerCase().includes(needle)) {
+    return true;
+  }
+  if (card.mirrorFolderPaths?.some((p) => p.toLowerCase().includes(needle))) {
     return true;
   }
   return card.items.some((item) => {
@@ -83,6 +88,7 @@ export function DrawerApp({
     galleryOpen,
     setGalleryOpen,
     handleUpdateCard,
+    handleBatchUpdateCards,
     handleUpdateLayout,
     handleDeleteCard,
     handleRestoreCard,
@@ -195,7 +201,10 @@ export function DrawerApp({
     if (!canAutoHide() || hiding.current) return;
     hiding.current = true;
     try {
-      if (isTauriRuntime() && !(await getCurrentWindow().isVisible().catch(() => true))) return;
+      if (isTauriRuntime()) {
+        if (await isAutoHideSuspended().catch(() => false)) return;
+        if (!(await getCurrentWindow().isVisible().catch(() => true))) return;
+      }
       await hideDrawer();
     } finally {
       hiding.current = false;
@@ -320,6 +329,11 @@ export function DrawerApp({
     [cards],
   );
 
+  const containerCardActions = useContainerCardActionsValue({
+    cards,
+    onBatchUpdateCards: handleBatchUpdateCards,
+  });
+
   return (
     <main
       data-window="drawer"
@@ -330,8 +344,9 @@ export function DrawerApp({
       onMouseDownCapture={clearHideTimer}
       onWheelCapture={clearHideTimer}
       onScrollCapture={clearHideTimer}
-      className="h-screen w-screen p-3 rounded-2xl border shadow-2xl flex flex-col gap-2.5 overflow-hidden select-none"
+      className="h-screen w-screen p-3 rounded-2xl border shadow-2xl flex flex-col gap-2.5 overflow-hidden"
     >
+      <ContainerCardActionsProvider value={containerCardActions}>
       <TodoSourcesProvider cards={cards}>
       <EdgeDrawerBar
         search={search}
@@ -520,6 +535,7 @@ export function DrawerApp({
       <DeckContextMenuHost />
       <DeckTooltipHost />
       </TodoSourcesProvider>
+      </ContainerCardActionsProvider>
     </main>
   );
 }
