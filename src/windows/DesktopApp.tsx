@@ -6,6 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CardContent } from "../components/CardContent";
 import { MechanicalReelStage } from "../components/MechanicalReelStage";
+import { SandboxWorkspaceStage } from "../components/SandboxWorkspaceStage";
+import { useSandboxWorkspace, WorkspaceSwitch } from "../components/WorkspaceSwitch";
+import { isWorkspaceTransition } from "../shared/sandboxWorkspace";
 
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
@@ -678,6 +681,8 @@ export function DesktopApp() {
   );
   const mechanicalLayout =
     themeAppearance.workspace.layout?.layoutId === "builtin.mechanical-reel";
+  const workspace = useSandboxWorkspace(activeTheme, plugins, settings.enabledPlugins, workspaceReady, galleryOpen);
+  const { visible: workspaceVisible, setShowCards } = workspace;
   const effectiveChrome = useMemo(
     () => resolveEffectiveDesktopChrome(settings.desktopChromeMode, activeTheme),
     [settings.desktopChromeMode, activeTheme],
@@ -1485,7 +1490,7 @@ export function DesktopApp() {
   // 触控板横滑增量累加（180ms 窗口累计 > 40px）+ 340ms 冷却；支持 Alt+1~4 直达、鼠标侧键与 Shift/Alt+滚轮翻页
   useEffect(() => {
     const pageCount = pagedLayout.pageCount;
-    if (pageCount <= 1) {
+    if (workspaceVisible || pageCount <= 1) {
       return;
     }
 
@@ -1563,10 +1568,10 @@ export function DesktopApp() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("mouseup", onMouseUp);
     };
-  }, [pagedLayout.pageCount, goToPage]);
+  }, [pagedLayout.pageCount, goToPage, workspaceVisible]);
 
   /** 右栏空白桌面/缝隙的 Rust 底层滚轮事件接入（仅在右栏区域且多页时触发，左栏互不干扰；用 ref 读取坐标防拖动整理卡时频繁重绑 IPC） */
-  const blankWheelEnabled = pagedLayout.pageCount > 1 && !allCardsHidden;
+  const blankWheelEnabled = !workspaceVisible && pagedLayout.pageCount > 1 && !allCardsHidden;
   useEffect(() => {
     if (!blankWheelEnabled) {
       return;
@@ -1911,6 +1916,7 @@ export function DesktopApp() {
       if (!target) {
         return;
       }
+      setShowCards(true);
       bringToFront(target.id);
       if (fixedCardIds.has(target.id)) {
         return;
@@ -1923,7 +1929,7 @@ export function DesktopApp() {
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [cards, fixedCardIds, pageIndexOf, bringToFront, goToPage]);
+  }, [cards, fixedCardIds, pageIndexOf, bringToFront, goToPage, setShowCards]);
 
 
 
@@ -1977,7 +1983,7 @@ export function DesktopApp() {
     }
     const prevTheme = prevThemeForSwitchRef.current;
     prevThemeForSwitchRef.current = activeTheme;
-    if (!prevTheme || prevTheme.id === activeTheme.id) {
+    if (!prevTheme || prevTheme.id === activeTheme.id || isWorkspaceTransition(prevTheme, activeTheme)) {
       return;
     }
     setLeftPaneWidth(0);
@@ -2065,6 +2071,7 @@ export function DesktopApp() {
       if (!payload?.sessionId) {
         return;
       }
+      setShowCards(true);
       const existing = aiCardsRef.current.find(
         (card) => card.pluginTypeId === "ai-assistant",
       );
@@ -2109,7 +2116,7 @@ export function DesktopApp() {
       disposed = true;
       unlisten?.();
     };
-  }, [explicitPages, goToPage, handleCreateCardOnPage, handleRestoreCardOnPage, pagedLayout.pageCount]);
+  }, [explicitPages, goToPage, handleCreateCardOnPage, handleRestoreCardOnPage, pagedLayout.pageCount, setShowCards]);
 
   // 下发给卡片的令牌：主题令牌 + 字体相关运行时时令
   // 沙箱插件在独立 iframe 里拿不到宿主 :root，只能靠这里一并下发字体族与缩放
@@ -2328,7 +2335,7 @@ export function DesktopApp() {
     >
       <DesktopOverlayBackdrop />
 
-      {themeAppearance.ambient.scrim && (
+      {!workspaceVisible && themeAppearance.ambient.scrim && (
         <div
           data-testid="ambient-scrim"
           aria-hidden="true"
@@ -2341,7 +2348,7 @@ export function DesktopApp() {
       )}
 
       <AmbientClock
-        visible={effectiveClock}
+        visible={!workspaceVisible && effectiveClock}
         styleMode={themeAppearance.ambient.clockStyle}
       />
       {viewportError && (
@@ -2354,8 +2361,23 @@ export function DesktopApp() {
         </div>
       )}
 
+      {workspace.layout && !workspace.failure && (
+        <SandboxWorkspaceStage
+          key={workspace.layout.key}
+          layout={workspace.layout}
+          width={viewportWidth}
+          height={viewportHeight}
+          cards={cards}
+          dockEdge={settings.dockEdge}
+          themeTokens={runtimeThemeTokens}
+          visible={workspaceVisible}
+          onHitChange={handleShapedHitChange}
+          onFailure={workspace.setFailure}
+        />
+      )}
+      <WorkspaceSwitch workspace={workspace} hasCards={cards.length > 0} />
       <TodoSourcesProvider cards={cards}>
-        {mechanicalLayout ? (
+        {workspaceVisible ? null : mechanicalLayout ? (
           <MechanicalReelStage
             cards={cards}
             viewportWidth={viewportWidth}
@@ -2583,7 +2605,7 @@ export function DesktopApp() {
 
 
 
-      {!mechanicalLayout && (effectiveChrome === "bottom-dock" ? (
+      {!workspaceVisible && !mechanicalLayout && (effectiveChrome === "bottom-dock" ? (
         <BottomCapsuleDock
           currentPage={currentPage}
           pageCount={pagedLayout.pageCount}

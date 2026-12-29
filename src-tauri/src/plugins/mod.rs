@@ -5,3 +5,4 @@ pub mod manifest;
 pub mod market;
 pub mod migration;
 pub mod version;
+pub(crate) mod workspace_layout;

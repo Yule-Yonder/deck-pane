@@ -189,14 +189,16 @@ pub fn read_plugin_entry_from_plugins(
         .contributes
         .card_types
         .iter()
-        .find(|ct| ct.entry == entry)
-        .ok_or_else(|| format!("插件 {plugin_id} 未声明入口文件: {entry}"))?;
+        .find(|ct| ct.entry == entry);
+    if matched_card.is_none() {
+        return super::workspace_layout::read_entry(plugin, entry);
+    }
 
     let asset_path = resolve_plugin_asset(Path::new(&plugin.plugin_dir), entry)
         .ok_or_else(|| "非法插件入口路径".to_string())?;
     let content =
         fs::read_to_string(&asset_path).map_err(|e| format!("读取插件入口文件失败: {e}"))?;
-    if matched_card.rendering.as_deref() == Some("declarative") {
+    if matched_card.and_then(|card| card.rendering.as_deref()) == Some("declarative") {
         // 声明式卡片直接在宿主 DOM 挂载：剥离脚本/iframe/on* 以及 backdrop-filter
         let html_clean = sanitize_orb_html(&content);
         let no_std = strip_css_property(&html_clean, "backdrop-filter");
@@ -796,6 +798,11 @@ pub fn scan_plugin_dirs_with_sources(dirs: &[(PathBuf, &str)]) -> Vec<LoadedPlug
         scan_one_dir(dir, source, &mut found);
         for plugin in found {
             let id = plugin.manifest.id.as_str();
+            if *source != "builtin" && super::workspace_layout::has_native_layout(&plugin.manifest)
+            {
+                eprintln!("[plugins] 拒绝非内置来源声明原生工作区布局: {id}");
+                continue;
+            }
             let is_vault_id = id == "vault" || id == "builtin.vault";
             if is_vault_id && matches!(*source, "dev" | "user") {
                 eprintln!(
