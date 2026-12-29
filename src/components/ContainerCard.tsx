@@ -18,6 +18,15 @@ import type {
   ContainerCardMergeHoverDetail,
 } from "../shared/containerCardDragMerge";
 import {
+  CONTAINER_ITEM_DRAG_DROP_EVENT,
+  CONTAINER_ITEM_DRAG_HOVER_EVENT,
+  startContainerItemPointerDrag,
+} from "../shared/containerItemDrag";
+import type {
+  ContainerItemDragDropDetail,
+  ContainerItemDragHoverDetail,
+} from "../shared/containerItemDrag";
+import {
   CONTAINER_ITEMS_MIME,
   getItemLocalPath,
   groupItemsByType,
@@ -86,6 +95,7 @@ export function ContainerCard({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [invalidItemIds, setInvalidItemIds] = useState<Set<string>>(() => new Set());
   const [dragOver, setDragOver] = useState(false);
+  const [itemDragHover, setItemDragHover] = useState(false);
   const [cardMergeHover, setCardMergeHover] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -93,6 +103,8 @@ export function ContainerCard({
   const noticeTimerRef = useRef<number | null>(null);
   const cardRef = useRef(card);
   cardRef.current = card;
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
   const onUpdateCardRef = useRef(onUpdateCard);
   onUpdateCardRef.current = onUpdateCard;
 
@@ -169,6 +181,49 @@ export function ContainerCard({
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [localPathsKey, runPathCheck]);
+
+  // 监听跨通用卡条目指针拖拽悬停/松手事件（绕开 WebView2 对 HTML5 draggable 的拦截）
+  useEffect(() => {
+    const onItemHover = (evt: Event) => {
+      const detail = (evt as CustomEvent<ContainerItemDragHoverDetail>).detail;
+      setItemDragHover(
+        Boolean(
+          detail &&
+            detail.targetCardId === card.id &&
+            detail.sourceCardId !== card.id,
+        ),
+      );
+    };
+    const onItemDrop = (evt: Event) => {
+      const detail = (evt as CustomEvent<ContainerItemDragDropDetail>).detail;
+      if (
+        !detail ||
+        detail.targetCardId !== card.id ||
+        detail.sourceCardId === card.id
+      ) {
+        return;
+      }
+      setItemDragHover(false);
+      const result = actionsRef.current?.moveCardItems(
+        detail.sourceCardId,
+        card.id,
+        detail.itemIds,
+      );
+      if (result) {
+        showNotice(
+          result.skippedDuplicates > 0
+            ? `已移入 ${result.movedCount} 项（去重跳过 ${result.skippedDuplicates} 项）`
+            : `已移入 ${result.movedCount} 项`,
+        );
+      }
+    };
+    window.addEventListener(CONTAINER_ITEM_DRAG_HOVER_EVENT, onItemHover);
+    window.addEventListener(CONTAINER_ITEM_DRAG_DROP_EVENT, onItemDrop);
+    return () => {
+      window.removeEventListener(CONTAINER_ITEM_DRAG_HOVER_EVENT, onItemHover);
+      window.removeEventListener(CONTAINER_ITEM_DRAG_DROP_EVENT, onItemDrop);
+    };
+  }, [card.id, showNotice]);
 
   // 监听整卡拖动合并悬停/松手事件（来自 CardShell 外置协调器）
   useEffect(() => {
@@ -319,6 +374,32 @@ export function ContainerCard({
     setSelectedIds((prev) =>
       prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId],
     );
+  };
+
+  const handleItemPointerDown = (
+    itemId: string,
+    event: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (!actions || event.button !== 0) {
+      return;
+    }
+    if ((event.target as HTMLElement).closest("button, input, textarea, select")) {
+      return;
+    }
+    const dragIds =
+      selectedIds.length > 0 && selectedIds.includes(itemId)
+        ? selectedIds
+        : [itemId];
+    const draggedItem = card.items.find((i) => i.id === itemId);
+    startContainerItemPointerDrag({
+      sourceCardId: card.id,
+      itemIds: dragIds,
+      label: draggedItem?.title ?? `${dragIds.length} 项`,
+      startX: event.clientX,
+      startY: event.clientY,
+      captureEl: event.currentTarget,
+      pointerId: event.pointerId,
+    });
   };
 
   const handleItemDragStart = (
@@ -492,11 +573,19 @@ export function ContainerCard({
           onDragLeave={() => setDragOver(false)}
           onDrop={handleDrop}
           className={`relative min-h-full space-y-1.5 rounded-xl transition ${
-            dragOver || cardMergeHover
+            dragOver || itemDragHover || cardMergeHover
               ? "ring-2 ring-[var(--td-accent)] td-surface-item p-1"
               : ""
           }`}
         >
+          {itemDragHover && !cardMergeHover && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl td-backdrop">
+              <span className="px-3 py-1.5 rounded-full td-modal-surface border td-border-soft text-xs font-medium text-[var(--td-text-primary)] shadow">
+                松开移入「{card.title}」
+              </span>
+            </div>
+          )}
+
           {cardMergeHover && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl td-backdrop">
               <span className="px-3 py-1.5 rounded-full td-modal-surface border td-border-soft text-xs font-medium text-[var(--td-text-primary)] shadow">
@@ -618,6 +707,7 @@ export function ContainerCard({
                 draggableItems={Boolean(actions)}
                 onSelectToggle={handleSelectToggle}
                 onItemDragStart={handleItemDragStart}
+                onItemPointerDown={handleItemPointerDown}
                 onLaunch={handleLaunchItem}
                 onOpenTerminal={(path) => openFolderOrTerminal(path, true)}
                 onCopyVault={handleCopyVault}
