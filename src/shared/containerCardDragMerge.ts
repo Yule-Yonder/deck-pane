@@ -1,14 +1,133 @@
 // 通用容器卡片整卡拖拽合并协调器（外置自 CardShell，保持存量文件精简）
 // 仅在自由拖动整张 container 卡片且指针停留在另一张 container 卡片中央 60% 热区 ≥250ms 时激活合并提示
 
-/** 悬停触发合并提示的最小停留时间（毫秒），防止路过时误亮 */
+import type { CardInstance } from "./types";
+
+/** 悬停触发合并提示的最小停留时间（毫秒），防止路过时误亮（仅保留给兼容 API） */
 export const CARD_MERGE_DWELL_MS = 250;
+
+/** 折叠状态下卡片占位高度（用于基准布局合并热区估算） */
+const COLLAPSED_CARD_HEIGHT_PX = 44;
 
 /** 整卡拖放合并悬停广播事件 */
 export const CONTAINER_CARD_MERGE_HOVER_EVENT = "td:container-card-merge-hover";
 
 /** 整卡拖放合并松手确认广播事件 */
 export const CONTAINER_CARD_MERGE_DROP_EVENT = "td:container-card-merge-drop";
+
+/** 当前正在拖动的通用容器卡指针坐标（用于相对拖拽前基准布局判定合并热区） */
+let activeDragPointer: {
+  sourceCardId: string;
+  clientX: number;
+  clientY: number;
+} | null = null;
+
+/** 记录当前通用卡拖拽指针坐标 */
+export function setActiveContainerDragPointer(
+  sourceCardId: string,
+  clientX: number,
+  clientY: number,
+): void {
+  activeDragPointer = { sourceCardId, clientX, clientY };
+}
+
+/** 读取指定通用卡当前的拖拽指针坐标 */
+export function getActiveContainerDragPointer(
+  sourceCardId: string,
+): { clientX: number; clientY: number } | null {
+  if (!activeDragPointer || activeDragPointer.sourceCardId !== sourceCardId) {
+    return null;
+  }
+  return {
+    clientX: activeDragPointer.clientX,
+    clientY: activeDragPointer.clientY,
+  };
+}
+
+/** 清理通用卡拖拽指针坐标 */
+export function clearActiveContainerDragPointer(sourceCardId?: string): void {
+  if (!activeDragPointer) {
+    return;
+  }
+  if (!sourceCardId || activeDragPointer.sourceCardId === sourceCardId) {
+    activeDragPointer = null;
+  }
+}
+
+/** 广播整卡合并悬停提示 */
+export function emitContainerMergeHover(
+  sourceCardId: string,
+  targetCardId: string | null,
+): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  window.dispatchEvent(
+    new CustomEvent<ContainerCardMergeHoverDetail>(
+      CONTAINER_CARD_MERGE_HOVER_EVENT,
+      { detail: { sourceCardId, targetCardId } },
+    ),
+  );
+}
+
+/** 广播整卡合并松手确认事件 */
+export function emitContainerMergeDrop(
+  sourceCardId: string,
+  targetCardId: string,
+): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  window.dispatchEvent(
+    new CustomEvent<ContainerCardMergeDropDetail>(
+      CONTAINER_CARD_MERGE_DROP_EVENT,
+      { detail: { sourceCardId, targetCardId } },
+    ),
+  );
+}
+
+/**
+ * 基于拖拽开始前的基准卡片快照（baseCards）判定指针是否落在另一张通用卡中央 60% 合并热区。
+ * 相比直接读取 DOM 矩形，可彻底避免目标卡片被实时避让推走导致的“追不上目标”问题。
+ */
+export function findMergeTargetInBaseCards(
+  baseCards: CardInstance[],
+  sourceCardId: string,
+  targetPage: number,
+  clientX: number,
+  clientY: number,
+  viewport: { width: number; height: number },
+  resolvePage: (card: CardInstance) => number,
+): string | null {
+  const vpW = Math.max(viewport.width, 1);
+  const vpH = Math.max(viewport.height, 1);
+  for (const candidate of baseCards) {
+    if (
+      candidate.kind !== "container" ||
+      candidate.hidden ||
+      candidate.id === sourceCardId
+    ) {
+      continue;
+    }
+    if (resolvePage(candidate) !== targetPage) {
+      continue;
+    }
+    const rect = {
+      left: candidate.desktopLayout.xPct * vpW,
+      top:
+        candidate.desktopLayout.canvasY ??
+        Math.round(candidate.desktopLayout.yPct * vpH),
+      width: candidate.desktopLayout.width,
+      height: candidate.collapsed
+        ? COLLAPSED_CARD_HEIGHT_PX
+        : candidate.desktopLayout.height,
+    };
+    if (isPointInCardCenterMergeZone(rect, clientX, clientY)) {
+      return candidate.id;
+    }
+  }
+  return null;
+}
 
 export interface ContainerCardMergeHoverDetail {
   sourceCardId: string;

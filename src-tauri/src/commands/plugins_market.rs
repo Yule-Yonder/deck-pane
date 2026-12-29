@@ -1,5 +1,166 @@
 use super::*;
 
+/// 本地 DETAIL.md 最大读取体积（与远端拉取上限保持一致）
+const MAX_LOCAL_DETAIL_BYTES: u64 = 256 * 1024;
+
+/// 简易 UTF-8 百分号解码（用于解析 `tdplugin://` URL 路径中的插件 ID 与文件名）
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex, 16).ok()?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// 解析 `tdplugin://localhost/<plugin_id>/<relative_path>` 请求路径
+///
+/// 严格只接受 `<plugin_id>/icon.png` 或 `<plugin_id>/screenshots/<raster>`；
+/// 任何空段、`..`、反斜杠、非位图扩展名在读盘前即被拦截。
+pub fn parse_tdplugin_request_path(raw_path: &str) -> Option<(String, String)> {
+    let trimmed = raw_path.trim_start_matches('/');
+    let (raw_id, raw_rel) = trimmed.split_once('/')?;
+    let plugin_id = percent_decode_utf8(raw_id)?;
+    let relative = percent_decode_utf8(raw_rel)?;
+    crate::plugins::market::validate_plugin_id(&plugin_id).ok()?;
+    if relative.contains('\\') || relative.contains("..") {
+        return None;
+    }
+    if !crate::plugins::loader::is_allowed_plugin_asset_relpath(&relative) {
+        return None;
+    }
+    Some((plugin_id, relative))
+}
+
+/// `tdplugin` 自定义只读协议：从已加载插件目录安全返回 `icon.png` 或 `screenshots/*` 位图
+///
+/// 安全边界：仅按 `plugin_id` 在 `AppState.plugins` 中反查真实目录，绝不接受客户端传入任意磁盘路径；
+/// 再经 `loader::resolve_plugin_asset` 做规范路径与符号链接防逃逸校验。
+pub fn respond_plugin_asset_protocol<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, StatusCode};
+
+    let plain = |status: StatusCode, body: &'static [u8]| {
+        Response::builder()
+            .status(status)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(body.to_vec())
+            .unwrap_or_else(|_| Response::new(Vec::new()))
+    };
+
+    let Some((plugin_id, relative)) = parse_tdplugin_request_path(request.uri().path()) else {
+        return plain(StatusCode::BAD_REQUEST, b"invalid plugin asset path");
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return plain(StatusCode::NOT_FOUND, b"state unavailable");
+    };
+    let plugin_dir = match state.plugins.lock() {
+        Ok(guard) => guard
+            .iter()
+            .find(|item| item.manifest.id == plugin_id)
+            .map(|item| PathBuf::from(&item.plugin_dir)),
+        Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, b"state lock error"),
+    };
+    let Some(plugin_dir) = plugin_dir else {
+        return plain(StatusCode::NOT_FOUND, b"plugin not found");
+    };
+    let Some(asset_path) = crate::plugins::loader::resolve_plugin_asset(&plugin_dir, &relative)
+    else {
+        return plain(StatusCode::FORBIDDEN, b"asset path rejected");
+    };
+    let Ok(bytes) = fs::read(&asset_path) else {
+        return plain(StatusCode::NOT_FOUND, b"asset not found");
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            "Content-Type",
+            crate::plugins::loader::plugin_asset_content_type(&relative),
+        )
+        .header("Cache-Control", "public, max-age=3600")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
+        .body(bytes)
+        .unwrap_or_else(|_| plain(StatusCode::NOT_FOUND, b"asset not found"))
+}
+
+/// 从指定插件目录安全读取 `DETAIL.md`（带体积上限与 UTF-8 校验）
+pub fn read_local_detail_from_dir(
+    plugin_dir: &Path,
+) -> Result<String, crate::plugins::market::MarketError> {
+    use crate::plugins::market::MarketError;
+    let Some(detail_path) = crate::plugins::loader::resolve_plugin_asset(plugin_dir, "DETAIL.md")
+    else {
+        return Err(MarketError::new_public(
+            "E_NOT_FOUND",
+            "该插件没有提供说明文件",
+            None,
+        ));
+    };
+    let meta = fs::metadata(&detail_path).map_err(|err| {
+        MarketError::new_public(
+            "E_NOT_FOUND",
+            "该插件没有提供说明文件",
+            Some(err.to_string()),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(MarketError::new_public(
+            "E_NOT_FOUND",
+            "该插件没有提供说明文件",
+            None,
+        ));
+    }
+    if meta.len() > MAX_LOCAL_DETAIL_BYTES {
+        return Err(MarketError::new_public(
+            "E_IO",
+            "本地说明文件过大",
+            Some(format!("{} 字节", meta.len())),
+        ));
+    }
+    fs::read_to_string(&detail_path).map_err(|err| {
+        MarketError::new_public("E_IO", "读取本地说明文件失败", Some(err.to_string()))
+    })
+}
+
+/// 读取已安装或本地调试插件目录内的 `DETAIL.md`（离线可用）
+#[tauri::command]
+pub fn plugin_local_detail(
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<String, crate::plugins::market::MarketError> {
+    use crate::plugins::market::{validate_plugin_id, MarketError};
+    validate_plugin_id(&plugin_id)?;
+    let plugin_dir = match state.plugins.lock() {
+        Ok(guard) => guard
+            .iter()
+            .find(|item| item.manifest.id == plugin_id)
+            .map(|item| PathBuf::from(&item.plugin_dir)),
+        Err(_) => return Err(MarketError::internal("插件状态锁已损坏".into())),
+    };
+    let Some(plugin_dir) = plugin_dir else {
+        return Err(MarketError::new_public(
+            "E_NOT_FOUND",
+            "未找到对应已安装插件",
+            Some(plugin_id),
+        ));
+    };
+    read_local_detail_from_dir(&plugin_dir)
+}
+
 /// 拉取插件包内的 DETAIL.md（走 CDN，失败自动回退镜像）
 #[tauri::command]
 pub async fn plugin_market_detail(
@@ -473,4 +634,66 @@ pub async fn check_plugin_updates(
         }
     }
     Ok(updates)
+}
+
+#[cfg(test)]
+mod plugin_asset_tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_tdplugin_paths_and_rejects_traversal() {
+        assert_eq!(
+            parse_tdplugin_request_path("/builtin.clipboard/icon.png"),
+            Some(("builtin.clipboard".to_string(), "icon.png".to_string()))
+        );
+        assert_eq!(
+            parse_tdplugin_request_path("/custom.demo_card/screenshots/card.png"),
+            Some((
+                "custom.demo_card".to_string(),
+                "screenshots/card.png".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_tdplugin_request_path("/custom.demo/screenshots/a%20b.webp"),
+            Some((
+                "custom.demo".to_string(),
+                "screenshots/a b.webp".to_string()
+            ))
+        );
+        for bad in [
+            "/",
+            "/../etc/icon.png",
+            "/demo/manifest.json",
+            "/demo/screenshots/evil.svg",
+            "/demo/screenshots/sub/a.png",
+            "/demo/screenshots/%2e%2e/secret.png",
+            "/demo/screenshots\\a.png",
+        ] {
+            assert!(parse_tdplugin_request_path(bad).is_none(), "{bad} 应被拒绝");
+        }
+    }
+
+    #[test]
+    fn reads_local_detail_with_missing_and_size_guards() {
+        let dir = std::env::temp_dir().join(format!(
+            "td-local-detail-{}",
+            std::process::id() as u64 * 3571
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let missing = read_local_detail_from_dir(&dir).expect_err("缺失应报错");
+        assert_eq!(missing.code, "E_NOT_FOUND");
+
+        fs::write(dir.join("DETAIL.md"), "# 标题\n\n内容").unwrap();
+        let text = read_local_detail_from_dir(&dir).expect("应能读取");
+        assert_eq!(text, "# 标题\n\n内容");
+
+        let oversized = vec![b'a'; (MAX_LOCAL_DETAIL_BYTES as usize) + 1];
+        fs::write(dir.join("DETAIL.md"), oversized).unwrap();
+        let err = read_local_detail_from_dir(&dir).expect_err("超限应拒绝");
+        assert_eq!(err.code, "E_IO");
+
+        fs::remove_dir_all(&dir).ok();
+    }
 }

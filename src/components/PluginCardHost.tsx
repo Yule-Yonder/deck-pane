@@ -41,7 +41,7 @@ import { syncSystemClipboard } from "../shared/ipc";
 import { toggleClipboardPin } from "../shared/ipc";
 import { writeSystemClipboard } from "../shared/ipc";
 import { writeSystemClipboardImage } from "../shared/ipc";
-import type { LoadedPlugin } from "../shared/ipc";
+import type { LoadedPlugin, QuickCommandShell } from "../shared/ipc";
 import { useCardLayer } from "../shared/cardLayer";
 import {
   relativeShapesEqual,
@@ -198,10 +198,21 @@ function PluginSandboxFrame({
           const workingDir =
             typeof params.workingDir === "string" ? params.workingDir : null;
           if (typeof params.command === "string") {
+            const rawShell =
+              typeof params.shell === "string"
+                ? params.shell
+                : typeof card.pluginConfig?.shell === "string"
+                  ? card.pluginConfig.shell
+                  : "powershell";
+            const shell: QuickCommandShell =
+              rawShell === "pwsh" || rawShell === "cmd"
+                ? rawShell
+                : "powershell";
             return runQuickCommand(
               params.command,
               workingDir,
               Boolean(params.silent),
+              shell,
             );
           }
           const target = typeof params.path === "string" ? params.path : "";

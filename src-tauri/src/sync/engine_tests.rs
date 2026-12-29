@@ -319,6 +319,8 @@ fn make_widget_plugin() -> LoadedPlugin {
         themes: Vec::new(),
         orb: None,
         source: "user".to_string(),
+        icon: None,
+        screenshots: Vec::new(),
     }
 }
 

@@ -106,6 +106,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../shared/ipc", () => ({
   ...mocks,
+  pluginMarketIndex: vi.fn(async () => ({
+    schemaVersion: 1,
+    format: 1,
+    source: "cache" as const,
+    fetchedAt: null,
+    stale: false,
+    index: { format: 1, tags: [], plugins: [] },
+  })),
+  pluginLocalDetail: vi.fn(async () => ""),
+  pluginMarketDetail: vi.fn(async () => ""),
   listenBusCall: vi.fn(async (handler: (call: BusIncomingCall) => void) => {
     capturedCallHandler = handler;
     return () => {

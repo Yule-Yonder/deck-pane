@@ -8,7 +8,7 @@ import { BUILTIN_FALLBACK_THEMES, THEME_TOKEN_NAMES } from "../shared/themeEngin
 
 // 用 Vite 的 ?raw 导入源码文本（不依赖 node 类型，也不额外装依赖）
 const SOURCES = import.meta.glob(
-  "../components/{PluginMarketPanel,PluginIcon,PluginMissingCard,PluginInstalledList}.tsx",
+  "../components/{PluginMarketPanel,PluginIcon,PluginMissingCard,PluginInstalledList,PluginCardCover,PluginMarketCard,PluginMarketDetailModal}.tsx",
   {
   query: "?raw",
   import: "default",
@@ -30,6 +30,9 @@ const MARKET_COMPONENTS = [
   "PluginIcon.tsx",
   "PluginMissingCard.tsx",
   "PluginInstalledList.tsx",
+  "PluginCardCover.tsx",
+  "PluginMarketCard.tsx",
+  "PluginMarketDetailModal.tsx",
 ];
 
 describe("主题令牌铁律", () => {

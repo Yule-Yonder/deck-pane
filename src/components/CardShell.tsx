@@ -6,7 +6,11 @@ import { useCardLayer } from "../shared/cardLayer";
 import { resolveCardBusTypeId } from "../shared/cardBus";
 import { busDescribeCard } from "../shared/ipc";
 import { useCardPreview } from "../shared/cardPreview";
-import { createCardMergeDragTracker } from "../shared/containerCardDragMerge";
+import {
+  clearActiveContainerDragPointer,
+  emitContainerMergeHover,
+  setActiveContainerDragPointer,
+} from "../shared/containerCardDragMerge";
 import { CardApiModal } from "./CardApiModal";
 import { useDesktopOutsideDismiss } from "../shared/useDesktopOutsideDismiss";
 import {
@@ -289,8 +293,7 @@ export function CardShell({
     let lastClientX = startX;
     let movedHorizontally = false;
     let pointerMoved = false;
-    const mergeTracker =
-      card.kind === "container" ? createCardMergeDragTracker(card.id) : null;
+    const trackContainerMerge = card.kind === "container";
     let lastCommittedLayout = card.desktopLayout;
     const layoutSame = (a: DesktopRect, b: DesktopRect) =>
       a.xPct === b.xPct &&
@@ -300,7 +303,10 @@ export function CardShell({
       a.width === b.width &&
       a.height === b.height;
     const throttledCommit = createRafThrottle((nextLayout: DesktopRect) => {
-      if (layoutSame(nextLayout, lastCommittedLayout)) return;
+      // 通用卡拖动期间即便网格吸附坐标未变，也需按最新指针判定是否跨入/离开中央合并热区
+      if (!trackContainerMerge && layoutSame(nextLayout, lastCommittedLayout)) {
+        return;
+      }
       lastCommittedLayout = nextLayout;
       onUpdateLayoutRef.current(card.id, nextLayout, false);
     });
@@ -311,9 +317,11 @@ export function CardShell({
       if (Math.abs(mv.clientX - startX) > 12) {
         movedHorizontally = true;
       }
+      if (trackContainerMerge) {
+        setActiveContainerDragPointer(card.id, mv.clientX, mv.clientY);
+      }
       latestLayout = computeSnappedLayout(mv.clientX, mv.clientY);
       throttledCommit.schedule(latestLayout);
-      mergeTracker?.update(mv.clientX, mv.clientY);
       if (inPagedSlot) {
         const inPrevEdge = activePage > 0 && mv.clientX <= paneLeftPx + DRAG_EDGE_ZONE_PX;
         const inNextEdge = activePage + 1 < maxPages && mv.clientX >= vpW - DRAG_EDGE_ZONE_PX;
@@ -329,7 +337,10 @@ export function CardShell({
     const cleanupDrag = () => {
       clearEdgeTimer();
       throttledCommit.cancel();
-      mergeTracker?.cancel();
+      if (trackContainerMerge) {
+        clearActiveContainerDragPointer(card.id);
+        emitContainerMergeHover(card.id, null);
+      }
       edgeHint = null;
       onDragEdgeHintRef.current?.(null);
       window.removeEventListener("mousemove", onMouseMove);
@@ -351,14 +362,9 @@ export function CardShell({
 
     const onMouseUp = () => {
       const releaseEdge = edgeHint;
-      const mergedTargetId = mergeTracker?.finish() ?? null;
-      cleanupDrag();
-      // 命中另一张通用卡中央合并热区：仅弹出合并确认弹窗，不提交重叠位置
-      if (mergedTargetId) {
-        return;
-      }
       // 仅点击标题栏未发生拖动时，不触发冗余避让或写盘
       if (!pointerMoved && !flippedByHold) {
+        cleanupDrag();
         return;
       }
       // 仅对显式分页卡片，在真正拖动到边缘热区松手且未由停留自动翻页时触发跨页信号
@@ -403,7 +409,9 @@ export function CardShell({
           xPct: Number(((vpW - latestLayout.width + 48) / vpW).toFixed(6)),
         };
       }
+      // 先提交松手事件（DesktopApp 需读取合并热区指针状态并回滚或落盘），再统一清理指针与悬停
       onUpdateLayoutRef.current(card.id, finalLayout, true);
+      cleanupDrag();
     };
 
     interactionCleanupRef.current = cleanupOnUnmount;

@@ -30,6 +30,13 @@ import type { PageSummary } from "../components/PageDots";
 
 import { TodoSourcesProvider } from "../shared/todoSources";
 import { ContainerCardActionsProvider } from "../shared/containerCardContext";
+import {
+  clearActiveContainerDragPointer,
+  emitContainerMergeDrop,
+  emitContainerMergeHover,
+  findMergeTargetInBaseCards,
+  getActiveContainerDragPointer,
+} from "../shared/containerCardDragMerge";
 import { useContainerCardActionsValue } from "../shared/useContainerCardActions";
 import { listenAiOpenSession, setPendingAiSessionId } from "../shared/aiIpc";
 
@@ -219,6 +226,7 @@ export function DesktopApp() {
     baseExplicitPages: number;
     isResizing: boolean;
     invalid: boolean;
+    mergeTargetId?: string | null;
   } | null>(null);
   const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [dragInvalidCardId, setDragInvalidCardId] = useState<string | null>(null);
@@ -1240,6 +1248,68 @@ export function DesktopApp() {
         xPct: Number((clampedScreenX / viewportWidth).toFixed(6)),
       };
 
+      const scheduleHitRectResync = () => {
+        if (hitRectResyncTimerRef.current !== null) {
+          window.clearTimeout(hitRectResyncTimerRef.current);
+        }
+        // 等待邻居平滑让位过渡动画（200ms）结束，补报一次精确命中矩形，避免鼠标穿透区域滞后
+        hitRectResyncTimerRef.current = window.setTimeout(() => {
+          hitRectResyncTimerRef.current = null;
+          reportHitRects();
+        }, 230);
+      };
+
+      // 通用容器卡中央 60% 合并热区：相对拖拽前基准快照（baseCards）判定，
+      // 命中期间直接跳过避让推演、冻结邻居卡片不推走目标卡；离开热区立即恢复正常避让；
+      // 松手时完整回滚临时预览布局并弹出合并确认弹窗。
+      if (source.kind === "container") {
+        const dragPointer = getActiveContainerDragPointer(cardId);
+        const hitMergeTargetId = dragPointer
+          ? findMergeTargetInBaseCards(
+              session.baseCards,
+              cardId,
+              nextPage,
+              dragPointer.clientX,
+              dragPointer.clientY,
+              { width: viewportWidth, height: viewportHeight },
+              pageIndexOf,
+            )
+          : null;
+        if (hitMergeTargetId !== (session.mergeTargetId ?? null)) {
+          session.mergeTargetId = hitMergeTargetId;
+          emitContainerMergeHover(cardId, hitMergeTargetId);
+        }
+        if (hitMergeTargetId) {
+          session.invalid = false;
+          setDragInvalidCardId((prev) => (prev === cardId ? null : prev));
+          if (!persist) {
+            const frozenPreview = session.baseCards.map((item) =>
+              item.id === cardId
+                ? { ...item, desktopLayout: normalizedDesired }
+                : item,
+            );
+            handlePreviewCardsLayout(frozenPreview);
+            return;
+          }
+          const rollbackCards = session.baseCards;
+          const rollbackPage = session.basePage;
+          const rollbackExplicitPages = session.baseExplicitPages;
+          dragSessionRef.current = null;
+          setDraggingCardId(null);
+          setDragInvalidCardId(null);
+          clearActiveContainerDragPointer(cardId);
+          emitContainerMergeHover(cardId, null);
+          setExplicitPages(rollbackExplicitPages);
+          if (rollbackPage !== currentPageRef.current) {
+            goToPage(rollbackPage, rollbackExplicitPages);
+          }
+          handleCommitCardsLayout(rollbackCards, "manual_drag", { rollback: true });
+          emitContainerMergeDrop(cardId, hitMergeTargetId);
+          scheduleHitRectResync();
+          return;
+        }
+      }
+
       const resolved = resolveDragCollision(
         session.baseCards,
         cardId,
@@ -1254,17 +1324,6 @@ export function DesktopApp() {
           updateViewportProfile: persist,
         },
       );
-
-      const scheduleHitRectResync = () => {
-        if (hitRectResyncTimerRef.current !== null) {
-          window.clearTimeout(hitRectResyncTimerRef.current);
-        }
-        // 等待邻居平滑让位过渡动画（200ms）结束，补报一次精确命中矩形，避免鼠标穿透区域滞后
-        hitRectResyncTimerRef.current = window.setTimeout(() => {
-          hitRectResyncTimerRef.current = null;
-          reportHitRects();
-        }, 230);
-      };
 
       if (resolved.ok) {
         session.invalid = false;

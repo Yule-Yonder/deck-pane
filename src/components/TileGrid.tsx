@@ -25,6 +25,8 @@ interface TileGridProps {
   draggableItems?: boolean;
   onSelectToggle?: (itemId: string, event: { shiftKey: boolean; ctrlOrMeta: boolean }) => void;
   onItemDragStart?: (itemId: string, event: React.DragEvent<HTMLDivElement>) => void;
+  /** 优先于 HTML5 draggable 的 Pointer Events 拖拽入口（兼容 Windows WebView2） */
+  onItemPointerDown?: (itemId: string, event: React.PointerEvent<HTMLDivElement>) => void;
   onLaunch: (item: CardItem) => void;
   onOpenTerminal: (path: string) => void;
   onCopyVault: (vaultId: string) => void;
@@ -47,6 +49,7 @@ export function TileGrid({
   draggableItems = false,
   onSelectToggle,
   onItemDragStart,
+  onItemPointerDown,
   onLaunch,
   onOpenTerminal,
   onCopyVault,
@@ -83,6 +86,7 @@ export function TileGrid({
           draggable={draggableItems}
           onSelectToggle={onSelectToggle}
           onItemDragStart={onItemDragStart}
+          onItemPointerDown={onItemPointerDown}
           onLaunch={onLaunch}
           onOpenTerminal={onOpenTerminal}
           onCopyVault={onCopyVault}

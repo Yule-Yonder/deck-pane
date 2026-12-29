@@ -88,6 +88,18 @@ pub struct MarketVersion {
     pub permissions: Vec<String>,
 }
 
+/// 插件贡献统计摘要（来自索引 `contributes` 对象）
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketContributes {
+    #[serde(default)]
+    pub themes: u32,
+    #[serde(default)]
+    pub card_types: u32,
+    #[serde(default)]
+    pub orb: u32,
+}
+
 /// 索引里的插件条目
 ///
 /// 索引 JSON 是 camelCase（pluginId / defaultVersion / hostRequires），
@@ -105,11 +117,22 @@ pub struct MarketPlugin {
     pub description: LocalizedText,
     #[serde(default)]
     pub author: Option<String>,
-    /// 能力（宿主推导）：theme / card。未知值由前端忽略
+    #[serde(default)]
+    pub maintainer: Option<String>,
+    #[serde(default)]
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    /// 能力（宿主推导）：theme / card / orb。未知值由前端忽略
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// 贡献数量摘要（themes / cardTypes / orb）
+    #[serde(default)]
+    pub contributes: Option<MarketContributes>,
     /// 落位集合：right / left / auto（本版只实现 right）
     #[serde(default)]
     pub placements: Vec<String>,
@@ -165,6 +188,16 @@ impl MarketPlugin {
     }
 }
 
+/// 内置插件云端视觉资产声明（不进入 `plugins[]`，避免污染「发现」页）
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinPluginAssets {
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+}
+
 /// 完整索引文档
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +209,9 @@ pub struct MarketIndex {
     pub tags: Vec<MarketTag>,
     #[serde(default)]
     pub plugins: Vec<MarketPlugin>,
+    /// 内置插件云端视觉资产映射（pluginId → icon / screenshots 相对路径）
+    #[serde(default)]
+    pub builtin_assets: std::collections::BTreeMap<String, BuiltinPluginAssets>,
 }
 
 impl MarketIndex {
@@ -186,6 +222,7 @@ impl MarketIndex {
 
 /// 返回给前端的载荷
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IndexPayload {
     pub schema_version: u32,
     pub format: u32,
@@ -196,14 +233,25 @@ pub struct IndexPayload {
     pub index: MarketIndex,
 }
 
+impl Serialize for BuiltinPluginAssets {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("BuiltinPluginAssets", 2)?;
+        s.serialize_field("icon", &self.icon)?;
+        s.serialize_field("screenshots", &self.screenshots)?;
+        s.end()
+    }
+}
+
 impl Serialize for MarketIndex {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("MarketIndex", 4)?;
+        let mut s = serializer.serialize_struct("MarketIndex", 5)?;
         s.serialize_field("format", &self.format)?;
         s.serialize_field("generatedAt", &self.generated_at)?;
         s.serialize_field("tags", &self.tags)?;
         s.serialize_field("plugins", &self.plugins)?;
+        s.serialize_field("builtinAssets", &self.builtin_assets)?;
         s.end()
     }
 }
@@ -228,17 +276,33 @@ impl Serialize for LocalizedText {
     }
 }
 
+impl Serialize for MarketContributes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("MarketContributes", 3)?;
+        s.serialize_field("themes", &self.themes)?;
+        s.serialize_field("cardTypes", &self.card_types)?;
+        s.serialize_field("orb", &self.orb)?;
+        s.end()
+    }
+}
+
 impl Serialize for MarketPlugin {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("MarketPlugin", 16)?;
+        let mut s = serializer.serialize_struct("MarketPlugin", 21)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("pluginId", &self.plugin_id)?;
         s.serialize_field("title", &self.title)?;
         s.serialize_field("description", &self.description)?;
         s.serialize_field("author", &self.author)?;
+        s.serialize_field("maintainer", &self.maintainer)?;
+        s.serialize_field("repository", &self.repository)?;
+        s.serialize_field("license", &self.license)?;
         s.serialize_field("capabilities", &self.capabilities)?;
         s.serialize_field("tags", &self.tags)?;
+        s.serialize_field("keywords", &self.keywords)?;
+        s.serialize_field("contributes", &self.contributes)?;
         s.serialize_field("placements", &self.placements)?;
         s.serialize_field("icon", &self.icon)?;
         s.serialize_field("screenshots", &self.screenshots)?;
@@ -962,5 +1026,97 @@ mod tests {
         assert_eq!(err.code, "E_NETWORK");
         assert!(err.retryable);
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn index_payload_serializes_camel_case_keys() {
+        let index = parse_index(VALID).expect("应当解析成功");
+        let payload = IndexPayload {
+            schema_version: SUPPORTED_FORMAT,
+            format: index.format,
+            source: "network".into(),
+            fetched_at: Some("2026-12-28T08:00:00Z".into()),
+            stale: false,
+            index,
+        };
+        let value = serde_json::to_value(&payload).expect("应能序列化");
+        assert_eq!(value["schemaVersion"], 1);
+        assert_eq!(value["fetchedAt"], "2026-12-28T08:00:00Z");
+        assert!(value.get("fetched_at").is_none());
+        assert!(value.get("schema_version").is_none());
+    }
+
+    #[test]
+    fn parses_extended_metadata_fields_with_legacy_fallback() {
+        let rich = r#"{
+          "format": 1,
+          "tags": [],
+          "plugins": [{
+            "name": "@deckpane/demo",
+            "pluginId": "custom.demo",
+            "maintainer": "alice",
+            "repository": "https://github.com/example/demo",
+            "license": "MIT",
+            "keywords": ["demo", "card"],
+            "contributes": { "themes": 0, "cardTypes": 2, "orb": 1 },
+            "versions": []
+          }]
+        }"#;
+        let index = parse_index(rich).expect("应能解析扩展元数据");
+        let plugin = &index.plugins[0];
+        assert_eq!(plugin.maintainer.as_deref(), Some("alice"));
+        assert_eq!(
+            plugin.repository.as_deref(),
+            Some("https://github.com/example/demo")
+        );
+        assert_eq!(plugin.license.as_deref(), Some("MIT"));
+        assert_eq!(plugin.keywords, vec!["demo", "card"]);
+        let contributes = plugin.contributes.as_ref().expect("应有 contributes");
+        assert_eq!(contributes.card_types, 2);
+        assert_eq!(contributes.orb, 1);
+
+        let serialized = serde_json::to_value(plugin).expect("应能序列化");
+        assert_eq!(serialized["repository"], "https://github.com/example/demo");
+        assert_eq!(serialized["contributes"]["cardTypes"], 2);
+
+        // 旧缓存缺少上述字段时仍能正常解析
+        let legacy = parse_index(VALID).expect("旧索引应兼容");
+        assert!(legacy.plugins[0].repository.is_none());
+        assert!(legacy.plugins[0].contributes.is_none());
+        assert!(legacy.plugins[0].keywords.is_empty());
+        assert!(legacy.builtin_assets.is_empty());
+    }
+
+    #[test]
+    fn parses_and_serializes_builtin_assets_map() {
+        let raw = r#"{
+          "format": 1,
+          "tags": [],
+          "plugins": [],
+          "builtinAssets": {
+            "builtin.todo": {
+              "icon": "builtin-assets/builtin.todo/icon.png",
+              "screenshots": ["builtin-assets/builtin.todo/screenshots/1.webp"]
+            }
+          }
+        }"#;
+        let index = parse_index(raw).expect("应能解析 builtinAssets");
+        let todo = index
+            .builtin_assets
+            .get("builtin.todo")
+            .expect("应存在 builtin.todo");
+        assert_eq!(
+            todo.icon.as_deref(),
+            Some("builtin-assets/builtin.todo/icon.png")
+        );
+        assert_eq!(
+            todo.screenshots,
+            vec!["builtin-assets/builtin.todo/screenshots/1.webp".to_string()]
+        );
+        let value = serde_json::to_value(&index).expect("应能序列化");
+        assert_eq!(
+            value["builtinAssets"]["builtin.todo"]["icon"],
+            "builtin-assets/builtin.todo/icon.png"
+        );
     }
 }

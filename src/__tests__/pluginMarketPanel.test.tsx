@@ -343,4 +343,177 @@ describe("PluginMarketPanel 发现页", () => {
     await screen.findByText("快捷命令台");
     expect(screen.getAllByTestId("bus-badge")).toHaveLength(1);
   });
+
+  it("标签筛选栏只显示实际在用的标签及计数，并在卡片上展示中文标签名", async () => {
+    marketMocks.pluginMarketIndex.mockResolvedValue({
+      schemaVersion: 1,
+      format: 1,
+      source: "network" as const,
+      fetchedAt: "2026-12-28T08:00:00.000Z",
+      stale: false,
+      index: {
+        format: 1,
+        generatedAt: "2026-12-28T08:00:00.000Z",
+        tags: [
+          { id: "theme", title: { zh: "主题与外观", en: "Themes" } },
+          { id: "tools", title: { zh: "工具", en: "Tools" } },
+          { id: "docs", title: { zh: "文档与笔记", en: "Docs" } },
+        ],
+        plugins: [themePlugin, cardPlugin],
+      },
+    });
+    renderPanel();
+    await screen.findByText("质感美学主题集");
+
+    // 0 插件使用的 docs 标签不应出现
+    expect(screen.queryByTestId("plugin-tag-filter-docs")).toBeNull();
+    expect(screen.getByTestId("plugin-tag-filter-tools")).toHaveTextContent(
+      "工具1",
+    );
+    // 卡片上应显示中文标签名而非原始英文 tools
+    expect(
+      screen.getByTestId("plugin-card-@deckpane/plugin-commands"),
+    ).toHaveTextContent("工具");
+  });
+
+  it("详情弹窗支持图集切换、元数据展示、灯箱预览与 Esc 分层关闭", async () => {
+    marketMocks.pluginMarketIndex.mockResolvedValue(
+      payload([
+        {
+          ...cardPlugin,
+          author: "alice",
+          maintainer: "bob",
+          license: "MIT",
+          repository: "https://github.com/example/commands",
+          contributes: { themes: 0, cardTypes: 2, orb: 0 },
+          screenshots: ["screenshots/a.png", "screenshots/b.png"],
+        },
+      ]),
+    );
+    marketMocks.pluginMarketDetail.mockResolvedValue("# 快捷命令\n\n- 支持脚本");
+
+    renderPanel();
+    await screen.findByText("快捷命令台");
+    fireEvent.click(screen.getByTestId("plugin-title-@deckpane/plugin-commands"));
+
+    const modal = await screen.findByTestId("plugin-detail-modal");
+    expect(modal).toHaveTextContent("alice");
+    expect(modal).toHaveTextContent("bob");
+    expect(modal).toHaveTextContent("MIT");
+    expect(modal).toHaveTextContent("2 卡片");
+    expect(modal).toHaveTextContent("https://github.com/example/commands");
+    expect(await screen.findByTestId("plugin-detail-body")).toHaveTextContent(
+      "支持脚本",
+    );
+
+    // 切换第二张缩略图
+    fireEvent.click(screen.getByTestId("plugin-detail-thumb-1"));
+    // 点击大图打开灯箱
+    fireEvent.click(screen.getByTestId("plugin-detail-open-lightbox"));
+    expect(screen.getByRole("dialog", { name: "快捷命令台 截图预览" })).toBeInTheDocument();
+
+    // 第一层 Esc 关闭灯箱，详情弹窗仍保留
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "快捷命令台 截图预览" })).toBeNull();
+    expect(screen.getByTestId("plugin-detail-modal")).toBeInTheDocument();
+
+    // 第二层 Esc 关闭详情弹窗
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("plugin-detail-modal")).toBeNull();
+  });
+
+  it("详情弹窗支持安装指定历史版本，并在权限升级确认时精确透传目标版本号", async () => {
+    const multiVersionCard = {
+      ...cardPlugin,
+      defaultVersion: "2.0.0",
+      versions: [
+        {
+          version: "1.0.0",
+          integrity: "sha512-old",
+          tarball: "https://example.com/1.tgz",
+          permissions: ["shell.launch"],
+        },
+        {
+          version: "2.0.0",
+          integrity: "sha512-new",
+          tarball: "https://example.com/2.tgz",
+          permissions: ["shell.launch", "net.fetch"],
+        },
+      ],
+    };
+    marketMocks.pluginMarketIndex.mockResolvedValue(payload([multiVersionCard]));
+    marketMocks.installPlugin
+      .mockRejectedValueOnce({
+        code: "E_PERMISSIONS",
+        message: "新版本申请了额外权限",
+        detail: "新增权限：shell.launch",
+        retryable: false,
+      })
+      .mockResolvedValueOnce({
+        pluginId: "builtin.commands",
+        version: "1.0.0",
+        path: "/plugins/builtin.commands",
+      });
+
+    renderPanel({
+      installedIds: ["builtin.commands"],
+      installedVersions: { "builtin.commands": "2.0.0" },
+    });
+    await screen.findByText("快捷命令台");
+    fireEvent.click(screen.getByTestId("plugin-title-@deckpane/plugin-commands"));
+
+    // 从详情弹窗点击安装历史版本 1.0.0
+    const btn = await screen.findByTestId("plugin-install-version-1.0.0");
+    fireEvent.click(btn);
+
+    expect(await screen.findByText("该版本申请了额外权限")).toBeInTheDocument();
+    expect(screen.getByTestId("plugin-permission-modal")).toHaveTextContent(
+      "v1.0.0",
+    );
+
+    fireEvent.click(screen.getByTestId("plugin-permission-accept"));
+    await waitFor(() =>
+      expect(marketMocks.installPlugin).toHaveBeenLastCalledWith(
+        "@deckpane/plugin-commands",
+        "1.0.0",
+        true,
+      ),
+    );
+  });
+
+  it("方案 A：无图插件不显示图片区，多图插件支持卡片内 1/N 切换且不误开弹窗", async () => {
+    marketMocks.pluginMarketIndex.mockResolvedValue(
+      payload([
+        { ...themePlugin, screenshots: [] },
+        {
+          ...cardPlugin,
+          screenshots: ["screenshots/1.png", "screenshots/2.png"],
+        },
+      ]),
+    );
+    renderPanel();
+    await screen.findByText("快捷命令台");
+
+    const themeCard = screen.getByTestId("plugin-card-@deckpane/themes-atelier");
+    expect(themeCard.querySelector('[data-testid="plugin-card-cover"]')).toBeNull();
+
+    const cmdCard = screen.getByTestId("plugin-card-@deckpane/plugin-commands");
+    expect(cmdCard.querySelector('[data-testid="plugin-cover-counter"]')).toHaveTextContent(
+      "1 / 2",
+    );
+    const nextBtn = cmdCard.querySelector(
+      '[data-testid="plugin-cover-next"]',
+    ) as HTMLElement;
+    fireEvent.click(nextBtn);
+    expect(cmdCard.querySelector('[data-testid="plugin-cover-counter"]')).toHaveTextContent(
+      "2 / 2",
+    );
+    expect(
+      cmdCard.querySelector('[data-testid="plugin-card-cover-img"]'),
+    ).toHaveAttribute(
+      "src",
+      "https://cdn.jsdelivr.net/npm/@deckpane/plugin-commands@1.0.0/screenshots/2.png",
+    );
+    expect(screen.queryByTestId("plugin-detail-modal")).toBeNull();
+  });
 });

@@ -67,6 +67,90 @@ pub struct LoadedPlugin {
     /// 来源：`builtin`（随应用安装目录分发，删不掉）或 `user`（市场装进数据目录，可卸载）
     #[serde(default)]
     pub source: String,
+    /// 本地检测到的图标相对路径（通常为 `icon.png`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 本地检测到的截图相对路径列表（`screenshots/*.png|jpg|jpeg|webp|gif`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screenshots: Vec<String>,
+}
+
+/// 单个插件最多扫描展示的本地截图数量
+const MAX_LOCAL_SCREENSHOTS: usize = 8;
+
+/// 判断文件名是否为允许的位图扩展名（严格拒绝 SVG、HTML、脚本等）
+pub fn is_raster_image_extension(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    matches!(
+        Path::new(&lower).extension().and_then(|ext| ext.to_str()),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif")
+    )
+}
+
+/// 判断相对路径是否为合法的 `screenshots/<位图文件>`（不允许子目录嵌套、隐藏文件与穿越）
+pub fn is_allowed_screenshot_relpath(relative: &str) -> bool {
+    let trimmed = relative.trim_matches('/');
+    let mut parts = trimmed.split('/');
+    let Some(dir) = parts.next() else {
+        return false;
+    };
+    let Some(file) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() || dir != "screenshots" {
+        return false;
+    }
+    if file.is_empty() || file.starts_with('.') || file.contains('\\') || file.contains("..") {
+        return false;
+    }
+    is_raster_image_extension(file)
+}
+
+/// 判断相对路径是否为 `tdplugin://` 协议允许返回的本地视觉资产
+pub fn is_allowed_plugin_asset_relpath(relative: &str) -> bool {
+    let trimmed = relative.trim_matches('/');
+    trimmed == "icon.png" || is_allowed_screenshot_relpath(trimmed)
+}
+
+/// 根据位图相对路径返回对应的 MIME 类型
+pub fn plugin_asset_content_type(relative: &str) -> &'static str {
+    let lower = relative.to_ascii_lowercase();
+    match Path::new(&lower).extension().and_then(|ext| ext.to_str()) {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/png",
+    }
+}
+
+/// 探测插件目录内实际存在的本地图标与截图相对路径
+pub fn detect_plugin_visual_assets(plugin_dir: &Path) -> (Option<String>, Vec<String>) {
+    let icon = if plugin_dir.join("icon.png").is_file() {
+        Some("icon.png".to_string())
+    } else {
+        None
+    };
+
+    let mut screenshots = Vec::new();
+    let shots_dir = plugin_dir.join("screenshots");
+    if let Ok(entries) = fs::read_dir(&shots_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let rel = format!("screenshots/{name}");
+            if is_allowed_screenshot_relpath(&rel) {
+                screenshots.push(rel);
+            }
+        }
+    }
+    screenshots.sort();
+    screenshots.truncate(MAX_LOCAL_SCREENSHOTS);
+    (icon, screenshots)
 }
 
 /// 校验并解析插件目录内的相对资源路径，防止路径穿越与符号链接逃逸
@@ -683,12 +767,15 @@ fn scan_one_dir(dir: &Path, source: &str, out: &mut Vec<LoadedPlugin>) {
 
         let themes = load_plugin_themes(&plugin_dir, &manifest);
         let orb = load_plugin_orb(&plugin_dir, &manifest);
+        let (icon, screenshots) = detect_plugin_visual_assets(&plugin_dir);
         out.push(LoadedPlugin {
             manifest,
             plugin_dir: plugin_dir.to_string_lossy().into_owned(),
             themes,
             orb,
             source: source.to_string(),
+            icon,
+            screenshots,
         });
     }
 }
@@ -1486,6 +1573,44 @@ mod tests {
             .expect("dev 覆盖 builtin.clipboard 调试应放行");
         assert_eq!(clipboard_plugin.manifest.name, "调试剪贴板");
         assert_eq!(clipboard_plugin.source, "dev");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn detects_only_safe_raster_visual_assets() {
+        let root = create_temp_dir("visual_assets");
+        let dir = root.join("demo.visual");
+        let shots = dir.join("screenshots");
+        fs::create_dir_all(shots.join("nested")).unwrap();
+        fs::write(dir.join("manifest.json"), r#"{"apiVersion":"1.0","id":"demo.visual","name":"Visual","version":"1.0.0","permissions":[],"contributes":{}}"#).unwrap();
+        fs::write(dir.join("icon.png"), b"png").unwrap();
+        fs::write(shots.join("b.webp"), b"webp").unwrap();
+        fs::write(shots.join("a.png"), b"png").unwrap();
+        fs::write(shots.join("evil.svg"), b"<svg/>").unwrap();
+        fs::write(shots.join("note.txt"), b"txt").unwrap();
+        fs::write(shots.join(".hidden.png"), b"png").unwrap();
+        fs::write(shots.join("nested").join("deep.png"), b"png").unwrap();
+
+        let loaded = scan_plugins(&root);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].icon.as_deref(), Some("icon.png"));
+        assert_eq!(
+            loaded[0].screenshots,
+            vec![
+                "screenshots/a.png".to_string(),
+                "screenshots/b.webp".to_string()
+            ]
+        );
+
+        assert!(is_allowed_plugin_asset_relpath("icon.png"));
+        assert!(is_allowed_plugin_asset_relpath("screenshots/card.PNG"));
+        assert!(!is_allowed_plugin_asset_relpath("screenshots/evil.svg"));
+        assert!(!is_allowed_plugin_asset_relpath(
+            "screenshots/../secret.png"
+        ));
+        assert!(!is_allowed_plugin_asset_relpath("screenshots/nested/a.png"));
+        assert!(!is_allowed_plugin_asset_relpath("manifest.json"));
 
         fs::remove_dir_all(&root).ok();
     }

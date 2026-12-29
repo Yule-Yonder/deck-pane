@@ -7,6 +7,8 @@ export interface PluginIconProps {
   version?: string | null;
   /** 包内相对路径，通常是 icon.png */
   asset?: string | null;
+  /** 显式候选 URL 列表（优先级高于按 name/version/asset 推导） */
+  urls?: string[];
   /** 取不到图时显示的首字（一般是标题首字） */
   fallbackText: string;
   size?: number;
@@ -16,13 +18,15 @@ export function PluginIcon({
   name,
   version,
   asset = "icon.png",
+  urls,
   fallbackText,
   size = 36,
 }: PluginIconProps) {
   const candidates = useMemo(() => {
+    if (urls && urls.length > 0) return urls;
     if (!asset || !version) return [];
     return pluginAssetUrls(name, version, asset);
-  }, [name, version, asset]);
+  }, [urls, name, version, asset]);
   const [index, setIndex] = useState(0);
 
   // 换插件要重置回主源
@@ -34,9 +38,10 @@ export function PluginIcon({
   const style = {
     width: size,
     height: size,
-    borderRadius: 8,
+    borderRadius: 10,
     background: "var(--td-item-bg)",
-    color: "var(--td-text-muted)",
+    color: "var(--td-accent)",
+    border: "1px solid var(--td-card-border)",
   } as const;
 
   if (src) {

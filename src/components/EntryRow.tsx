@@ -32,6 +32,8 @@ interface Props {
   draggable?: boolean;
   onSelectToggle?: (itemId: string, event: { shiftKey: boolean; ctrlOrMeta: boolean }) => void;
   onItemDragStart?: (itemId: string, event: React.DragEvent<HTMLDivElement>) => void;
+  /** 优先于 HTML5 draggable 的 Pointer Events 拖拽入口（兼容 Windows WebView2） */
+  onItemPointerDown?: (itemId: string, event: React.PointerEvent<HTMLDivElement>) => void;
   onLaunch: (item: CardItem) => void;
   onOpenTerminal: (path: string) => void;
   onCopyVault: (vaultId: string) => void;
@@ -54,6 +56,7 @@ export function EntryRow({
   draggable = false,
   onSelectToggle,
   onItemDragStart,
+  onItemPointerDown,
   onLaunch,
   onOpenTerminal,
   onCopyVault,
@@ -262,7 +265,7 @@ export function EntryRow({
     <div
       tabIndex={0}
       title={actionTitle}
-      draggable={draggable}
+      draggable={draggable && !onItemPointerDown}
       data-selectable-tile="true"
       data-item-id={item.id}
       data-invalid-path={invalid ? "true" : undefined}
@@ -281,8 +284,13 @@ export function EntryRow({
         } as CSSProperties
       }
       onDragStart={
-        draggable && onItemDragStart
+        draggable && !onItemPointerDown && onItemDragStart
           ? (e) => onItemDragStart(item.id, e)
+          : undefined
+      }
+      onPointerDown={
+        draggable && onItemPointerDown
+          ? (e) => onItemPointerDown(item.id, e)
           : undefined
       }
       onClick={(e) => {

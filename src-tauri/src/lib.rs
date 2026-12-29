@@ -805,6 +805,10 @@ pub fn run() {
         .register_uri_scheme_protocol("tdclip", |ctx, request| {
             commands::respond_clipboard_image_protocol(ctx.app_handle(), &request)
         })
+        // 已安装插件视觉资产只读协议：按 plugin_id 反查目录，仅放行 icon.png 与 screenshots/* 位图
+        .register_uri_scheme_protocol("tdplugin", |ctx, request| {
+            commands::respond_plugin_asset_protocol(ctx.app_handle(), &request)
+        })
         .setup(|app| {
             let (paths, bootstrap_file) = resolve_runtime_paths()?;
             let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
@@ -1255,6 +1259,7 @@ pub fn run() {
             commands::get_app_update_snapshot,
             commands::check_app_update,
             commands::download_and_install_app_update,
+            commands::plugin_local_detail,
             commands::plugin_market_detail,
             commands::plugin_market_index,
             commands::install_plugin,
