@@ -278,6 +278,8 @@ mod tests {
             } else {
                 "user".to_string()
             },
+            icon: None,
+            screenshots: Vec::new(),
         }
     }
 

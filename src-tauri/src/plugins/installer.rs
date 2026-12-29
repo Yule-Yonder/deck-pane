@@ -57,6 +57,9 @@ pub fn is_whitelisted(relative: &str) -> bool {
     if WHITELIST_FILES.contains(&trimmed) {
         return true;
     }
+    if crate::plugins::loader::is_allowed_screenshot_relpath(trimmed) {
+        return true;
+    }
     let mut parts = trimmed.split('/');
     matches!(parts.next(), Some(first) if WHITELIST_DIRS.contains(&first))
 }
@@ -682,6 +685,12 @@ mod tests {
         assert!(is_whitelisted("manifest.json"));
         assert!(is_whitelisted("themes/a.css"));
         assert!(is_whitelisted("dist/index.html"));
+        assert!(is_whitelisted("screenshots/card.png"));
+        assert!(is_whitelisted("screenshots/preview.webp"));
+        assert!(!is_whitelisted("screenshots/evil.svg"));
+        assert!(!is_whitelisted("screenshots/x.html"));
+        assert!(!is_whitelisted("screenshots/sub/a.png"));
+        assert!(!is_whitelisted("screenshots/../a.png"));
         assert!(!is_whitelisted("node_modules/x.js"));
         assert!(!is_whitelisted("src/main.ts"));
         assert!(!is_whitelisted(""));
