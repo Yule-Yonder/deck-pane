@@ -98,11 +98,14 @@ import type { CardInstance, DesktopRect, DockSettings } from "../shared/types";
 
 import {
   buildRuntimeFontTokens,
+  buildRuntimeSurfaceTokens,
   resolveEffectiveAmbientClock,
   resolveEffectiveDesktopChrome,
   resolveThemeAppearance,
+  resolveThemeDefaultOpacity,
 } from "../shared/themeEngine";
 import type { LoadedTheme } from "../shared/ipc";
+import type { OrganizerLayout } from "../shared/organizerLayout";
 
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 
@@ -683,6 +686,96 @@ export function DesktopApp() {
     themeAppearance.workspace.layout?.layoutId === "builtin.mechanical-reel";
   const workspace = useSandboxWorkspace(activeTheme, plugins, settings.enabledPlugins, workspaceReady, galleryOpen);
   const { visible: workspaceVisible, setShowCards } = workspace;
+  const replacedCardTypes = useMemo(() => {
+    const set = new Set<string>();
+    if (workspaceVisible && workspace.layout) {
+      for (const id of workspace.layout.replaces) set.add(id);
+    }
+    return set;
+  }, [workspaceVisible, workspace.layout]);
+
+  const handleWorkspaceSelectTheme = useCallback(
+    (themeId: string) => {
+      const targetLayout = workspace.layout;
+      if (!targetLayout || !targetLayout.siblingThemeIds.includes(themeId)) return;
+      const owner = plugins.find((p) => p.manifest.id === targetLayout.pluginId);
+      const nextTheme = owner?.themes?.find((t) => t.id === themeId);
+      if (!nextTheme) return;
+      setSettings((prev) => {
+        if (prev.themeId === nextTheme.id) return prev;
+        const next: DockSettings = {
+          ...prev,
+          themeId: nextTheme.id,
+          cardOpacity: resolveThemeDefaultOpacity(nextTheme),
+        };
+        void saveSettings(next);
+        return next;
+      });
+    },
+    [plugins, setSettings, workspace.layout],
+  );
+
+  const handleWorkspaceUpdateOrganizer = useCallback(
+    (nextLayout: OrganizerLayout) => {
+      const existing = cards.find((c) => c.pluginTypeId === "desktop-organizer");
+      if (existing) {
+        handleUpdateCard({
+          ...existing,
+          pluginConfig: { ...existing.pluginConfig, organizerLayout: nextLayout },
+        });
+        return;
+      }
+      handleCreateCard({
+        kind: "plugin",
+        title: "桌面整理",
+        pluginTypeId: "desktop-organizer",
+        pluginConfig: {
+          organizerMode: "custom",
+          organizerLayout: nextLayout,
+        },
+        defaultSize: { width: 416, height: 480 },
+        unique: true,
+      });
+    },
+    [cards, handleCreateCard, handleUpdateCard],
+  );
+
+  const handleWorkspaceAddContainerItem = useCallback(
+    (cardId: string, path: string, title?: string, folder = false) => {
+      const target = cards.find((c) => c.id === cardId && c.kind === "container" && !c.pluginTypeId);
+      if (!target) return;
+      const leaf = path.split(/[\\/]/).pop() || path;
+      const itemTitle = title || leaf.replace(/\.(exe|lnk)$/i, "");
+      const now = new Date().toISOString();
+      const item = folder
+        ? { id: crypto.randomUUID(), type: "folder" as const, title: itemTitle, targetPath: path, createdAt: now, updatedAt: now }
+        : /\.(exe|lnk)$/i.test(path)
+          ? { id: crypto.randomUUID(), type: "tool" as const, title: itemTitle, toolConfig: { path, subtype: "exe" as const }, createdAt: now, updatedAt: now }
+          : { id: crypto.randomUUID(), type: "file" as const, title: itemTitle, targetPath: path, createdAt: now, updatedAt: now };
+      handleUpdateCard({ ...target, items: [...(target.items ?? []), item] });
+    },
+    [cards, handleUpdateCard],
+  );
+
+  const handleWorkspaceRemoveContainerItem = useCallback(
+    (cardId: string, itemId: string) => {
+      const target = cards.find((c) => c.id === cardId && c.kind === "container" && !c.pluginTypeId);
+      if (!target) return;
+      handleUpdateCard({ ...target, items: (target.items ?? []).filter((item) => item.id !== itemId) });
+    },
+    [cards, handleUpdateCard],
+  );
+
+  const handleWorkspaceRevealCard = useCallback(
+    (cardId: string) => {
+      const target = cards.find((c) => c.id === cardId);
+      if (!target) return;
+      if (target.hidden) {
+        handleRestoreCard(cardId);
+      }
+    },
+    [cards, handleRestoreCard],
+  );
   const effectiveChrome = useMemo(
     () => resolveEffectiveDesktopChrome(settings.desktopChromeMode, activeTheme),
     [settings.desktopChromeMode, activeTheme],
@@ -2118,15 +2211,18 @@ export function DesktopApp() {
     };
   }, [explicitPages, goToPage, handleCreateCardOnPage, handleRestoreCardOnPage, pagedLayout.pageCount, setShowCards]);
 
-  // 下发给卡片的令牌：主题令牌 + 字体相关运行时时令
-  // 沙箱插件在独立 iframe 里拿不到宿主 :root，只能靠这里一并下发字体族与缩放
-  const runtimeThemeTokens = useMemo(
-    () => ({
+  // 下发给卡片的令牌：主题令牌 + 字体与运行时表面令牌（与 applyThemeTokens 共用单一解析函数，杜绝左右色差）
+  const runtimeThemeTokens = useMemo(() => {
+    const surface = buildRuntimeSurfaceTokens(
+      activeTheme.tokens,
+      settings.cardOpacity ?? resolveThemeDefaultOpacity(activeTheme),
+    );
+    return {
       ...activeTheme.tokens,
+      ...surface.tokens,
       ...buildRuntimeFontTokens(settings.fontFamily, settings.fontScale),
-    }),
-    [activeTheme, settings.fontFamily, settings.fontScale],
-  );
+    };
+  }, [activeTheme, settings.fontFamily, settings.fontScale, settings.cardOpacity]);
 
   const renderDesktopCard = (card: CardInstance) => (
 
@@ -2368,11 +2464,30 @@ export function DesktopApp() {
           width={viewportWidth}
           height={viewportHeight}
           cards={cards}
+          plugins={plugins}
+          enabledPluginIds={settings.enabledPlugins}
           dockEdge={settings.dockEdge}
           themeTokens={runtimeThemeTokens}
+          layoutLocked={settings.layoutLocked}
+          singleClickOpen={Boolean(settings.singleClickOpen)}
           visible={workspaceVisible}
           onHitChange={handleShapedHitChange}
           onFailure={workspace.setFailure}
+          onSelectTheme={handleWorkspaceSelectTheme}
+          onOpenGallery={() => setGalleryOpen(true)}
+          onUpdateCard={(updated) => {
+            const source = cards.find((item) => item.id === updated.id);
+            handleUpdateCard({
+              ...updated,
+              desktopLayout: source?.desktopLayout ?? updated.desktopLayout,
+            });
+          }}
+          onUpdateLayout={handlePagedUpdateLayout}
+          onDeleteCard={handleDeleteCard}
+          onUpdateOrganizer={handleWorkspaceUpdateOrganizer}
+          onRevealCard={handleWorkspaceRevealCard}
+          onAddContainerItem={handleWorkspaceAddContainerItem}
+          onRemoveContainerItem={handleWorkspaceRemoveContainerItem}
         />
       )}
       <WorkspaceSwitch workspace={workspace} hasCards={cards.length > 0} />
@@ -2699,7 +2814,9 @@ export function DesktopApp() {
 
         cards={cards}
 
-      hiddenCards={hiddenCards}
+        hiddenCards={hiddenCards}
+
+        replacedCardTypes={replacedCardTypes}
 
         onRestoreCard={handleRestoreCardOnPage}
 

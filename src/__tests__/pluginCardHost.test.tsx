@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PluginCardHost } from "../components/PluginCardHost";
+import { clearPluginEntryCache, PluginCardHost } from "../components/PluginCardHost";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 describe("PluginCardHost 宿主加载与持久化桥接", () => {
   afterEach(() => {
     cleanup();
+    clearPluginEntryCache();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     vi.clearAllMocks();
   });

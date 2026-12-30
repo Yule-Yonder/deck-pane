@@ -27,6 +27,8 @@ const ALLOWED_MENU_ICONS = new Set<NonNullable<CustomContextMenuAction["icon"]>>
   "star",
   "trash",
   "check-square",
+  "monitor",
+  "palette",
 ]);
 
 const ALLOWED_MENU_ICON_KINDS = new Set<
@@ -94,10 +96,12 @@ export function buildPluginContextMenuRequest(
       ALLOWED_MENU_ICONS.has(rawIcon as NonNullable<CustomContextMenuAction["icon"]>)
         ? (rawIcon as NonNullable<CustomContextMenuAction["icon"]>)
         : undefined;
+    const group = trimBoundedText(obj.group, 32);
     actions.push({
       id,
       label,
       icon,
+      group,
       primary: Boolean(obj.primary),
       danger: Boolean(obj.danger),
       onSelect: () => onSelectAction(id),

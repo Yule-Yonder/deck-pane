@@ -54,6 +54,9 @@ export function formatContributes(
   const items: string[] = [];
   if (contributes.cardTypes > 0) items.push(`${contributes.cardTypes} 卡片`);
   if (contributes.themes > 0) items.push(`${contributes.themes} 主题`);
+  if ((contributes.workspaceLayouts ?? 0) > 0) {
+    items.push(`${contributes.workspaceLayouts} 工作区`);
+  }
   if (contributes.orb > 0) items.push(`${contributes.orb} 悬浮球`);
   return items;
 }
@@ -137,7 +140,11 @@ export function marketScreenshotGroups(
 /** 从已安装插件推导能力列表 */
 export function inferLoadedCapabilities(plugin: LoadedPlugin): string[] {
   const caps: string[] = [];
-  if (plugin.themes.length > 0 || (plugin.manifest.contributes.themes?.length ?? 0) > 0) {
+  if (
+    plugin.themes.length > 0 ||
+    (plugin.manifest.contributes.themes?.length ?? 0) > 0 ||
+    (plugin.manifest.contributes.workspaceLayouts?.length ?? 0) > 0
+  ) {
     caps.push("theme");
   }
   if ((plugin.manifest.contributes.cardTypes?.length ?? 0) > 0) {
@@ -151,6 +158,7 @@ export function inferLoadedCapabilities(plugin: LoadedPlugin): string[] {
 
 /** 从已安装插件构造贡献摘要 */
 export function inferLoadedContributes(plugin: LoadedPlugin): MarketContributes {
+  const workspaceLayouts = plugin.manifest.contributes.workspaceLayouts?.length ?? 0;
   return {
     themes: Math.max(
       plugin.themes.length,
@@ -158,6 +166,7 @@ export function inferLoadedContributes(plugin: LoadedPlugin): MarketContributes 
     ),
     cardTypes: plugin.manifest.contributes.cardTypes?.length ?? 0,
     orb: plugin.orb || plugin.manifest.contributes.orb ? 1 : 0,
+    ...(workspaceLayouts > 0 ? { workspaceLayouts } : {}),
   };
 }
 

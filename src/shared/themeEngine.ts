@@ -931,6 +931,54 @@ export function baseTokensFor(scheme: "light" | "dark"): Record<string, string> 
   return scheme === "dark" ? { ...BASE_TOKENS_DARK } : { ...BASE_TOKENS_LIGHT };
 }
 
+const appliedTokenKeysByDoc = new WeakMap<Document, Set<string>>();
+
+/** 计算宿主与沙箱 iframe 共享的运行时表面令牌（确保 --td-card-bg / --td-item-bg / --td-card-border 完全一致） */
+export function buildRuntimeSurfaceTokens(
+  tokens: Record<string, string>,
+  rawAlpha?: unknown,
+): {
+  alpha: number;
+  detailScale: number;
+  tokens: Record<string, string>;
+} {
+  const normalized = normalizeSurfaceTokens(tokens);
+  const alpha = clampCardOpacity(rawAlpha);
+  const cardRgb = normalized["--td-card-rgb"] ?? "255 255 255";
+  const cardBaseAlpha =
+    Number(normalized["--td-card-base-alpha"] ?? "0.66") || 0.66;
+  const itemRgb = normalized["--td-item-rgb"] ?? cardRgb;
+  const itemBaseAlpha =
+    Number(normalized["--td-item-base-alpha"] ?? "0.56") || 0.56;
+  const borderRgb = normalized["--td-border-rgb"] ?? "255 255 255";
+  const borderBaseAlpha =
+    Number(normalized["--td-border-base-alpha"] ?? "0.78") || 0.78;
+
+  const safeBase = Math.max(cardBaseAlpha, 0.2);
+  const detailScale = Math.max(0.45, Math.min(1.5, alpha / safeBase));
+  const itemAlpha = Number(
+    Math.min(0.95, Math.max(0.04, itemBaseAlpha * detailScale)).toFixed(3),
+  );
+  const borderAlpha = Number(
+    (alpha >= 0.99
+      ? Math.max(borderBaseAlpha, 0.92)
+      : Math.min(1, Math.max(0.12, borderBaseAlpha * detailScale))
+    ).toFixed(3),
+  );
+  return {
+    alpha,
+    detailScale,
+    tokens: {
+      "--td-alpha": String(alpha),
+      "--td-detail-scale": String(Number(detailScale.toFixed(3))),
+      "--td-card-rgb": cardRgb,
+      "--td-card-bg": `rgb(${cardRgb} / ${alpha})`,
+      "--td-item-bg": `rgb(${itemRgb} / ${itemAlpha})`,
+      "--td-card-border": `rgb(${borderRgb} / ${borderAlpha})`,
+    },
+  };
+}
+
 export function applyThemeTokens(
   doc: Document,
   tokens: Record<string, string>,
@@ -962,11 +1010,23 @@ export function applyThemeTokens(
   } else if (appearance.surface.mode === "minimal") {
     merged["--td-card-shadow"] = normalized["--td-card-shadow"] ?? "none";
   }
+  const nextKeys = new Set<string>();
   for (const [key, value] of Object.entries(merged)) {
     if (key.startsWith("--td-")) {
       rootStyle.setProperty(key, value);
+      nextKeys.add(key);
     }
   }
+  // 清理上一个主题留下的私有/多余 --td-* 变量，防止跨主题切换污染宿主 :root
+  const prevKeys = appliedTokenKeysByDoc.get(doc);
+  if (prevKeys) {
+    for (const key of prevKeys) {
+      if (!nextKeys.has(key)) {
+        rootStyle.removeProperty(key);
+      }
+    }
+  }
+  appliedTokenKeysByDoc.set(doc, nextKeys);
   // 全局字体族与字号：字号交给 html 的 font-size 基准（见 index.css），
   // 组件里的 text-[Nrem] 与 Tailwind 的 text-xs/sm 会自动跟着缩放
   const fontScale = clampFontScale(options?.fontScale);
@@ -977,34 +1037,11 @@ export function applyThemeTokens(
   rootStyle.setProperty("--td-font-mono", DEFAULT_FONT_MONO_STACK);
   publishAppliedFont(fontScale, fontFamily, appearance);
   // 绝对不透明度（0.30 ~ 1.0）：100% 即真·完全不透明（alpha = 1），条目/边框按相对主题基准缩放保证浅深主题皆可读
-  const alpha = clampCardOpacity(options?.alpha);
-  const cardRgb = normalized["--td-card-rgb"] ?? "255 255 255";
-  const cardBaseAlpha =
-    Number(normalized["--td-card-base-alpha"] ?? "0.66") || 0.66;
-  const itemRgb = normalized["--td-item-rgb"] ?? cardRgb;
-  const itemBaseAlpha =
-    Number(normalized["--td-item-base-alpha"] ?? "0.56") || 0.56;
-  const borderRgb = normalized["--td-border-rgb"] ?? "255 255 255";
-  const borderBaseAlpha =
-    Number(normalized["--td-border-base-alpha"] ?? "0.78") || 0.78;
-
-  const safeBase = Math.max(cardBaseAlpha, 0.2);
-  const detailScale = Math.max(0.45, Math.min(1.5, alpha / safeBase));
-  const itemAlpha = Number(
-    Math.min(0.95, Math.max(0.04, itemBaseAlpha * detailScale)).toFixed(3),
-  );
-  const borderAlpha = Number(
-    (alpha >= 0.99
-      ? Math.max(borderBaseAlpha, 0.92)
-      : Math.min(1, Math.max(0.12, borderBaseAlpha * detailScale))
-    ).toFixed(3),
-  );
-
-  rootStyle.setProperty("--td-alpha", String(alpha));
-  rootStyle.setProperty("--td-detail-scale", String(Number(detailScale.toFixed(3))));
-  rootStyle.setProperty("--td-card-bg", `rgb(${cardRgb} / ${alpha})`);
-  rootStyle.setProperty("--td-item-bg", `rgb(${itemRgb} / ${itemAlpha})`);
-  rootStyle.setProperty("--td-card-border", `rgb(${borderRgb} / ${borderAlpha})`);
+  const surface = buildRuntimeSurfaceTokens(normalized, options?.alpha);
+  const alpha = surface.alpha;
+  for (const [key, value] of Object.entries(surface.tokens)) {
+    rootStyle.setProperty(key, value);
+  }
   // 低透明度下加文字阴影兜底（CSS 按 data 属性匹配，避免给每张卡片挂类）
   doc.documentElement.dataset.tdAlphaContrast =
     alpha < ALPHA_CONTRAST_THRESHOLD ? "1" : "0";

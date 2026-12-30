@@ -1011,6 +1011,14 @@ export function openSettingsWindow(tab?: string): Promise<void> {
   return safeInvoke("open_settings_window", tab ? { tab } : undefined, () => undefined);
 }
 
+/** 受控白名单内的 Windows 系统设置页面 */
+export type WindowsSettingsPage = "display" | "personalization";
+
+/** 打开 Windows 系统设置指定页面（显示设置 / 个性化） */
+export function openWindowsSettingsPage(page: WindowsSettingsPage): Promise<void> {
+  return safeInvoke("open_windows_settings_page", { page }, () => undefined);
+}
+
 /** 读取当前系统壁纸路径 */
 export function readWallpaperInfo(): Promise<WallpaperInfo> {
   return safeInvoke("read_wallpaper_info", undefined, () => ({ path: null }));
@@ -1206,6 +1214,20 @@ export function readPluginEntry(
   entry: string,
 ): Promise<string> {
   return safeInvoke("read_plugin_entry", { pluginId, entry }, () => "");
+}
+
+/** 将图标缓存目录中的 `<hash>.png` 批量读为 data URL（供沙箱 srcDoc iframe 安全渲染） */
+export function readCachedIconsDataUrls(
+  keys: string[],
+): Promise<Record<string, string>> {
+  if (keys.length === 0) {
+    return Promise.resolve({});
+  }
+  return safeInvoke<Record<string, string>>(
+    "read_cached_icons_data_urls",
+    { keys },
+    () => ({}),
+  );
 }
 
 export function readWorkspaceLayoutConfig(pluginId: string, layoutId: string) {
@@ -2133,6 +2155,7 @@ export interface MarketContributes {
   themes: number;
   cardTypes: number;
   orb: number;
+  workspaceLayouts?: number;
 }
 
 /** 市场里的插件条目 */

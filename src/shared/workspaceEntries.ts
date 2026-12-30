@@ -99,6 +99,23 @@ export function buildWorkspaceEntries(cards: CardInstance[]): WorkspaceEntry[] {
   }));
 }
 
+/** 按 (cardId, itemId) 收集可见入口的图标缓存键，供宿主内部批量转成 data URL 后再下发 */
+export function collectWorkspaceEntryIconKeys(cards: CardInstance[]): Map<string, string> {
+  const keys = new Map<string, string>();
+  const cardById = new Map(cards.map(c => [c.id, c]));
+  for (const entry of visibleEntries(cards)) {
+    const rawItems = cardById.get(entry.id)?.items ?? [];
+    const itemById = new Map(rawItems.map(i => [i.id, i]));
+    for (const { item } of entry.items) {
+      const iconKey = itemById.get(item.id)?.iconCacheKey?.trim();
+      if (iconKey) {
+        keys.set(`${entry.id}\0${item.id}`, iconKey);
+      }
+    }
+  }
+  return keys;
+}
+
 /** 每次运行都从当前卡片重新解析，不接受插件传入的路径或缓存的启动配置。 */
 export function resolveWorkspaceLaunch(
   cards: CardInstance[], cardId: string, itemId: string,

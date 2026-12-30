@@ -29,6 +29,8 @@ interface Props {
   hiddenCards?: CardInstance[];
   onRestoreCard?: (cardId: string) => void;
   onAddStarterCards?: () => void;
+  /** 当前工作区布局接管/取代的卡片类型（画廊内灰显提示「已由工作区接管」） */
+  replacedCardTypes?: ReadonlySet<string>;
   onCreateCard: (draft: CardTemplateDraft) => void | boolean;
   onClose: () => void;
 }
@@ -43,6 +45,7 @@ export function CardGalleryModal({
   hiddenCards = [],
   onRestoreCard,
   onAddStarterCards,
+  replacedCardTypes,
   onCreateCard,
   onClose,
 }: Props) {
@@ -228,11 +231,13 @@ export function CardGalleryModal({
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             {pluginCards.map(({ pluginName, cardType }) => {
+              const replaced = Boolean(replacedCardTypes?.has(cardType.typeId));
               const added = isAdded({
                 kind: "plugin",
                 pluginTypeId: cardType.typeId,
                 unique: cardType.unique,
               });
+              const disabled = added || replaced;
               const defaultConfig: Record<string, unknown> = {};
               if (cardType.configSchema) {
                 for (const [key, field] of Object.entries(cardType.configSchema)) {
@@ -246,9 +251,16 @@ export function CardGalleryModal({
                   key={cardType.typeId}
                   type="button"
                   data-testid={`gallery-plugin-${cardType.typeId}`}
-                  disabled={added}
-                  title={added ? "唯一卡片：已添加过一次，无需重复创建" : undefined}
+                  disabled={disabled}
+                  title={
+                    replaced
+                      ? "当前主题工作区已接管此卡片能力，切回其他主题后自动恢复"
+                      : added
+                        ? "唯一卡片：已添加过一次，无需重复创建"
+                        : undefined
+                  }
                   onClick={() => {
+                    if (replaced) return;
                     const created = onCreateCard({
                       kind: "plugin",
                       title: customTitle.trim() || cardType.title,
@@ -273,11 +285,13 @@ export function CardGalleryModal({
                       )}
                     </span>
                     <span className="text-[0.625rem] px-1.5 py-0.5 rounded td-surface-hover shrink-0">
-                      {added
-                        ? "已添加"
-                        : cardType.rendering === "native"
-                          ? "内置扩展"
-                          : pluginName}
+                      {replaced
+                        ? "已由工作区接管"
+                        : added
+                          ? "已添加"
+                          : cardType.rendering === "native"
+                            ? "内置扩展"
+                            : pluginName}
                     </span>
                   </div>
                   <p className="text-[0.625rem] text-[var(--td-text-muted)]">

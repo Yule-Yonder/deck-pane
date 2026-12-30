@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  launchTool, listDesktopShortcuts, openFolderOrTerminal, readWorkspaceLayoutConfig,
+  launchTool, listDesktopShortcuts, openFolderOrTerminal, openWindowsSettingsPage, readWorkspaceLayoutConfig,
   resolveShortcutIconSrc, saveWorkspaceLayoutConfig,
   type LoadedPlugin, type LoadedTheme,
 } from "../shared/ipc";
 import {
-  createWorkspaceBridge, isWorkspaceTransition, openWorkspaceStore, resolveSandboxLayout, workspaceDesktopChange,
+  buildSlotClipPath, buildWorkspaceCardSummaries, createWorkspaceBridge, isWorkspaceTransition, openWorkspaceStore,
+  resolveSandboxLayout, sanitizeWorkspaceOccluders, sanitizeWorkspaceSlots, workspaceDesktopChange,
   type SandboxLayout,
 } from "../shared/sandboxWorkspace";
 import { resolveActiveTheme, resolveAvailableThemes } from "../shared/themeEngine";
@@ -16,6 +17,7 @@ vi.mock("../shared/ipc", () => ({
   launchTool: vi.fn(),
   listDesktopShortcuts: vi.fn(),
   openFolderOrTerminal: vi.fn(),
+  openWindowsSettingsPage: vi.fn(),
   readWorkspaceLayoutConfig: vi.fn(),
   resolveShortcutIconSrc: vi.fn(),
   saveWorkspaceLayoutConfig: vi.fn(),
@@ -47,7 +49,7 @@ function plugin(id = "demo", overrides: Partial<WorkspaceLayoutContribution> = {
 
 const layout: SandboxLayout = {
   key: "demo-key", pluginId: "demo", layoutId: "demo.layout", entry: "dist/layout.html",
-  permissions: [],
+  permissions: [], replaces: [], siblingThemeIds: ["demo-theme"],
 };
 
 describe("沙箱工作区挂载", () => {
@@ -95,16 +97,16 @@ describe("沙箱工作区挂载", () => {
     }
   });
 
-  it("进入、退出和更换沙箱时跳过经典重排，插件失效后仍保留原卡片", () => {
+  it("进入和同沙箱主题切换跳过经典重排，离开沙箱时允许目标主题接管并保留原卡片", () => {
     const regular: LoadedTheme = { id: "regular", name: "默认", tokens: {}, css: "" };
     const builtin = plugin("builtin", { layoutId: "builtin.mechanical-reel" }).themes[0];
     const sandbox = plugin().themes[0];
     const other = plugin("other", { layoutId: "other.layout" }).themes[0];
     expect(isWorkspaceTransition(regular, sandbox)).toBe(true);
-    expect(isWorkspaceTransition(sandbox, regular)).toBe(true);
+    expect(isWorkspaceTransition(sandbox, regular)).toBe(false);
     expect(isWorkspaceTransition(sandbox, other)).toBe(true);
     expect(isWorkspaceTransition(builtin, sandbox)).toBe(true);
-    expect(isWorkspaceTransition(sandbox, resolveActiveTheme(resolveAvailableThemes([], []), sandbox.id))).toBe(true);
+    expect(isWorkspaceTransition(sandbox, resolveActiveTheme(resolveAvailableThemes([], []), sandbox.id))).toBe(false);
     expect(isWorkspaceTransition(regular, builtin)).toBe(false);
     expect(isWorkspaceTransition(builtin, regular)).toBe(false);
   });
@@ -282,5 +284,123 @@ describe("工作区宿主桥", () => {
     expect((await rpc("storage.get", { key: "active" })).result).toBe(2);
     expect((await rpc("storage.get")).result).toEqual({ active: 2 });
     expect((await rpc("storage.get", { key: "toString" })).result).toBeNull();
+  });
+
+  it("occluders 清洗与网格减法镂空在重叠/边界/全遮挡场景下结果准确", () => {
+    const clean = sanitizeWorkspaceOccluders(
+      [
+        { x: -10, y: 20, width: 100, height: 80 },
+        { x: 10, y: 10, width: 1, height: 50 },
+        { x: 100, y: 100, width: 2000, height: 2000 },
+      ],
+      800,
+      600,
+    );
+    expect(clean).toEqual([
+      { x: 0, y: 20, width: 90, height: 80 },
+      { x: 100, y: 100, width: 700, height: 500 },
+    ]);
+    const slot = { cardId: "c1", x: 100, y: 100, width: 400, height: 300, clipTop: 20, clipBottom: 20 };
+    expect(buildSlotClipPath(slot, [])).toBe("inset(20px 0px 20px 0px)");
+    expect(buildSlotClipPath(slot, [{ x: 100, y: 100, width: 400, height: 300 }])).toBe("inset(100%)");
+    // 两个交叉浮层不应产生反转可见区
+    const overlapping = buildSlotClipPath(slot, [
+      { x: 150, y: 120, width: 150, height: 150 },
+      { x: 200, y: 150, width: 150, height: 150 },
+    ]);
+    expect(overlapping).toContain('path("');
+    expect(overlapping).not.toContain("M100 50H200");
+  });
+
+  it("buildWorkspaceCardSummaries 正确推导每张卡片的 preferredWidth / preferredHeight", () => {
+    const customPlugin = plugin("pet");
+    customPlugin.manifest.contributes.cardTypes = [{
+      typeId: "pixel-pet",
+      title: "像素小搭子",
+      entry: "dist/index.html",
+      defaultSize: { width: 280, height: 260 },
+    }];
+    const cards = [
+      { ...container(), id: "c-custom", desktopLayout: { xPct: 0, yPct: 0, width: 320, height: 480 } },
+      { id: "c-pet", kind: "plugin", pluginTypeId: "pixel-pet", title: "像素小搭子", hidden: false, items: [],
+        desktopLayout: { xPct: 0, yPct: 0, width: 0, height: 0 }, pinnedInDrawer: false, drawerOrder: 0 },
+      { id: "c-notes", kind: "notes", title: "随笔", hidden: false, items: [],
+        desktopLayout: { xPct: 0, yPct: 0, width: 0, height: 0 }, pinnedInDrawer: false, drawerOrder: 0 },
+    ] as CardInstance[];
+    const summaries = buildWorkspaceCardSummaries(cards, [customPlugin], []);
+    expect(summaries.find(s => s.id === "c-custom")).toMatchObject({ preferredWidth: 320, preferredHeight: 480 });
+    expect(summaries.find(s => s.id === "c-pet")).toMatchObject({ preferredWidth: 280, preferredHeight: 260 });
+    expect(summaries.find(s => s.id === "c-notes")).toMatchObject({ preferredWidth: 320, preferredHeight: 320 });
+  });
+
+  it("sanitizeWorkspaceSlots 仅保留合法序号徽标与 frameless 标记", () => {
+    const allowed = new Set(["c1", "c2"]);
+    const cleaned = sanitizeWorkspaceSlots(
+      [
+        { cardId: "c1", x: 10, y: 20, width: 300, height: 200, frameless: true, ordinal: "05" },
+        { cardId: "c2", x: 10, y: 20, width: 300, height: 200, ordinal: "bad!" },
+      ],
+      1280,
+      720,
+      allowed,
+    );
+    expect(cleaned).toEqual([
+      { cardId: "c1", x: 10, y: 20, width: 300, height: 200, frameless: true, ordinal: "05" },
+      { cardId: "c2", x: 10, y: 20, width: 300, height: 200 },
+    ]);
+  });
+
+  it("sanitizeWorkspaceSlots 在卡片探入/滑出视口上下边缘时保留完整宽高，并丢弃完全离屏槽位", () => {
+    const allowed = new Set(["bottom-peek", "top-peek", "off-bottom", "off-top", "off-left", "off-right"]);
+    const cleaned = sanitizeWorkspaceSlots(
+      [
+        { cardId: "bottom-peek", x: 200, y: 597, width: 820, height: 320, clipBottom: 197, frameless: true },
+        { cardId: "top-peek", x: 200, y: -150, width: 820, height: 320, clipTop: 150, frameless: true },
+        { cardId: "off-bottom", x: 200, y: 720, width: 820, height: 320 },
+        { cardId: "off-top", x: 200, y: -320, width: 820, height: 320 },
+        { cardId: "off-left", x: -820, y: 100, width: 820, height: 320 },
+        { cardId: "off-right", x: 1280, y: 100, width: 820, height: 320 },
+      ],
+      1280,
+      720,
+      allowed,
+    );
+    expect(cleaned).toEqual([
+      { cardId: "bottom-peek", x: 200, y: 597, width: 820, height: 320, clipBottom: 197, frameless: true },
+      { cardId: "top-peek", x: 200, y: -150, width: 820, height: 320, clipTop: 150, frameless: true },
+    ]);
+  });
+
+  it("buildWorkspaceCardSummaries 排除已隐藏卡片与仅由胶囊承载的 reminder-board", () => {
+    const cards = [
+      { ...container(), id: "c-visible", hidden: false },
+      { ...container(), id: "c-hidden", hidden: true },
+      {
+        id: "c-reminder",
+        kind: "plugin",
+        pluginTypeId: "reminder-board",
+        title: "提醒",
+        hidden: false,
+        items: [],
+        desktopLayout: { xPct: 0, yPct: 0, width: 320, height: 288 },
+        pinnedInDrawer: false,
+        drawerOrder: 0,
+      },
+    ] as CardInstance[];
+    const summaries = buildWorkspaceCardSummaries(cards, [], []);
+    expect(summaries.map((s) => s.id)).toEqual(["c-visible"]);
+  });
+
+  it("workspace.action 仅允许打开白名单 Windows 系统设置页面", async () => {
+    const denied = await bridge([]);
+    expect((await denied.rpc("workspace.action", { action: "openWindowsSettings", page: "display" })).error).toContain("未授权");
+    const { rpc } = await bridge(["workspace.write"]);
+    expect((await rpc("workspace.action", { action: "openWindowsSettings", page: "display" })).result).toEqual({ ok: true });
+    expect((await rpc("workspace.action", { action: "openWindowsSettings", page: "personalization" })).result).toEqual({ ok: true });
+    expect(openWindowsSettingsPage).toHaveBeenNthCalledWith(1, "display");
+    expect(openWindowsSettingsPage).toHaveBeenNthCalledWith(2, "personalization");
+    expect((await rpc("workspace.action", { action: "openWindowsSettings", page: "privacy" })).error).toBeDefined();
+    expect((await rpc("workspace.action", { action: "openWindowsSettings", page: "ms-settings:display" })).error).toBeDefined();
+    expect(openWindowsSettingsPage).toHaveBeenCalledTimes(2);
   });
 });
