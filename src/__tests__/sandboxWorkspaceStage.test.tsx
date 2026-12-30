@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxWorkspaceStage } from "../components/SandboxWorkspaceStage";
-import { listenDesktopShortcutsChanged, readPluginEntry, readWorkspaceLayoutConfig } from "../shared/ipc";
+import { listenDesktopShortcutsChanged, listenPluginsUpdated, readPluginEntry, readWorkspaceLayoutConfig } from "../shared/ipc";
+import { WORKSPACE_LAYOUT_RESTORED_EVENT, WORKSPACE_LAYOUT_RESTORED_KEY } from "../shared/customWorkspaceSnapshot";
 import { registerContextMenuHost, type DeckContextMenuRequest } from "../shared/nativeContextMenu";
 import type { SandboxLayout } from "../shared/sandboxWorkspace";
 import type { CardInstance } from "../shared/types";
@@ -11,6 +12,7 @@ vi.mock("../shared/ipc", async importOriginal => ({
   readPluginEntry: vi.fn(async () => "<main>测试工作区</main>"),
   readWorkspaceLayoutConfig: vi.fn(async () => ({ display: "compact" })),
   listenDesktopShortcutsChanged: vi.fn(async () => () => {}),
+  listenPluginsUpdated: vi.fn(async () => () => {}),
 }));
 
 function input() {
@@ -32,7 +34,12 @@ function input() {
 
 describe("沙箱工作区桌面接线", () => {
   const listen = vi.mocked(listenDesktopShortcutsChanged);
-  beforeEach(() => { listen.mockClear(); });
+  beforeEach(() => {
+    listen.mockClear();
+    vi.mocked(listenPluginsUpdated).mockClear();
+    vi.mocked(readPluginEntry).mockResolvedValue("<main>测试工作区</main>");
+    window.localStorage.clear();
+  });
 
   it("挂载独立 iframe，向同一实例推送主题、容器变化和暂停信号", async () => {
     const props = input();
@@ -514,6 +521,84 @@ describe("沙箱工作区桌面接线", () => {
     });
     expect(wrapper.style.transform).toBe("translate3d(300px, 84.5px, 0)");
     expect(wrapper.style.clipPath).toBe("inset(24.5px 0px 0px 0px)");
+  });
+
+  it("更新其他卡片插件（工作区 HTML 未变）时不卸载重载 iframe", async () => {
+    const props = input();
+    render(<SandboxWorkspaceStage {...props} />);
+    const frame = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+    fireEvent.load(frame);
+    const notify = vi.mocked(listenPluginsUpdated).mock.calls[0]?.[0];
+    expect(notify).toBeDefined();
+
+    await act(async () => {
+      notify!([]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTitle("主题工作区")).toBe(frame);
+    expect(props.onFailure).not.toHaveBeenCalled();
+  });
+
+  it("工作区入口变化或历史恢复触发重载时，等配置就绪后再挂载新 iframe 并正常注入上下文", async () => {
+    const props = input();
+    render(<SandboxWorkspaceStage {...props} />);
+    const first = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+    fireEvent.load(first);
+
+    let finishConfig!: (v: Record<string, unknown>) => void;
+    vi.mocked(readWorkspaceLayoutConfig).mockImplementationOnce(
+      () => new Promise(resolve => { finishConfig = resolve; }),
+    );
+    vi.mocked(readPluginEntry).mockResolvedValue("<main>新版工作区</main>");
+    const notify = vi.mocked(listenPluginsUpdated).mock.calls[0]?.[0];
+    await act(async () => {
+      notify!([]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTitle("主题工作区")).toBeNull();
+    await act(async () => {
+      finishConfig({ display: "restored" });
+      await Promise.resolve();
+    });
+    const second = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+    expect(second).not.toBe(first);
+    expect(second.srcdoc).toContain("新版工作区");
+    const sent = vi.spyOn(second.contentWindow!, "postMessage");
+    fireEvent.load(second);
+    expect(sent.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "td-plugin-context",
+      config: { display: "restored" },
+    });
+    expect(props.onFailure).not.toHaveBeenCalled();
+
+    let finishRestoreConfig!: (v: Record<string, unknown>) => void;
+    vi.mocked(readWorkspaceLayoutConfig).mockImplementationOnce(
+      () => new Promise(resolve => { finishRestoreConfig = resolve; }),
+    );
+    vi.mocked(readPluginEntry).mockResolvedValueOnce("<main>新版工作区</main>");
+    window.localStorage.setItem(
+      WORKSPACE_LAYOUT_RESTORED_KEY,
+      JSON.stringify({ pluginId: props.layout.pluginId, layoutId: props.layout.layoutId, ts: Date.now() }),
+    );
+    await act(async () => {
+      window.dispatchEvent(new Event(WORKSPACE_LAYOUT_RESTORED_EVENT));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTitle("主题工作区")).toBeNull();
+    await act(async () => {
+      finishRestoreConfig({ display: "from-history" });
+      await Promise.resolve();
+    });
+    const third = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+    const sentThird = vi.spyOn(third.contentWindow!, "postMessage");
+    fireEvent.load(third);
+    expect(sentThird.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "td-plugin-context",
+      config: { display: "from-history" },
+    });
+    expect(props.onFailure).not.toHaveBeenCalled();
   });
 
   it("可见时拦截非输入区 Ctrl+F 并向工作区转发 workspace.openSearch（输入区内放行）", async () => {

@@ -69,8 +69,12 @@ export function SandboxWorkspaceStage(props: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const latest = useRef(props);
   latest.current = props;
-  const [source, setSource] = useState<string>();
+  const [loaded, setLoaded] = useState<{ id: string; token: number; html: string } | null>(null);
+  const loadedRef = useRef<{ id: string; token: number; html: string } | null>(null);
+  loadedRef.current = loaded;
   const [reloadToken, setReloadToken] = useState(0);
+  const activeSource =
+    loaded && loaded.id === id && loaded.token === reloadToken ? loaded.html : undefined;
   const [slots, setSlots] = useState<WorkspaceCardSlot[]>([]);
   const [occluders, setOccluders] = useState<WorkspaceOccluder[]>([]);
   const occludersRef = useRef<WorkspaceOccluder[]>([]);
@@ -232,17 +236,27 @@ export function SandboxWorkspaceStage(props: Props) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [visible, layout.pluginId]);
 
-  // 托盘「重载插件」触发时刷新沙箱入口，避免同版本号开发期仍停留在旧 srcDoc。
+  // 托盘「重载插件」或插件市场更新触发时：清理卡片插件入口缓存，
+  // 仅当当前工作区自身入口 HTML 实际变化时才重载舞台（更新其他卡片插件时不闪烁、不卸载骰子）。
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
     void listenPluginsUpdated(() => {
-      if (!disposed) {
-        clearPluginEntryCache();
-        cachedSlotOrderRef.current = [];
-        cachedSlotMetaRef.current.clear();
-        setReloadToken(v => v + 1);
-      }
+      if (disposed) return;
+      clearPluginEntryCache();
+      const current = latest.current.layout;
+      const expectedHtml = loadedRef.current?.id === id ? loadedRef.current.html : undefined;
+      void readPluginEntry(current.pluginId, current.entry)
+        .then((nextHtml) => {
+          if (disposed || !nextHtml.trim()) return;
+          if (expectedHtml !== undefined && nextHtml === expectedHtml) return;
+          cachedSlotOrderRef.current = [];
+          cachedSlotMetaRef.current.clear();
+          setReloadToken(v => v + 1);
+        })
+        .catch(() => {
+          // 读取失败时保留当前正常运行的舞台，避免误杀回退桌面。
+        });
     }).then(fn => {
       if (disposed) fn();
       else stop = fn;
@@ -251,7 +265,7 @@ export function SandboxWorkspaceStage(props: Props) {
       disposed = true;
       stop?.();
     };
-  }, []);
+  }, [id]);
 
   // 布局历史恢复后接收跨窗口/同窗口通知，重新挂载并读取恢复后的工作区配置。
   useEffect(() => {
@@ -458,7 +472,7 @@ export function SandboxWorkspaceStage(props: Props) {
           void bridge.handleMessageEvent(event, target);
         };
         window.addEventListener("message", receive);
-        setSource(html);
+        setLoaded({ id, token: reloadToken, html });
       }).catch(fail);
   return () => {
       disposed = true;
@@ -577,13 +591,13 @@ export function SandboxWorkspaceStage(props: Props) {
         data-td-hit-shape="custom"
         className="fixed inset-0 z-10"
       >
-        {source && <iframe
-          key={reloadToken}
+        {activeSource && <iframe
+          key={`${id}:${reloadToken}`}
           ref={frame}
           title="主题工作区"
           sandbox="allow-scripts"
           className="block h-full w-full border-0 bg-transparent"
-          srcDoc={source}
+          srcDoc={activeSource}
           onLoad={() => send(true)}
         />}
       </section>
