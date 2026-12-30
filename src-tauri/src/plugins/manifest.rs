@@ -70,6 +70,9 @@ pub struct WorkspaceLayoutContribution {
     pub variants: Vec<WorkspaceLayoutVariant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_variant: Option<String>,
+    /// 本工作区布局接管/取代的既有卡片类型（如 `desktop-organizer`）；严禁声明安全核心卡
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
 }
 
 fn default_workspace_layout_api_version() -> u32 {
@@ -280,6 +283,7 @@ const ALLOWED_PERMISSIONS: &[&str] = &[
     "url.open",
     "fs.read",
     "workspace.read",
+    "workspace.write",
     "clipboard.read",
     "clipboard.write",
     "net.fetch",

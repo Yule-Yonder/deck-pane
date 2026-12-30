@@ -15,6 +15,9 @@ pub(super) fn has_native_layout(manifest: &PluginManifest) -> bool {
         .any(|layout| layout.rendering == "native")
 }
 
+/// 允许工作区布局或插件接管的既有非敏感卡片类型白名单（严禁接管 vault / mail 等安全/私密核心卡）
+const ALLOWED_REPLACES: &[&str] = &["desktop-organizer"];
+
 pub(super) fn validate_layouts(manifest: &PluginManifest) -> Result<(), String> {
     let mut ids = HashSet::new();
     for layout in &manifest.contributes.workspace_layouts {
@@ -66,6 +69,16 @@ pub(super) fn validate_layouts(manifest: &PluginManifest) -> Result<(), String> 
                 return Err(format!(
                     "布局 {id} 的 defaultVariant 不在 variants 中: {default_variant}"
                 ));
+            }
+        }
+        let mut seen_replaces = HashSet::new();
+        for target in &layout.replaces {
+            if target.is_empty()
+                || target.trim() != target
+                || !seen_replaces.insert(target.as_str())
+                || !ALLOWED_REPLACES.contains(&target.as_str())
+            {
+                return Err(format!("布局 {id} 不允许取代卡片类型: {target}"));
             }
         }
     }
@@ -164,6 +177,24 @@ mod tests {
         data["contributes"]["themes"][0]["workspace"]["layout"]["layoutId"] =
             json!("foreign.layout");
         assert!(parse_and_validate_manifest(&data.to_string()).is_err());
+        let mut ok_replaces = sample();
+        ok_replaces["contributes"]["workspaceLayouts"][0]["replaces"] =
+            json!(["desktop-organizer"]);
+        parse_and_validate_manifest(&ok_replaces.to_string()).unwrap();
+        for bad in [
+            json!(["vault"]),
+            json!(["mail"]),
+            json!(["unknown"]),
+            json!(["desktop-organizer", "desktop-organizer"]),
+            json!([""]),
+        ] {
+            let mut item = sample();
+            item["contributes"]["workspaceLayouts"][0]["replaces"] = bad;
+            assert!(
+                parse_and_validate_manifest(&item.to_string()).is_err(),
+                "{item}"
+            );
+        }
         let mut data = sample();
         let layouts = data["contributes"]["workspaceLayouts"]
             .as_array_mut()

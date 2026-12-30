@@ -27,6 +27,17 @@ pub async fn open_http_url(url: String) -> Result<(), String> {
         .map_err(|e| format!("打开外部链接线程异常: {e}"))?
 }
 
+/// 打开受控白名单内的 Windows 系统设置页面（显示设置 / 个性化）
+#[tauri::command]
+pub async fn open_windows_settings_page(page: String) -> Result<(), String> {
+    let uri = shell_ops::resolve_windows_settings_uri(&page)?;
+    let page_owned = page;
+    let _ = uri;
+    tokio::task::spawn_blocking(move || shell_ops::open_windows_settings_page(&page_owned))
+        .await
+        .map_err(|e| format!("打开 Windows 系统设置线程异常: {e}"))?
+}
+
 /// 打开指定路径所在的系统文件夹或终端（异步直连常驻预热 Shell STA 通道，零新建 explorer 进程开销）
 #[tauri::command]
 pub async fn open_folder_or_terminal(path: String, open_terminal: bool) -> Result<(), String> {
@@ -710,8 +721,45 @@ pub fn respond_icon_protocol<R: tauri::Runtime>(
         .status(StatusCode::OK)
         .header("Content-Type", "image/png")
         .header("Cache-Control", "public, max-age=86400")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
         .body(bytes)
         .unwrap_or_else(|_| plain(StatusCode::NOT_FOUND, b"icon not found"))
+}
+
+/// 读取图标缓存目录中指定 `<hash>.png` 为 `data:image/png;base64,...`（供沙箱 srcDoc 工作区安全展示图标）
+///
+/// 安全边界与 `tdicon` 协议完全一致：仅放行 `<16~64 位小写 hex>.png`，最多 128 个、单张上限 128 KiB。
+#[tauri::command]
+pub fn read_cached_icons_data_urls(
+    keys: Vec<String>,
+    state: State<'_, AppState>,
+) -> std::collections::HashMap<String, String> {
+    use base64::Engine;
+    const MAX_ICONS: usize = 128;
+    const MAX_ICON_BYTES: u64 = 128 * 1024;
+    let mut out = std::collections::HashMap::new();
+    for raw_key in keys.into_iter().take(MAX_ICONS) {
+        let Some(file_name) = shell_ops::sanitize_icon_request_path(&raw_key) else {
+            continue;
+        };
+        if out.contains_key(&file_name) {
+            continue;
+        }
+        let path = state.paths.icon_cache_dir.join(&file_name);
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_BYTES {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        out.insert(file_name, format!("data:image/png;base64,{encoded}"));
+    }
+    out
 }
 
 /// `tdclip` 自定义只读协议：从剪贴板图片目录安全返回 `<hash>.png`

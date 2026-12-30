@@ -94,6 +94,21 @@ fn restores_desktop_icons_only_when_dirty_flag_exists() {
 }
 
 #[test]
+fn resolves_only_allowlisted_windows_settings_pages() {
+    assert_eq!(
+        resolve_windows_settings_uri("display").unwrap(),
+        "ms-settings:display"
+    );
+    assert_eq!(
+        resolve_windows_settings_uri("personalization").unwrap(),
+        "ms-settings:personalization"
+    );
+    assert!(resolve_windows_settings_uri("").is_err());
+    assert!(resolve_windows_settings_uri("privacy").is_err());
+    assert!(resolve_windows_settings_uri("ms-settings:display").is_err());
+}
+
+#[test]
 fn extracts_html_title_and_decodes_entities() {
     let html =
         "<html><head><titlebar>Ignore</titlebar><TITLE lang=\"en\">  Tool &amp; Dock\n  Docs &#39;v1&#39; </Title></head></html>";

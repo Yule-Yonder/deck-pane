@@ -33,6 +33,29 @@ pub fn open_http_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// 解析受控白名单内的 Windows 系统设置页面 URI（严禁透传任意外部协议）
+pub fn resolve_windows_settings_uri(page: &str) -> Result<&'static str, String> {
+    match page {
+        "display" => Ok("ms-settings:display"),
+        "personalization" => Ok("ms-settings:personalization"),
+        _ => Err("不支持的系统设置页面".to_string()),
+    }
+}
+
+/// 通过受控白名单打开 Windows 系统设置页面（显示设置 / 个性化）
+pub fn open_windows_settings_page(page: &str) -> Result<(), String> {
+    let uri = resolve_windows_settings_uri(page)?;
+    #[cfg(windows)]
+    {
+        shell_open_target(uri, None)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = uri;
+        Err("当前平台暂不支持打开 Windows 系统设置".to_string())
+    }
+}
+
 /// 解码常见 HTML 字符实体并折叠多余空白
 pub(super) fn decode_basic_html_entities(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
