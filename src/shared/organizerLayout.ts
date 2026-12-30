@@ -65,6 +65,10 @@ export interface OrganizerLayout {
   areas: OrganizerArea[];
   loose: string[];
   looseCollapsed?: boolean;
+  /** 可选：实时新文件自动整理规则配置（旧版本缺省兼容） */
+  autoSort?: import("./organizerAutoSort").OrganizerAutoSortConfig;
+  /** 可选：由自动整理自动归入的路径键列表（删除时仅清理这些自动项） */
+  automaticPaths?: string[];
 }
 
 export const MIN_WIDTH = 128;
@@ -91,11 +95,14 @@ export function renameOrganizerLayoutPath(
     area.paths.some((p) => shortcutKey(p) === oldKey),
   );
   const hasInLoose = layout.loose.some((p) => shortcutKey(p) === oldKey);
+  const hasInAuto = (layout.automaticPaths ?? []).some(
+    (p) => shortcutKey(p) === oldKey,
+  );
   const matchedSizeEntries = layout.sizes
     ? Object.entries(layout.sizes).filter(([k]) => shortcutKey(k) === oldKey)
     : [];
 
-  if (!hasInAreas && !hasInLoose && matchedSizeEntries.length === 0) {
+  if (!hasInAreas && !hasInLoose && !hasInAuto && matchedSizeEntries.length === 0) {
     return null;
   }
 
@@ -132,6 +139,9 @@ export function renameOrganizerLayoutPath(
         }))
       : layout.areas;
   const nextLoose = hasInAreas || hasInLoose ? migratePathList(layout.loose) : layout.loose;
+  const nextAuto = hasInAuto
+    ? migratePathList(layout.automaticPaths ?? [])
+    : layout.automaticPaths;
 
   let nextSizes = layout.sizes;
   if (layout.sizes && matchedSizeEntries.length > 0) {
@@ -151,6 +161,7 @@ export function renameOrganizerLayoutPath(
     ...layout,
     areas: nextAreas,
     loose: nextLoose,
+    ...(nextAuto ? { automaticPaths: nextAuto } : {}),
     ...(nextSizes ? { sizes: nextSizes } : {}),
   };
 }
@@ -217,11 +228,53 @@ export function readOrganizerLayout(value: unknown): OrganizerLayout {
       .filter(([path, size]) => path && (size === "small" || size === "large"))
       .map(([path, size]) => [shortcutKey(path), size]),
   );
+  const validAreaIds = new Set(areas.map((a) => a.id));
+  const autoSort = readAutoSortInline(raw?.autoSort, validAreaIds);
+  const automaticPaths = Array.isArray(raw?.automaticPaths)
+    ? [...new Set(raw.automaticPaths.filter((p): p is string => typeof p === "string" && p.length > 0).map(shortcutKey))]
+    : [];
   return {
     areas,
     ...(Object.keys(sizes).length ? { sizes } : {}),
     loose: paths(raw?.loose),
     ...(raw?.looseCollapsed === true ? { looseCollapsed: true } : {}),
+    ...(autoSort ? { autoSort } : {}),
+    ...(automaticPaths.length ? { automaticPaths } : {}),
+  };
+}
+
+/** 轻量内联读取 autoSort，避免与 organizerAutoSort.ts 产生运行时循环引用 */
+function readAutoSortInline(
+  value: unknown,
+  validAreaIds: ReadonlySet<string>,
+): OrganizerLayout["autoSort"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as {
+    enabled?: unknown;
+    targetAreaId?: unknown;
+    rules?: unknown;
+  };
+  const validKind = (k: unknown): k is "any" | "app" | "image" | "file" | "folder" =>
+    k === "any" || k === "app" || k === "image" || k === "file" || k === "folder";
+  const hasArea = (id: unknown): id is string =>
+    typeof id === "string" && validAreaIds.has(id);
+  const rules: NonNullable<OrganizerLayout["autoSort"]>["rules"] = [];
+  if (Array.isArray(raw.rules)) {
+    for (const rule of raw.rules) {
+      if (rules.length >= 24) break;
+      if (!rule || typeof rule !== "object") continue;
+      const item = rule as { kind?: unknown; keyword?: unknown; areaId?: unknown };
+      if (!validKind(item.kind) || !hasArea(item.areaId)) continue;
+      const keyword =
+        typeof item.keyword === "string" ? item.keyword.trim().slice(0, 60) : "";
+      rules.push({ kind: item.kind, keyword, areaId: item.areaId });
+    }
+  }
+  const targetAreaId = hasArea(raw.targetAreaId) ? raw.targetAreaId : undefined;
+  return {
+    enabled: raw.enabled === true,
+    ...(targetAreaId ? { targetAreaId } : {}),
+    rules,
   };
 }
 
