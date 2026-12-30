@@ -3,6 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LayoutGrid, Mail, Minus, ShieldCheck, Square, X } from "lucide-react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
+import {
+  captureCustomWorkspaceSnapshot,
+  restoreCustomWorkspaceSnapshot,
+} from "../shared/customWorkspaceSnapshot";
 import { FontSettingsSection } from "../components/FontSettingsSection";
 import {
   DesktopLayoutModeSection,
@@ -2279,71 +2283,102 @@ export function SettingsApp({
               cards={cards}
               activeLayoutId={activeTheme.workspace?.layout?.layoutId}
               onRestoreSnapshot={(entry) => {
-                const { nextCards, restoredCount, skippedDeletedCount } =
-                  restoreCardsFromLayoutSnapshot(cards, entry);
-                const backupRes = appendLayoutHistorySnapshot({
-                  history: layoutHistory,
-                  beforeCards: cards,
-                  afterCards: nextCards,
-                  reason: "before_restore",
-                  viewport: entry.viewport,
-                  theme: layoutThemeMeta,
-                });
-                setCards(nextCards);
-                void saveCards(nextCards);
-                if (entry.mechanicalReel) {
-                  // 机械卡栈快照同时恢复左托架/右侧队列/焦点（桌面窗口通过 storage 事件实时重读）
-                  try {
-                    window.localStorage.setItem(
-                      "td_mechanical_reel_layout_v1",
-                      JSON.stringify({
-                        tray: entry.mechanicalReel.trayIds,
-                        queue: entry.mechanicalReel.queueIds,
-                      }),
-                    );
-                    if (entry.mechanicalReel.focusId) {
+                const runRestore = async () => {
+                  const { nextCards, restoredCount, skippedDeletedCount } =
+                    restoreCardsFromLayoutSnapshot(cards, entry);
+                  const backupWorkspaceLayout = await captureCustomWorkspaceSnapshot(
+                    activeSandboxLayout,
+                    activeTheme.tokens,
+                  );
+                  const backupRes = appendLayoutHistorySnapshot({
+                    history: layoutHistory,
+                    beforeCards: cards,
+                    afterCards: nextCards,
+                    reason: "before_restore",
+                    viewport: entry.viewport,
+                    theme: layoutThemeMeta,
+                    workspaceLayout: backupWorkspaceLayout,
+                  });
+                  setCards(nextCards);
+                  void saveCards(nextCards);
+                  if (entry.mechanicalReel) {
+                    // 机械卡栈快照同时恢复左托架/右侧队列/焦点（桌面窗口通过 storage 事件实时重读）
+                    try {
                       window.localStorage.setItem(
-                        "td_mechanical_reel_focus",
-                        entry.mechanicalReel.focusId,
+                        "td_mechanical_reel_layout_v1",
+                        JSON.stringify({
+                          tray: entry.mechanicalReel.trayIds,
+                          queue: entry.mechanicalReel.queueIds,
+                        }),
                       );
-                    } else {
-                      window.localStorage.removeItem("td_mechanical_reel_focus");
+                      if (entry.mechanicalReel.focusId) {
+                        window.localStorage.setItem(
+                          "td_mechanical_reel_focus",
+                          entry.mechanicalReel.focusId,
+                        );
+                      } else {
+                        window.localStorage.removeItem("td_mechanical_reel_focus");
+                      }
+                      window.dispatchEvent(new Event("td-mechanical-reel-layout-restored"));
+                    } catch {
+                      // localStorage 不可用时忽略卡栈分区恢复
                     }
-                    window.dispatchEvent(new Event("td-mechanical-reel-layout-restored"));
-                  } catch {
-                    // localStorage 不可用时忽略卡栈分区恢复
                   }
-                }
-                if (backupRes.history !== layoutHistory) {
-                  setLayoutHistory(backupRes.history);
-                  if (typeof saveLayoutHistory === "function") {
-                    void saveLayoutHistory(backupRes.history);
+                  let restoredWorkspace = false;
+                  if (entry.workspaceLayout?.config) {
+                    try {
+                      restoredWorkspace = await restoreCustomWorkspaceSnapshot(
+                        entry.workspaceLayout,
+                      );
+                    } catch {
+                      setStatusNotice("卡片布局已恢复，但插件工作区配置还原失败");
+                    }
                   }
-                }
-                setStatusNotice(
-                  skippedDeletedCount > 0
-                    ? `已恢复 ${restoredCount} 张卡片的布局（已跳过 ${skippedDeletedCount} 张已删除卡片）`
-                    : `已恢复 ${restoredCount} 张卡片布局（卡片内数据未变动）`,
-                );
+                  if (backupRes.history !== layoutHistory) {
+                    setLayoutHistory(backupRes.history);
+                    if (typeof saveLayoutHistory === "function") {
+                      void saveLayoutHistory(backupRes.history);
+                    }
+                  }
+                  const suffix = restoredWorkspace ? "（含插件工作区配置）" : "（卡片内数据未变动）";
+                  setStatusNotice(
+                    skippedDeletedCount > 0
+                      ? `已恢复 ${restoredCount} 张卡片的布局${suffix}（已跳过 ${skippedDeletedCount} 张已删除卡片）`
+                      : `已恢复 ${restoredCount} 张卡片布局${suffix}`,
+                  );
+                };
+                void runRestore();
               }}
               onSaveManualSnapshot={() => {
-                const vp = {
-                  width: Math.max(window.screen?.availWidth ?? 1920, 960),
-                  height: Math.max(window.screen?.availHeight ?? 1080, 640),
+                const runSave = async () => {
+                  const vp = {
+                    width: Math.max(window.screen?.availWidth ?? 1920, 960),
+                    height: Math.max(window.screen?.availHeight ?? 1080, 640),
+                  };
+                  const workspaceLayout = await captureCustomWorkspaceSnapshot(
+                    activeSandboxLayout,
+                    activeTheme.tokens,
+                  );
+                  const res = appendLayoutHistorySnapshot({
+                    history: layoutHistory,
+                    beforeCards: cards,
+                    afterCards: cards,
+                    reason: "manual_save",
+                    viewport: vp,
+                    theme: layoutThemeMeta,
+                    workspaceLayout,
+                  });
+                  setLayoutHistory(res.history);
+                  if (typeof saveLayoutHistory === "function") {
+                    void saveLayoutHistory(res.history);
+                  }
+                  setStatusNotice(
+                    workspaceLayout?.config
+                      ? "已保存当前桌面与工作区布局快照"
+                      : "已保存当前桌面布局快照",
+                  );
                 };
-                const res = appendLayoutHistorySnapshot({
-                  history: layoutHistory,
-                  beforeCards: cards,
-                  afterCards: cards,
-                  reason: "manual_save",
-                  viewport: vp,
-                  theme: layoutThemeMeta,
-                });
-                setLayoutHistory(res.history);
-                if (typeof saveLayoutHistory === "function") {
-                  void saveLayoutHistory(res.history);
-                }
-                setStatusNotice("已保存当前桌面布局快照");
+                void runSave();
               }}
               onDeleteSnapshot={(id) => {
                 const next = layoutHistory.filter((item) => item.id !== id);

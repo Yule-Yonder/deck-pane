@@ -610,6 +610,29 @@ export interface LayoutHistoryMechanicalReelSnapshot {
   focusId?: string | null;
 }
 
+/** 插件接管工作区的通用非敏感结构摘要（供历史列表与预览卡片安全渲染） */
+export interface LayoutHistoryWorkspaceSummary {
+  sectionCount?: number;
+  sectionNames?: string[];
+  itemCount?: number;
+  pinnedCount?: number;
+  modeLabel?: string;
+  paletteId?: string;
+  /** 主题预览主色（来自 --td-accent） */
+  accentColor?: string;
+  /** 主题预览底色（来自 --td-card-bg） */
+  surfaceColor?: string;
+}
+
+/** 插件接管工作区的通用配置快照（仅按 pluginId + layoutId 读写，不耦合具体插件结构） */
+export interface LayoutHistoryWorkspaceSnapshot {
+  pluginId: string;
+  layoutId: string;
+  /** 快照时刻的工作区配置 JSON 拷贝；超出体积上限时仅保留 summary */
+  config?: Record<string, unknown>;
+  summary?: LayoutHistoryWorkspaceSummary;
+}
+
 /** 一条桌面布局历史记录 */
 export interface LayoutHistoryEntry {
   id: string;
@@ -625,6 +648,8 @@ export interface LayoutHistoryEntry {
   themeLayoutId?: string;
   /** 机械卡栈主题的左右分区/焦点快照；仅该主题快照写入 */
   mechanicalReel?: LayoutHistoryMechanicalReelSnapshot;
+  /** 插件接管工作区（非 builtin.*）的通用配置与摘要快照 */
+  workspaceLayout?: LayoutHistoryWorkspaceSnapshot;
   viewport: {
     width: number;
     height: number;

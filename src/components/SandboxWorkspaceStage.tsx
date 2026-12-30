@@ -9,6 +9,11 @@ import type { CardInstance, DesktopRect, DockEdge } from "../shared/types";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
 import { buildPluginContextMenuRequest } from "../shared/pluginUiBridge";
 import {
+  WORKSPACE_LAYOUT_RESTORED_EVENT,
+  WORKSPACE_LAYOUT_RESTORED_KEY,
+  parseWorkspaceLayoutRestoredPayload,
+} from "../shared/customWorkspaceSnapshot";
+import {
   buildSlotClipPath,
   buildWorkspaceCardSummaries,
   buildWorkspaceOrganizerSnapshot,
@@ -247,6 +252,36 @@ export function SandboxWorkspaceStage(props: Props) {
       stop?.();
     };
   }, []);
+
+  // 布局历史恢复后接收跨窗口/同窗口通知，重新挂载并读取恢复后的工作区配置。
+  useEffect(() => {
+    const maybeReload = (raw: string | null) => {
+      const payload = parseWorkspaceLayoutRestoredPayload(raw);
+      if (!payload) return;
+      if (payload.pluginId !== layout.pluginId || payload.layoutId !== layout.layoutId) return;
+      cachedSlotOrderRef.current = [];
+      cachedSlotMetaRef.current.clear();
+      lastContext.current = null;
+      setReloadToken(v => v + 1);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== WORKSPACE_LAYOUT_RESTORED_KEY) return;
+      maybeReload(event.newValue);
+    };
+    const onLocalRestore = () => {
+      try {
+        maybeReload(window.localStorage.getItem(WORKSPACE_LAYOUT_RESTORED_KEY));
+      } catch {
+        // 忽略 localStorage 读取异常
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(WORKSPACE_LAYOUT_RESTORED_EVENT, onLocalRestore);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(WORKSPACE_LAYOUT_RESTORED_EVENT, onLocalRestore);
+    };
+  }, [layout.pluginId, layout.layoutId]);
 
   useEffect(() => {
     const current = latest.current.layout;

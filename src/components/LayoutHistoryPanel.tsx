@@ -1,7 +1,9 @@
 // 设置中心「主题与外观」桌面布局记录面板：左侧历史记录列表（支持收藏/恢复/删除）+ 右侧按屏幕比例渲染的布局微缩图预览
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isCustomWorkspaceSnapshot } from "../shared/customWorkspaceSnapshot";
 import { isOrbitScene, ORBIT_SCENES, ORBIT_STYLES } from "../shared/organizerLayout";
 import { readOrganizerDetails } from "../shared/layoutHistory";
+import { CustomWorkspaceSnapshotPreview } from "./CustomWorkspaceSnapshotPreview";
 import type {
   CardInstance,
   LayoutHistoryCardSnapshot,
@@ -288,6 +290,9 @@ export function LayoutHistoryPanel({
   const mechanicalPreview = selectedEntry
     ? resolveMechanicalPreview(selectedEntry, activeLayoutId)
     : null;
+  const customWorkspacePreview = selectedEntry && !mechanicalPreview
+    ? isCustomWorkspaceSnapshot(selectedEntry)
+    : false;
   const snapshotCardsById = useMemo(
     () => new Map((selectedEntry?.cards ?? []).map((card) => [card.cardId, card])),
     [selectedEntry],
@@ -461,7 +466,7 @@ export function LayoutHistoryPanel({
                     aspectRatio: `${selectedEntry.viewport.width} / ${selectedEntry.viewport.height}`,
                   }}
                   className={`relative w-full overflow-hidden rounded-lg shadow-inner ${
-                    mechanicalPreview
+                    mechanicalPreview || customWorkspacePreview
                       ? "border border-slate-300/70 bg-gradient-to-br from-slate-100 via-sky-50 to-slate-200"
                       : "border border-slate-700/40 bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950"
                   }`}
@@ -477,6 +482,11 @@ export function LayoutHistoryPanel({
                         currentCardIds={currentCardIds}
                       />
                     </>
+                  ) : customWorkspacePreview ? (
+                    <CustomWorkspaceSnapshotPreview
+                      entry={selectedEntry}
+                      currentCardIds={currentCardIds}
+                    />
                   ) : (
                     <>
                       <span className="absolute right-1.5 top-1.5 z-10 rounded-full bg-slate-900/70 px-1.5 py-[1px] text-[0.5625rem] text-slate-200">
@@ -543,7 +553,7 @@ export function LayoutHistoryPanel({
                   )}
                 </div>
 
-                {!mechanicalPreview && (selectedEntry.pageCount ?? 1) > 1 && (
+                {!mechanicalPreview && !customWorkspacePreview && (selectedEntry.pageCount ?? 1) > 1 && (
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-center gap-1.5">
                       {Array.from({ length: selectedEntry.pageCount ?? 1 }, (_, index) => (

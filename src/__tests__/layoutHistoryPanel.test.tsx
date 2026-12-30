@@ -270,6 +270,103 @@ describe("LayoutHistoryPanel", () => {
     expect(minimap).toHaveTextContent("已删旧卡");
   });
 
+  it("自定义工作区快照展示工作区摘要与卡片清单，不回退到桌面网格", () => {
+    const entry: LayoutHistoryEntry = {
+      id: "lh-ws",
+      createdAt: "2026-12-30T02:44:26.000Z",
+      updatedAt: "2026-12-30T02:44:26.000Z",
+      reason: "manual_save",
+      label: "手动保存快照",
+      themeId: "amber-alpine",
+      themeName: "晴川山居 · 多面工作区",
+      themeLayoutId: "custom.amber-orbit",
+      viewport: { width: 2434, height: 1475 },
+      workspaceLayout: {
+        pluginId: "custom.amber-orbit",
+        layoutId: "custom.amber-orbit",
+        config: { orbit: { spaces: [] } },
+        summary: {
+          sectionCount: 4,
+          sectionNames: ["应用与快捷方式", "桌面文件夹", "桌面文件", "临时空间"],
+          itemCount: 44,
+          pinnedCount: 1,
+          modeLabel: "dice",
+          accentColor: "#00695e",
+          surfaceColor: "rgba(233, 252, 246, 0.9)",
+        },
+      },
+      cards: [
+        {
+          cardId: "card-1",
+          title: "开发工具",
+          kind: "container",
+          hidden: false,
+          drawerOrder: 0,
+          desktopLayout: { xPct: 0.7, yPct: 0.2, width: 320, height: 280 },
+        },
+        {
+          cardId: "card-deleted",
+          title: "已删旧卡",
+          kind: "notes",
+          hidden: false,
+          drawerOrder: 1,
+          desktopLayout: { xPct: 0.7, yPct: 0.2, width: 320, height: 280 },
+        },
+      ],
+    };
+    render(
+      <LayoutHistoryPanel
+        history={[entry]}
+        cards={SAMPLE_CARDS}
+        onRestoreSnapshot={vi.fn()}
+        onSaveManualSnapshot={vi.fn()}
+        onDeleteSnapshot={vi.fn()}
+        onTogglePinSnapshot={vi.fn()}
+        onClearUnpinned={vi.fn()}
+      />,
+    );
+    const minimap = screen.getByTestId("layout-history-custom-workspace-minimap");
+    expect(minimap).toHaveAttribute("data-preview-kind", "custom-workspace");
+    expect(minimap).toHaveTextContent("插件工作区布局");
+    expect(minimap).toHaveTextContent("应用与快捷方式");
+    expect(minimap).toHaveTextContent("4 区 · 44 项");
+    expect(minimap).toHaveTextContent("Dock 固定入口");
+    expect(minimap).toHaveTextContent("开发工具");
+    expect(minimap).toHaveTextContent("已删旧卡");
+    expect(minimap).toHaveTextContent("已备份工作区配置，恢复时同步还原");
+    expect(minimap).not.toHaveTextContent("第 1 / 1 页");
+  });
+
+  it("旧版自定义工作区快照无配置字段时也避免误绘桌面坐标网格", () => {
+    const legacyEntry: LayoutHistoryEntry = {
+      id: "lh-ws-legacy",
+      createdAt: "2026-12-30T02:44:26.000Z",
+      updatedAt: "2026-12-30T02:44:26.000Z",
+      reason: "manual_save",
+      label: "手动保存快照",
+      themeId: "amber-alpine",
+      themeName: "晴川山居 · 多面工作区",
+      themeLayoutId: "custom.amber-orbit",
+      viewport: { width: 2434, height: 1475 },
+      cards: SAMPLE_HISTORY[0].cards,
+    };
+    render(
+      <LayoutHistoryPanel
+        history={[legacyEntry]}
+        cards={SAMPLE_CARDS}
+        onRestoreSnapshot={vi.fn()}
+        onSaveManualSnapshot={vi.fn()}
+        onDeleteSnapshot={vi.fn()}
+        onTogglePinSnapshot={vi.fn()}
+        onClearUnpinned={vi.fn()}
+      />,
+    );
+    const minimap = screen.getByTestId("layout-history-custom-workspace-minimap");
+    expect(minimap).toHaveTextContent("旧快照未备份工作区配置，仅记录底层卡片清单");
+    expect(minimap).toHaveTextContent("开发工具");
+    expect(minimap).not.toHaveTextContent("第 1 / 1 页");
+  });
+
   it("新记录插入栈顶时自动选中最新快照，预览同步刷新", () => {
     const props = {
       cards: SAMPLE_CARDS,

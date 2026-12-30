@@ -10,6 +10,7 @@ import type {
   LayoutHistoryCardSnapshot,
   LayoutHistoryEntry,
   LayoutHistoryReason,
+  LayoutHistoryWorkspaceSnapshot,
 } from "./types";
 
 export const MAX_LAYOUT_HISTORY = 20;
@@ -108,6 +109,7 @@ export interface RecordSnapshotInput {
   reason: LayoutHistoryReason;
   viewport: { width: number; height: number };
   theme?: LayoutHistoryThemeMeta;
+  workspaceLayout?: LayoutHistoryWorkspaceSnapshot;
   nowMs?: number;
   lastManualSessionAtMs?: number | null;
 }
@@ -292,6 +294,7 @@ export function isSameSnapshotContent(
     Math.round((a.paneLeftPct ?? 0) * 10000) === Math.round((b.paneLeftPct ?? 0) * 10000) &&
     (a.pageCount ?? 1) === (b.pageCount ?? 1) &&
     JSON.stringify(a.mechanicalReel ?? null) === JSON.stringify(b.mechanicalReel ?? null) &&
+    JSON.stringify(a.workspaceLayout ?? null) === JSON.stringify(b.workspaceLayout ?? null) &&
     buildSnapshotSignature(a.cards) === buildSnapshotSignature(b.cards)
   );
 }
@@ -326,6 +329,7 @@ export function createLayoutSnapshotEntry(
   viewport: { width: number; height: number },
   nowMs = Date.now(),
   theme?: LayoutHistoryThemeMeta,
+  workspaceLayout?: LayoutHistoryWorkspaceSnapshot,
 ): LayoutHistoryEntry {
   const iso = new Date(nowMs).toISOString();
   const vpWidth = Math.max(Math.round(viewport.width), 1);
@@ -351,6 +355,7 @@ export function createLayoutSnapshotEntry(
     ...(theme?.id ? { themeId: theme.id, themeName: theme.name } : {}),
     ...(theme?.layoutId ? { themeLayoutId: theme.layoutId } : {}),
     ...(mechanicalReel ? { mechanicalReel } : {}),
+    ...(workspaceLayout ? { workspaceLayout } : {}),
     viewport: {
       width: Math.max(Math.round(viewport.width), 1),
       height: Math.max(Math.round(viewport.height), 1),
@@ -404,6 +409,7 @@ export function appendLayoutHistorySnapshot({
   reason,
   viewport,
   theme,
+  workspaceLayout,
   nowMs = Date.now(),
   lastManualSessionAtMs = null,
 }: RecordSnapshotInput): RecordSnapshotOutput {
@@ -468,6 +474,7 @@ export function appendLayoutHistorySnapshot({
     viewport,
     nowMs,
     theme,
+    workspaceLayout,
   );
   if (reason !== "manual_save") {
     const latestSameScope = history.find(
