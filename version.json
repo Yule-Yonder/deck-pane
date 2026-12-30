@@ -8,5 +8,20 @@
     "工作区右键菜单、Windows 设置与布局历史增强：新增 Windows 显示设置与 Windows 个性化白名单命令及右键菜单分组；布局历史记录新增非 builtin.* 自定义工作区通用配置快照与摘要预览（含跨窗口恢复重载与旧快照兼容提示），避免误绘底层桌面网格",
     "设置中心与稳定性修复：拆分提醒规则与清理面板并支持胶囊预览；修复随笔与插件卡片宿主测试状态泄漏及槽位贴边折叠异常；提升图标缓存 data URL 内联安全传输与主题令牌切换残留清理"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.5.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "aaf03935c27ac134ca924929f8f9b12966290727772675f04f3d696cd72f21c8",
+      "size": 8129523,
+      "sizeText": "7.75 MiB"
+    },
+    {
+      "name": "DeckPane-v2.5.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "725e7322a23f303972851ea8c7008f691114c8c682ac81fbf2298bb11c4406cd",
+      "size": 6763245,
+      "sizeText": "6.45 MiB"
+    }
+  ]
 }
