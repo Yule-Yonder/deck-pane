@@ -45,7 +45,11 @@ export interface CustomContextMenuAction {
     | "eye"
     | "star"
     | "trash"
-    | "check-square";
+    | "check-square"
+    | "monitor"
+    | "palette";
+  /** 可选逻辑分组键：同名非危险项归入同一分隔组 */
+  group?: string;
   danger?: boolean;
   primary?: boolean;
   onSelect: () => void | Promise<void>;

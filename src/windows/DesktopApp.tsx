@@ -6,6 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CardContent } from "../components/CardContent";
 import { MechanicalReelStage } from "../components/MechanicalReelStage";
+import { SandboxWorkspaceStage } from "../components/SandboxWorkspaceStage";
+import { useSandboxWorkspace, WorkspaceSwitch } from "../components/WorkspaceSwitch";
+import { isWorkspaceTransition } from "../shared/sandboxWorkspace";
 
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
@@ -95,11 +98,14 @@ import type { CardInstance, DesktopRect, DockSettings } from "../shared/types";
 
 import {
   buildRuntimeFontTokens,
+  buildRuntimeSurfaceTokens,
   resolveEffectiveAmbientClock,
   resolveEffectiveDesktopChrome,
   resolveThemeAppearance,
+  resolveThemeDefaultOpacity,
 } from "../shared/themeEngine";
 import type { LoadedTheme } from "../shared/ipc";
+import type { OrganizerLayout } from "../shared/organizerLayout";
 
 import { useCardWorkspace } from "../shared/useCardWorkspace";
 
@@ -678,6 +684,98 @@ export function DesktopApp() {
   );
   const mechanicalLayout =
     themeAppearance.workspace.layout?.layoutId === "builtin.mechanical-reel";
+  const workspace = useSandboxWorkspace(activeTheme, plugins, settings.enabledPlugins, workspaceReady, galleryOpen);
+  const { visible: workspaceVisible, setShowCards } = workspace;
+  const replacedCardTypes = useMemo(() => {
+    const set = new Set<string>();
+    if (workspaceVisible && workspace.layout) {
+      for (const id of workspace.layout.replaces) set.add(id);
+    }
+    return set;
+  }, [workspaceVisible, workspace.layout]);
+
+  const handleWorkspaceSelectTheme = useCallback(
+    (themeId: string) => {
+      const targetLayout = workspace.layout;
+      if (!targetLayout || !targetLayout.siblingThemeIds.includes(themeId)) return;
+      const owner = plugins.find((p) => p.manifest.id === targetLayout.pluginId);
+      const nextTheme = owner?.themes?.find((t) => t.id === themeId);
+      if (!nextTheme) return;
+      setSettings((prev) => {
+        if (prev.themeId === nextTheme.id) return prev;
+        const next: DockSettings = {
+          ...prev,
+          themeId: nextTheme.id,
+          cardOpacity: resolveThemeDefaultOpacity(nextTheme),
+        };
+        void saveSettings(next);
+        return next;
+      });
+    },
+    [plugins, setSettings, workspace.layout],
+  );
+
+  const handleWorkspaceUpdateOrganizer = useCallback(
+    (nextLayout: OrganizerLayout) => {
+      const existing = cards.find((c) => c.pluginTypeId === "desktop-organizer");
+      if (existing) {
+        handleUpdateCard({
+          ...existing,
+          pluginConfig: { ...existing.pluginConfig, organizerLayout: nextLayout },
+        });
+        return;
+      }
+      handleCreateCard({
+        kind: "plugin",
+        title: "桌面整理",
+        pluginTypeId: "desktop-organizer",
+        pluginConfig: {
+          organizerMode: "custom",
+          organizerLayout: nextLayout,
+        },
+        defaultSize: { width: 416, height: 480 },
+        unique: true,
+      });
+    },
+    [cards, handleCreateCard, handleUpdateCard],
+  );
+
+  const handleWorkspaceAddContainerItem = useCallback(
+    (cardId: string, path: string, title?: string, folder = false) => {
+      const target = cards.find((c) => c.id === cardId && c.kind === "container" && !c.pluginTypeId);
+      if (!target) return;
+      const leaf = path.split(/[\\/]/).pop() || path;
+      const itemTitle = title || leaf.replace(/\.(exe|lnk)$/i, "");
+      const now = new Date().toISOString();
+      const item = folder
+        ? { id: crypto.randomUUID(), type: "folder" as const, title: itemTitle, targetPath: path, createdAt: now, updatedAt: now }
+        : /\.(exe|lnk)$/i.test(path)
+          ? { id: crypto.randomUUID(), type: "tool" as const, title: itemTitle, toolConfig: { path, subtype: "exe" as const }, createdAt: now, updatedAt: now }
+          : { id: crypto.randomUUID(), type: "file" as const, title: itemTitle, targetPath: path, createdAt: now, updatedAt: now };
+      handleUpdateCard({ ...target, items: [...(target.items ?? []), item] });
+    },
+    [cards, handleUpdateCard],
+  );
+
+  const handleWorkspaceRemoveContainerItem = useCallback(
+    (cardId: string, itemId: string) => {
+      const target = cards.find((c) => c.id === cardId && c.kind === "container" && !c.pluginTypeId);
+      if (!target) return;
+      handleUpdateCard({ ...target, items: (target.items ?? []).filter((item) => item.id !== itemId) });
+    },
+    [cards, handleUpdateCard],
+  );
+
+  const handleWorkspaceRevealCard = useCallback(
+    (cardId: string) => {
+      const target = cards.find((c) => c.id === cardId);
+      if (!target) return;
+      if (target.hidden) {
+        handleRestoreCard(cardId);
+      }
+    },
+    [cards, handleRestoreCard],
+  );
   const effectiveChrome = useMemo(
     () => resolveEffectiveDesktopChrome(settings.desktopChromeMode, activeTheme),
     [settings.desktopChromeMode, activeTheme],
@@ -1485,7 +1583,7 @@ export function DesktopApp() {
   // 触控板横滑增量累加（180ms 窗口累计 > 40px）+ 340ms 冷却；支持 Alt+1~4 直达、鼠标侧键与 Shift/Alt+滚轮翻页
   useEffect(() => {
     const pageCount = pagedLayout.pageCount;
-    if (pageCount <= 1) {
+    if (workspaceVisible || pageCount <= 1) {
       return;
     }
 
@@ -1563,10 +1661,10 @@ export function DesktopApp() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("mouseup", onMouseUp);
     };
-  }, [pagedLayout.pageCount, goToPage]);
+  }, [pagedLayout.pageCount, goToPage, workspaceVisible]);
 
   /** 右栏空白桌面/缝隙的 Rust 底层滚轮事件接入（仅在右栏区域且多页时触发，左栏互不干扰；用 ref 读取坐标防拖动整理卡时频繁重绑 IPC） */
-  const blankWheelEnabled = pagedLayout.pageCount > 1 && !allCardsHidden;
+  const blankWheelEnabled = !workspaceVisible && pagedLayout.pageCount > 1 && !allCardsHidden;
   useEffect(() => {
     if (!blankWheelEnabled) {
       return;
@@ -1911,6 +2009,7 @@ export function DesktopApp() {
       if (!target) {
         return;
       }
+      setShowCards(true);
       bringToFront(target.id);
       if (fixedCardIds.has(target.id)) {
         return;
@@ -1923,7 +2022,7 @@ export function DesktopApp() {
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [cards, fixedCardIds, pageIndexOf, bringToFront, goToPage]);
+  }, [cards, fixedCardIds, pageIndexOf, bringToFront, goToPage, setShowCards]);
 
 
 
@@ -1977,7 +2076,7 @@ export function DesktopApp() {
     }
     const prevTheme = prevThemeForSwitchRef.current;
     prevThemeForSwitchRef.current = activeTheme;
-    if (!prevTheme || prevTheme.id === activeTheme.id) {
+    if (!prevTheme || prevTheme.id === activeTheme.id || isWorkspaceTransition(prevTheme, activeTheme)) {
       return;
     }
     setLeftPaneWidth(0);
@@ -2065,6 +2164,7 @@ export function DesktopApp() {
       if (!payload?.sessionId) {
         return;
       }
+      setShowCards(true);
       const existing = aiCardsRef.current.find(
         (card) => card.pluginTypeId === "ai-assistant",
       );
@@ -2109,17 +2209,20 @@ export function DesktopApp() {
       disposed = true;
       unlisten?.();
     };
-  }, [explicitPages, goToPage, handleCreateCardOnPage, handleRestoreCardOnPage, pagedLayout.pageCount]);
+  }, [explicitPages, goToPage, handleCreateCardOnPage, handleRestoreCardOnPage, pagedLayout.pageCount, setShowCards]);
 
-  // 下发给卡片的令牌：主题令牌 + 字体相关运行时时令
-  // 沙箱插件在独立 iframe 里拿不到宿主 :root，只能靠这里一并下发字体族与缩放
-  const runtimeThemeTokens = useMemo(
-    () => ({
+  // 下发给卡片的令牌：主题令牌 + 字体与运行时表面令牌（与 applyThemeTokens 共用单一解析函数，杜绝左右色差）
+  const runtimeThemeTokens = useMemo(() => {
+    const surface = buildRuntimeSurfaceTokens(
+      activeTheme.tokens,
+      settings.cardOpacity ?? resolveThemeDefaultOpacity(activeTheme),
+    );
+    return {
       ...activeTheme.tokens,
+      ...surface.tokens,
       ...buildRuntimeFontTokens(settings.fontFamily, settings.fontScale),
-    }),
-    [activeTheme, settings.fontFamily, settings.fontScale],
-  );
+    };
+  }, [activeTheme, settings.fontFamily, settings.fontScale, settings.cardOpacity]);
 
   const renderDesktopCard = (card: CardInstance) => (
 
@@ -2328,7 +2431,7 @@ export function DesktopApp() {
     >
       <DesktopOverlayBackdrop />
 
-      {themeAppearance.ambient.scrim && (
+      {!workspaceVisible && themeAppearance.ambient.scrim && (
         <div
           data-testid="ambient-scrim"
           aria-hidden="true"
@@ -2341,7 +2444,7 @@ export function DesktopApp() {
       )}
 
       <AmbientClock
-        visible={effectiveClock}
+        visible={!workspaceVisible && effectiveClock}
         styleMode={themeAppearance.ambient.clockStyle}
       />
       {viewportError && (
@@ -2354,8 +2457,42 @@ export function DesktopApp() {
         </div>
       )}
 
+      {workspace.layout && !workspace.failure && (
+        <SandboxWorkspaceStage
+          key={workspace.layout.key}
+          layout={workspace.layout}
+          width={viewportWidth}
+          height={viewportHeight}
+          cards={cards}
+          plugins={plugins}
+          enabledPluginIds={settings.enabledPlugins}
+          dockEdge={settings.dockEdge}
+          themeTokens={runtimeThemeTokens}
+          layoutLocked={settings.layoutLocked}
+          singleClickOpen={Boolean(settings.singleClickOpen)}
+          visible={workspaceVisible}
+          onHitChange={handleShapedHitChange}
+          onFailure={workspace.setFailure}
+          onSelectTheme={handleWorkspaceSelectTheme}
+          onOpenGallery={() => setGalleryOpen(true)}
+          onUpdateCard={(updated) => {
+            const source = cards.find((item) => item.id === updated.id);
+            handleUpdateCard({
+              ...updated,
+              desktopLayout: source?.desktopLayout ?? updated.desktopLayout,
+            });
+          }}
+          onUpdateLayout={handlePagedUpdateLayout}
+          onDeleteCard={handleDeleteCard}
+          onUpdateOrganizer={handleWorkspaceUpdateOrganizer}
+          onRevealCard={handleWorkspaceRevealCard}
+          onAddContainerItem={handleWorkspaceAddContainerItem}
+          onRemoveContainerItem={handleWorkspaceRemoveContainerItem}
+        />
+      )}
+      <WorkspaceSwitch workspace={workspace} hasCards={cards.length > 0} />
       <TodoSourcesProvider cards={cards}>
-        {mechanicalLayout ? (
+        {workspaceVisible ? null : mechanicalLayout ? (
           <MechanicalReelStage
             cards={cards}
             viewportWidth={viewportWidth}
@@ -2583,7 +2720,7 @@ export function DesktopApp() {
 
 
 
-      {!mechanicalLayout && (effectiveChrome === "bottom-dock" ? (
+      {!workspaceVisible && !mechanicalLayout && (effectiveChrome === "bottom-dock" ? (
         <BottomCapsuleDock
           currentPage={currentPage}
           pageCount={pagedLayout.pageCount}
@@ -2677,7 +2814,9 @@ export function DesktopApp() {
 
         cards={cards}
 
-      hiddenCards={hiddenCards}
+        hiddenCards={hiddenCards}
+
+        replacedCardTypes={replacedCardTypes}
 
         onRestoreCard={handleRestoreCardOnPage}
 

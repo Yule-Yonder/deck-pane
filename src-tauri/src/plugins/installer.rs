@@ -47,7 +47,7 @@ pub struct InstallOutcome {
 
 /// 判断相对路径是否在基础白名单内（非法路径返回 false）
 ///
-/// 清单里声明的资源（卡片入口、悬浮球模板/CSS/令牌）不在这里硬编码，
+/// 清单里声明的资源（卡片或沙箱布局入口、悬浮球模板/CSS/令牌）不在这里硬编码，
 /// 由 `collect_declared_assets` 从包内 manifest 读出后按路径放行。
 pub fn is_whitelisted(relative: &str) -> bool {
     let trimmed = relative.trim_matches('/');
@@ -96,9 +96,12 @@ pub fn collect_declared_assets(bytes: &[u8]) -> std::collections::HashSet<String
             continue;
         };
         let contributes = &json["contributes"];
-        if let Some(cards) = contributes["cardTypes"].as_array() {
-            for card in cards {
-                if let Some(entry) = card["entry"].as_str() {
+        for key in ["cardTypes", "workspaceLayouts"] {
+            for item in contributes[key].as_array().into_iter().flatten() {
+                if key == "workspaceLayouts" && item["rendering"] != "sandbox" {
+                    continue;
+                }
+                if let Some(entry) = item["entry"].as_str() {
                     let cleaned = entry.trim_matches('/').replace('\\', "/");
                     if !cleaned.is_empty() {
                         out.insert(cleaned);
@@ -539,6 +542,13 @@ pub fn install_with_fetcher(
             ));
         }
 
+        if super::workspace_layout::has_native_layout(&manifest) {
+            return Err(MarketError::new_public(
+                "E_MANIFEST",
+                "原生工作区布局只能随宿主内置分发",
+                None,
+            ));
+        }
         // 清单声明的资源必须真的落进 staging：否则会出现"装上了但皮肤/卡片入口不存在"
         let mut required: Vec<String> = Vec::new();
         if let Some(orb) = manifest.contributes.orb.as_ref() {
@@ -555,6 +565,13 @@ pub fn install_with_fetcher(
                 required.push(entry.entry.clone());
             }
         }
+        required.extend(
+            manifest
+                .contributes
+                .workspace_layouts
+                .iter()
+                .filter_map(|layout| layout.entry.clone()),
+        );
         for relative in required {
             let cleaned = relative.trim_matches('/').replace('\\', "/");
             if cleaned.is_empty() {
@@ -738,6 +755,21 @@ mod tests {
         assert!(declared.contains("skin/orb.html"), "{declared:?}");
         assert!(declared.contains("skin/orb.css"));
         assert!(declared.contains("skin/orb.tokens.json"));
+    }
+
+    #[test]
+    fn extracts_workspace_entry_without_card_type() {
+        let manifest = br#"{"contributes":{"workspaceLayouts":[{"entry":"views/stage.html","rendering":"sandbox"}]}}"#;
+        let bytes = build_tarball(&[
+            ("package/manifest.json", manifest),
+            ("package/views/stage.html", b"<main></main>"),
+            ("package/views/other.html", b"<p></p>"),
+        ]);
+        let dest = temp_dir("workspace-assets");
+        extract_tarball(&bytes, &dest, None).unwrap();
+        assert!(dest.join("views/stage.html").is_file());
+        assert!(!dest.join("views/other.html").exists());
+        fs::remove_dir_all(dest).unwrap();
     }
 
     #[test]

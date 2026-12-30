@@ -63,6 +63,13 @@ import { CardSettingsModal } from "./CardSettingsModal";
 import { DeclarativeCardHost } from "./DeclarativeCardHost";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 
+const pluginEntryCache = new Map<string, string>();
+
+/** 清空插件入口 HTML 内存缓存（在托盘重载插件或插件更新时调用）。 */
+export function clearPluginEntryCache(): void {
+  pluginEntryCache.clear();
+}
+
 interface SandboxFrameProps {
   card: CardInstance;
   plugin?: LoadedPlugin;
@@ -131,7 +138,16 @@ function PluginSandboxFrame({
     };
   }, []);
 
-  const [entryHtml, setEntryHtml] = useState<string | null>(null);
+  const cardType = useMemo(() => {
+    return plugin?.manifest.contributes.cardTypes?.find(
+      (ct) => ct.typeId === card.pluginTypeId,
+    );
+  }, [plugin, card.pluginTypeId]);
+
+  const entryCacheKey = plugin && cardType ? `${plugin.manifest.id}\0${cardType.entry}` : "";
+  const [entryHtml, setEntryHtml] = useState<string | null>(() =>
+    entryCacheKey ? (pluginEntryCache.get(entryCacheKey) ?? null) : null,
+  );
   const [entryError, setEntryError] = useState<string | null>(null);
   const [previewModal, setPreviewModal] = useState<PluginImagePreviewState | null>(null);
   const previewModalRef = useRef<PluginImagePreviewState | null>(null);
@@ -149,12 +165,6 @@ function PluginSandboxFrame({
     };
   }, []);
 
-  const cardType = useMemo(() => {
-    return plugin?.manifest.contributes.cardTypes?.find(
-      (ct) => ct.typeId === card.pluginTypeId,
-    );
-  }, [plugin, card.pluginTypeId]);
-
   useEffect(() => {
     if (!isTauriRuntime() || !plugin || !cardType) {
       setEntryHtml(null);
@@ -162,10 +172,20 @@ function PluginSandboxFrame({
       return;
     }
 
+    const cached = pluginEntryCache.get(entryCacheKey);
+    if (cached !== undefined) {
+      setEntryError(null);
+      setEntryHtml(cached);
+      return;
+    }
+
     let active = true;
     setEntryError(null);
     void readPluginEntry(plugin.manifest.id, cardType.entry)
       .then((html) => {
+        if (html) {
+          pluginEntryCache.set(entryCacheKey, html);
+        }
         if (active) {
           setEntryHtml(html);
         }
@@ -179,7 +199,7 @@ function PluginSandboxFrame({
     return () => {
       active = false;
     };
-  }, [plugin, cardType]);
+  }, [plugin, cardType, entryCacheKey]);
 
   const subscribedPrefixesRef = useRef<string[] | null>(null);
   const bridgeHost = useMemo(() => {

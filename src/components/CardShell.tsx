@@ -1,11 +1,11 @@
 // 桌面悬浮卡片通用外壳：毛玻璃样式、节距栅格拖拽/缩放吸附（32px 节距 / 16px 间距）、悬停显隐操作栏、更多菜单
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useCardLayer } from "../shared/cardLayer";
 import { resolveCardBusTypeId } from "../shared/cardBus";
 import { busDescribeCard } from "../shared/ipc";
-import { useCardPreview } from "../shared/cardPreview";
+import { SlotHeaderActionContext, SlotHeaderOrdinalContext, useCardPreview } from "../shared/cardPreview";
 import {
   clearActiveContainerDragPointer,
   emitContainerMergeHover,
@@ -106,6 +106,8 @@ export function CardShell({
     canInteract,
     canFreePosition,
   } = useCardPreview();
+  const slotHeaderAction = useContext(SlotHeaderActionContext);
+  const slotHeaderOrdinal = useContext(SlotHeaderOrdinalContext);
   const isDrawer = variant === "drawer";
   const isCollapsed = Boolean(card.collapsed);
   const shownInDrawer = isCardShownInDrawer(card);
@@ -600,6 +602,7 @@ export function CardShell({
         height: "100%",
         boxSizing: "border-box" as const,
         backgroundColor: "transparent",
+        backgroundImage: "none",
         borderColor: "transparent",
         borderRadius: 0,
         color: "var(--td-text-primary)",
@@ -674,7 +677,15 @@ export function CardShell({
             data-td-chrome="title"
             className="text-xs font-semibold truncate tracking-tight text-[var(--td-text-primary)]"
           >
-            {card.title}
+            {slotHeaderOrdinal && (
+              <b
+                data-workspace-slot-ordinal-badge="true"
+                className="inline-flex items-center justify-center shrink-0"
+              >
+                {slotHeaderOrdinal}
+              </b>
+            )}
+            <span className="truncate">{card.title}</span>
           </h2>
         )}
       </div>
@@ -691,6 +702,7 @@ export function CardShell({
               : "opacity-0 group-hover/card:opacity-100 focus-within:opacity-100"
         }`}
       >
+        {slotHeaderAction}
         <button
           type="button"
           data-testid={`card-collapse-toggle-${card.id}`}

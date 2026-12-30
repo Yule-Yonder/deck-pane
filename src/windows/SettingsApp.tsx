@@ -38,7 +38,7 @@ import { listenEvent } from "../shared/ipc";
 import { listenLayoutHistoryUpdated } from "../shared/ipc";
 import { listenPluginsUpdated } from "../shared/ipc";
 import { listenSettingsNavigateTab } from "../shared/ipc";
-import { reminderCreateTest } from "../shared/ipc";
+import { ReminderSettingsPanel } from "../components/ReminderSettingsPanel";
 import { listenSettingsUpdated } from "../shared/ipc";
 import { loadCards } from "../shared/ipc";
 import { loadLayoutHistory } from "../shared/ipc";
@@ -81,6 +81,7 @@ import { setPrivacySnapshot, usePrivacySnapshot } from "../shared/privacyStore";
 import { clampCardOpacity } from "../shared/themeEngine";
 import { DEFAULT_DOCK_SETTINGS } from "../shared/themeEngine";
 import { resolveActiveTheme } from "../shared/themeEngine";
+import { resolveSandboxLayout } from "../shared/sandboxWorkspace";
 import { resolveAvailableThemes } from "../shared/themeEngine";
 import { resolveThemeDefaultOpacity } from "../shared/themeEngine";
 import {
@@ -339,7 +340,6 @@ export function SettingsApp({
     error: string | null;
     password: string;
   } | null>(null);
-  const [reminderTestNotice, setReminderTestNotice] = useState<string | null>(null);
   const [reloadingPlugins, setReloadingPlugins] = useState(false);
   /** 插件管理页的子 Tab：已安装 / 发现 */
   const [pluginsSubTab, setPluginsSubTab] = useState<"installed" | "discover">(
@@ -543,6 +543,10 @@ export function SettingsApp({
   const activeTheme = useMemo<LoadedTheme>(() => {
     return resolveActiveTheme(availableThemes, settings.themeId);
   }, [availableThemes, settings.themeId]);
+  const activeSandboxLayout = useMemo(
+    () => resolveSandboxLayout(activeTheme, plugins, settings.enabledPlugins),
+    [activeTheme, plugins, settings.enabledPlugins],
+  );
   const layoutThemeMeta = useMemo(
     () => ({
       id: activeTheme.id,
@@ -1784,263 +1788,10 @@ export function SettingsApp({
         )}
 
         {activeTab === "reminders" && (
-          <>
-            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold">提醒通道</h2>
-                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                    到点提醒走哪条路；卡片自己的设置优先级更高，这里是全局默认
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  data-testid="reminder-send-test"
-                  onClick={() => {
-                    setReminderTestNotice("已发送，15 秒后到点");
-                    void reminderCreateTest()
-                      .then(() => setReminderTestNotice("已发送，15 秒后到点，留意屏幕顶部"))
-                      .catch((err: unknown) =>
-                        setReminderTestNotice(
-                          err instanceof Error ? err.message : "发送测试提醒失败",
-                        ),
-                      );
-                  }}
-                  className="shrink-0 rounded-lg border border-[var(--td-card-border)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--td-text-secondary)] hover:border-[var(--td-accent)] hover:text-[var(--td-text-primary)] transition"
-                >
-                  发送测试（15 秒后）
-                </button>
-              </div>
-              {reminderTestNotice && (
-                <div className="text-[0.6875rem] text-[var(--td-accent)]">
-                  {reminderTestNotice}
-                </div>
-              )}
-              <div className="space-y-2">
-                {[
-                  {
-                    value: "auto" as const,
-                    label: "自动",
-                    desc: "能用胶囊就走胶囊；全屏、勿扰或胶囊不可用时退回 Windows 通知中心",
-                    recommended: true,
-                  },
-                  {
-                    value: "capsule" as const,
-                    label: "只走胶囊",
-                    desc: "不弹系统通知；胶囊暂时不可用时记成未读，恢复后显示",
-                    recommended: false,
-                  },
-                  {
-                    value: "system" as const,
-                    label: "只走系统通知",
-                    desc: "完全不弹胶囊，所有提醒进通知中心",
-                    recommended: false,
-                  },
-                ].map((option) => {
-                  const active =
-                    (settings.reminders?.defaultDelivery ?? "auto") === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      data-testid={`reminder-channel-${option.value}`}
-                      onClick={() =>
-                        void updateAndSaveSettings({
-                          ...settings,
-                          reminders: {
-                            ...(settings.reminders ?? {}),
-                            defaultDelivery: option.value,
-                          },
-                        })
-                      }
-                      className={`w-full text-left flex items-start gap-2.5 rounded-xl border px-3 py-2.5 ${
-                        active
-                          ? "border-[var(--td-accent)] bg-[var(--td-item-bg)]"
-                          : "border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
-                      }`}
-                    >
-                      <span
-                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border ${
-                          active ? "border-[4px] border-[var(--td-accent)]" : "border-[var(--td-text-muted)]"
-                        }`}
-                      />
-                      <span className="min-w-0">
-                        <span className="flex items-center gap-1.5 font-semibold">
-                          {option.label}
-                          {option.recommended && (
-                            <span className="rounded-full bg-[var(--td-item-bg)] px-1.5 py-0.5 text-[0.5625rem] font-semibold text-[var(--td-accent)]">
-                              推荐
-                            </span>
-                          )}
-                        </span>
-                        <span className="mt-0.5 block text-[0.6875rem] text-[var(--td-text-secondary)]">
-                          {option.desc}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h2 className="text-sm font-semibold">勿扰时段</h2>
-                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                    时段内的提醒只进通知中心；结束后胶囊会带着未读角标回来
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  className="td-switch"
-                  data-testid="reminder-quiet-toggle"
-                  checked={settings.reminders?.quietHours?.enabled ?? false}
-                  onChange={(e) =>
-                    void updateAndSaveSettings({
-                      ...settings,
-                      reminders: {
-                        ...(settings.reminders ?? {}),
-                        quietHours: {
-                          enabled: e.target.checked,
-                          start: settings.reminders?.quietHours?.start ?? "22:00",
-                          end: settings.reminders?.quietHours?.end ?? "07:00",
-                        },
-                      },
-                    })
-                  }
-                />
-              </div>
-              <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
-                <div>
-                  <div className="font-medium">时段</div>
-                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">支持跨零点，例如 22:00 — 07:00</div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="time"
-                    className="rounded-lg border border-[var(--td-card-border)] px-2 py-1"
-                    value={settings.reminders?.quietHours?.start ?? "22:00"}
-                    onChange={(e) =>
-                      void updateAndSaveSettings({
-                        ...settings,
-                        reminders: {
-                          ...(settings.reminders ?? {}),
-                          quietHours: {
-                            enabled: settings.reminders?.quietHours?.enabled ?? false,
-                            start: e.target.value,
-                            end: settings.reminders?.quietHours?.end ?? "07:00",
-                          },
-                        },
-                      })
-                    }
-                  />
-                  <span className="text-[var(--td-text-muted)]">—</span>
-                  <input
-                    type="time"
-                    className="rounded-lg border border-[var(--td-card-border)] px-2 py-1"
-                    value={settings.reminders?.quietHours?.end ?? "07:00"}
-                    onChange={(e) =>
-                      void updateAndSaveSettings({
-                        ...settings,
-                        reminders: {
-                          ...(settings.reminders ?? {}),
-                          quietHours: {
-                            enabled: settings.reminders?.quietHours?.enabled ?? false,
-                            start: settings.reminders?.quietHours?.start ?? "22:00",
-                            end: e.target.value,
-                          },
-                        },
-                      })
-                    }
-                  />
-                </div>
-              </div>
-            </section>
-
-            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
-              <div>
-                <h2 className="text-sm font-semibold">新建提醒的默认值</h2>
-                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  卡片里没有单独设置时用它；已有提醒不会被改写
-                </p>
-              </div>
-              <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
-                <div>
-                  <div className="font-medium">默认提前量</div>
-                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">在设定的时间点之前多少分钟提醒</div>
-                </div>
-                <select
-                  className="rounded-lg border border-[var(--td-card-border)] px-2 py-1"
-                  data-testid="reminder-lead"
-                  value={String(settings.reminders?.defaultLeadMinutes ?? 0)}
-                  onChange={(e) =>
-                    void updateAndSaveSettings({
-                      ...settings,
-                      reminders: {
-                        ...(settings.reminders ?? {}),
-                        defaultLeadMinutes: Number(e.target.value),
-                      },
-                    })
-                  }
-                >
-                  <option value="0">不提前</option>
-                  <option value="5">提前 5 分钟</option>
-                  <option value="10">提前 10 分钟</option>
-                  <option value="30">提前 30 分钟</option>
-                </select>
-              </div>
-            </section>
-
-            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h2 className="text-sm font-semibold">胶囊</h2>
-                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                    屏幕顶部居中的那条提醒，不抢焦点、不占任务栏
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  className="td-switch"
-                  data-testid="reminder-capsule-toggle"
-                  checked={settings.reminders?.capsuleEnabled ?? true}
-                  onChange={(e) =>
-                    void updateAndSaveSettings({
-                      ...settings,
-                      reminders: {
-                        ...(settings.reminders ?? {}),
-                        capsuleEnabled: e.target.checked,
-                      },
-                    })
-                  }
-                />
-              </div>
-                <label className="mt-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-medium">胶囊常驻显示</div>
-                    <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                      开启后一直挂在屏幕顶部；关闭时无提醒 5 分钟后自动回收释放资源
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    data-testid="reminder-capsule-pinned"
-                    checked={settings.reminders?.capsulePinned ?? false}
-                    onChange={(event) =>
-                      void updateAndSaveSettings({
-                        ...settings,
-                        reminders: {
-                          ...(settings.reminders ?? {}),
-                          capsulePinned: event.target.checked,
-                        },
-                      })
-                    }
-                    className="td-switch"
-                  />
-                </label>
-            </section>
-          </>
+          <ReminderSettingsPanel
+            settings={settings}
+            onUpdateSettings={updateAndSaveSettings}
+          />
         )}
 
         {activeTab === "appearance" && (
@@ -2310,6 +2061,14 @@ export function SettingsApp({
                       </p>
                     </div>
                   </div>
+                  {activeSandboxLayout && (
+                    <div
+                      data-testid="sandbox-chrome-notice"
+                      className="rounded-lg border border-[var(--td-card-border)] bg-[var(--td-item-bg)] px-2.5 py-2 text-[0.6875rem] text-[var(--td-text-secondary)]"
+                    >
+                      当前主题「{activeTheme.name}」使用独立工作区，此区块设置将在切回经典主题后生效。
+                    </div>
+                  )}
 
                   {/* 桌面入口样式 */}
                   <div className="space-y-1.5">
@@ -2480,6 +2239,14 @@ export function SettingsApp({
                 管理布局自适应策略、锁定卡片位置以及历史快照回滚
               </p>
             </div>
+            {activeSandboxLayout && (
+              <div
+                data-testid="sandbox-layout-notice"
+                className="rounded-lg border border-[var(--td-card-border)] bg-[var(--td-item-bg)] px-2.5 py-2 text-[0.6875rem] text-[var(--td-text-secondary)]"
+              >
+                当前主题「{activeTheme.name}」使用独立工作区，此区块设置将在切回经典主题后生效。
+              </div>
+            )}
 
             <div className="space-y-4 pb-4 border-b border-[var(--td-card-border)]">
               <DesktopLayoutModeSection

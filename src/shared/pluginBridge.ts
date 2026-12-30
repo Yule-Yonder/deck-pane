@@ -40,6 +40,9 @@ export interface BridgeHandlers {
   busPublish?: (params: Record<string, unknown>) => Promise<unknown>;
   busSubscribe?: (params: Record<string, unknown>) => Promise<unknown>;
   busReply?: (params: Record<string, unknown>) => Promise<unknown>;
+  themeSelect?: (params: Record<string, unknown>) => Promise<unknown>;
+  workspaceSetSlots?: (params: Record<string, unknown>) => Promise<unknown>;
+  workspaceAction?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 
 /** 卡片实例本地配置与安全命中/拖拽/宿主浮层能力（无需在 manifest 中额外声明系统权限） */
@@ -51,6 +54,8 @@ const CARD_SCOPED_METHODS = new Set([
   "ui.contextMenu",
   "ui.previewImage",
   "bus.reply",
+  "theme.select",
+  "workspace.setSlots",
 ]);
 
 /** 仅允许通过默认浏览器打开 http:// 与 https:// 链接 */
@@ -81,6 +86,8 @@ export interface PluginContextPayload {
   size: PluginContextSize;
   themeTokens: Record<string, string>;
   config: Record<string, unknown>;
+  /** 可选：沙箱工作区布局上下文（由 SandboxWorkspaceStage 注入） */
+  workspace?: Record<string, unknown>;
 }
 
 interface IncomingRpcMessage {
@@ -164,7 +171,8 @@ export class PluginBridgeHost {
         (req.method === "bus.query" || req.method === "bus.subscribe") &&
         this.permissions.includes("bus.subscribe")
       ) &&
-      !(req.method === "bus.publish" && this.permissions.includes("bus.publish"))
+      !(req.method === "bus.publish" && this.permissions.includes("bus.publish")) &&
+      !(req.method === "workspace.action" && this.permissions.includes("workspace.write"))
     ) {
       return {
         reqId: req.reqId,
@@ -327,6 +335,15 @@ export class PluginBridgeHost {
     }
     if (method === "bus.reply" && this.handlers.busReply) {
       return this.handlers.busReply(params);
+    }
+    if (method === "theme.select" && this.handlers.themeSelect) {
+      return this.handlers.themeSelect(params);
+    }
+    if (method === "workspace.setSlots" && this.handlers.workspaceSetSlots) {
+      return this.handlers.workspaceSetSlots(params);
+    }
+    if (method === "workspace.action" && this.handlers.workspaceAction) {
+      return this.handlers.workspaceAction(params);
     }
     return UNIMPLEMENTED_METHOD;
   }

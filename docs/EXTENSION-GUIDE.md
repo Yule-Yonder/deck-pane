@@ -293,6 +293,31 @@
 - **CSS 稳定原语**：自定义主题 CSS 请加 `[data-window="desktop"]` 前缀，可匹配 `[data-td-card]`、`[data-td-chrome="title|action"]`、`.td-card-item`、`[data-td-tile-badge]`、`[data-td-tile-subtitle]`；**严禁 `backdrop-filter`**（加载器与运行时都会自动剥离）。
 - **用户覆写权**：用户可在设置页随时覆写控制岛形态（`orb` / `bottom-dock`）与居中时钟开关；切换带 `layoutPreset` 的主题时宿主仅弹出可选推荐提示并自动备份旧布局，绝不强行打乱卡片坐标。
 
+### 4.4.1 沙箱工作区布局
+
+在同一插件的 `contributes.workspaceLayouts` 数组中注册布局，在主题的 `workspace.layout.layoutId` 中引用。以下为布局声明示例。
+
+```json
+{
+  "layoutId": "example.desktop",
+  "name": "示例工作区",
+  "apiVersion": 1,
+  "rendering": "sandbox",
+  "entry": "dist/index.html"
+}
+```
+
+宿主按桌面可用区域挂载沙箱，无需创建卡片。插件应监听父窗口的 `td-plugin-context` 消息，读取 `workspace` 中的 `apiVersion`、`layoutId`、`variant`、`options`、`visible` 和 `entries`。隐藏时暂停动画，恢复可见时重新报告交互区域。
+
+- 声明 `workspace.read` 后可接收宿主筛选过的容器和入口摘要。启动关联项还需 `shell.launch`，由宿主根据 ID 校验当前入口。不要在布局中复制容器的完整配置。
+- 声明 `fs.read` 后，在首次收到上下文时以 `fs.read` 请求 `{ "target": "desktop.shortcuts" }` 读取桌面初始列表。用户桌面和公共桌面根目录发生变化时，宿主向当前工作区发送 `td-host-event`，事件名为 `desktop.shortcutsChanged`。插件应校验 `event.source === parent`、消息类型、`pluginId` 和事件名。
+- 事件的 `payload.shortcuts` 是完整快照，每项仅含 `name`、`path`、`kind` 和可选的 `iconSrc`。`payload.renames` 包含可识别的 `oldPath` 与 `newPath` 配对。空数组表示当前没有条目，缺少 `shortcuts` 则表示需要重新读取。应忽略晚于新快照返回的旧请求，隐藏期间可暂存最新快照并在恢复时更新界面。若系统监听不可用，仍可主动读取。
+- 使用 `storage.get` 和 `storage.set` 读取和更新独立配置。宿主按插件 ID 与布局 ID 隔离，写入 `config/workspace-<摘要>.json`，上限 1 MiB，原子写入并保留最多五份快照。
+- 通过 `hitRegion.setShapes` 上报工作区内的可点击区域。宿主等待首个有效区域的时限为 10 秒，超时或收到 `td-workspace-error` 后回到原桌面，用户可手动重试。
+- **可选 `replaces` 接管声明**：可在 `workspaceLayouts[]` 中声明 `"replaces": ["desktop-organizer"]`（严禁取代 `vault` 等安全核心卡），生效期间宿主挂起原桌面整理卡并在画廊提示「已由工作区接管」，切回其他主题后自动无损恢复。
+- **方案 A 真实卡片槽位 & 同插件多主题**：沙箱可通过 `workspace.setSlots` 上报槽位矩形，由宿主 React 在对应区域原生渲染真实卡片（确保隐私锁与 `vault` 安全边界不绕过）；通过 `theme.select` 仅可切换**同一插件**声明的主题预设（`layout.key` 不包含 `theme.id`，切配色不重挂载 iframe）。
+- **受控写能力 `workspace.write`**：允许通过 `workspace.action` 执行白名单动作（如 `openGallery`、`updateOrganizer`、`addContainerItem`、`removeContainerItem`、`deleteCard` 确认流）。
+
 ## 4.5 异形卡片（Shaped Cards）与纯声明式微件
 
 针对圆形时钟、桌宠挂件、异形捷径等扩展，有两种接入方式（完整设计见 [2026-12-15-shaped-cards-design.md](superpowers/specs/2026-12-15-shaped-cards-design.md)）：

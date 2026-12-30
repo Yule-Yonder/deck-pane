@@ -50,6 +50,8 @@ import {
   renameOrganizerLayoutPath,
 } from "../shared/organizerLayout";
 import type { OrbitStyle, ShortcutSize } from "../shared/organizerLayout";
+import { routeNewDesktopShortcuts } from "../shared/organizerAutoSort";
+import { OrganizerAutoSortPanel } from "./OrganizerAutoSortPanel";
 import { OrganizerRecommendations } from "./OrganizerRecommendations";
 import { CardSettingsModal } from "./CardSettingsModal";
 import { ModalPortal } from "./ModalPortal";
@@ -239,7 +241,9 @@ export function DesktopOrganizerNativeCard({
   const tileView: OrganizerTileView = cfg.tileView === "grid" ? "grid" : "flow";
   const sortBy: OrganizerSortBy = cfg.sortBy === "modified" ? "modified" : "name";
   const [recommending, setRecommending] = useState(false);
+  const [autoSortOpen, setAutoSortOpen] = useState(false);
   const [editingBackground, setEditingBackground] = useState(false);
+  const previousShortcutPathsRef = useRef<string[] | null>(null);
   const lastRefreshSeqRef = useRef(refreshSeq);
   const container = useRef<HTMLDivElement>(null);
   const mode = cfg.organizerMode === "custom" || cfg.organizerMode === "orbit"
@@ -341,7 +345,9 @@ export function DesktopOrganizerNativeCard({
     setLoading(true);
     try {
       const list = await listDesktopShortcuts();
-      setShortcuts(Array.isArray(list) ? list : []);
+      const safe = Array.isArray(list) ? list : [];
+      previousShortcutPathsRef.current = safe.map((item) => item.path);
+      setShortcuts(safe);
     } catch {
       setShortcuts([]);
       setErrorMsg("读取桌面项目失败，请重试");
@@ -369,28 +375,36 @@ export function DesktopOrganizerNativeCard({
     void listenDesktopShortcutsChanged((payload) => {
       if (disposed || !payload) return;
       if (Array.isArray(payload.shortcuts)) {
-        setShortcuts(payload.shortcuts);
+        const nextShortcuts = payload.shortcuts;
+        const previousPaths = previousShortcutPathsRef.current;
+        previousShortcutPathsRef.current = nextShortcuts.map((item) => item.path);
+        setShortcuts(nextShortcuts);
         setErrorMsg(null);
-      }
-      if (Array.isArray(payload.renames) && payload.renames.length > 0) {
         const rawLayout = cardRef.current.pluginConfig?.organizerLayout;
         if (rawLayout) {
-          let nextLayout = readOrganizerLayout(rawLayout);
-          let changed = false;
-          for (const rename of payload.renames) {
-            if (!rename?.oldPath || !rename?.newPath) continue;
-            const migrated = renameOrganizerLayoutPath(
-              nextLayout,
-              rename.oldPath,
-              rename.newPath,
-            );
-            if (migrated) {
-              nextLayout = migrated;
-              changed = true;
-            }
+          const currentLayout = readOrganizerLayout(rawLayout);
+          const routed = routeNewDesktopShortcuts(
+            currentLayout,
+            previousPaths ?? nextShortcuts.map((item) => item.path),
+            nextShortcuts,
+            Array.isArray(payload.renames) ? payload.renames : [],
+          );
+          if (routed.changed) {
+            updateOrganizer({ organizerLayout: routed.layout });
           }
-          if (changed) {
-            updateOrganizer({ organizerLayout: nextLayout });
+        }
+      } else if (Array.isArray(payload.renames) && payload.renames.length > 0) {
+        const rawLayout = cardRef.current.pluginConfig?.organizerLayout;
+        if (rawLayout) {
+          const currentLayout = readOrganizerLayout(rawLayout);
+          const routed = routeNewDesktopShortcuts(
+            currentLayout,
+            previousShortcutPathsRef.current ?? [],
+            [],
+            payload.renames,
+          );
+          if (routed.changed) {
+            updateOrganizer({ organizerLayout: routed.layout });
           }
         }
       }
@@ -1384,24 +1398,25 @@ export function DesktopOrganizerNativeCard({
 
         {/* 自由分区快捷工具 */}
         {custom && (
-          <div className="grid grid-cols-2 gap-1.5 pt-2 border-t td-border-subtle">
+          <div className="grid grid-cols-3 gap-1.5 pt-2 border-t td-border-subtle">
             <button
               type="button"
+              aria-label={boardEditing ? "完成编辑" : "编辑分区"}
               data-active={boardEditing ? "true" : "false"}
-              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[0.6875rem] font-medium cursor-pointer"
+              className="td-surface-tab flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl text-[0.6875rem] font-medium cursor-pointer"
               onClick={() => {
                 setBoardEditing((prev) => !prev);
                 onCloseSettings?.();
               }}
             >
               {boardEditing ? <Check size={13} /> : <Pencil size={13} />}
-              <span>{boardEditing ? "完成编辑" : "编辑分区"}</span>
+              <span>{boardEditing ? "完成" : "编辑"}</span>
             </button>
             <button
               type="button"
               aria-label="智能分组"
               title="按名称与文件类型自动生成自由分区"
-              className="td-surface-tab flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[0.6875rem] font-medium cursor-pointer"
+              className="td-surface-tab flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl text-[0.6875rem] font-medium cursor-pointer"
               onClick={() => {
                 onCloseSettings?.();
                 setRecommending(true);
@@ -1409,6 +1424,19 @@ export function DesktopOrganizerNativeCard({
             >
               <Sparkles size={13} />
               <span>智能分组</span>
+            </button>
+            <button
+              type="button"
+              aria-label="自动规则"
+              title="配置新文件实时自动归类规则与临时空间"
+              className="td-surface-tab flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl text-[0.6875rem] font-medium cursor-pointer"
+              onClick={() => {
+                onCloseSettings?.();
+                setAutoSortOpen(true);
+              }}
+            >
+              <Settings size={13} />
+              <span>自动规则</span>
             </button>
           </div>
         )}
@@ -1762,6 +1790,17 @@ export function DesktopOrganizerNativeCard({
             setBoardEditing(false);
             updateOrganizer({ organizerMode: orbit ? "orbit" : "custom", organizerLayout });
             setRecommending(false);
+          }}
+        />
+      )}
+      {autoSortOpen && (
+        <OrganizerAutoSortPanel
+          layout={layout}
+          width={Math.max(MIN_WIDTH, (container.current?.clientWidth ?? MIN_WIDTH) - 10)}
+          onClose={() => setAutoSortOpen(false)}
+          onSave={(organizerLayout) => {
+            updateOrganizer({ organizerLayout });
+            setAutoSortOpen(false);
           }}
         />
       )}

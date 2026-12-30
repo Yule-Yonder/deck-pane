@@ -65,6 +65,7 @@ import {
 import { DEFAULT_DOCK_SETTINGS } from "./themeEngine";
 import { resolveActiveTheme } from "./themeEngine";
 import { resolveAvailableThemes } from "./themeEngine";
+import { resolveSandboxLayout } from "./sandboxWorkspace";
 import { resolveThemeDefaultOpacity } from "./themeEngine";
 import { isDuplicateUniqueCard, normalizeLegacyCards, requiredPluginsForCards } from "./cardTemplates";
 import { getAppliedAppearance } from "./themeEngine";
@@ -450,12 +451,16 @@ export function useCardWorkspace({
       );
     }
     setWorkspaceReady(true);
+    const initialTheme = resolveActiveTheme(
+      resolveAvailableThemes(loadedPlugins, loadedSettings.enabledPlugins), loadedSettings.themeId,
+    );
+    return resolveSandboxLayout(initialTheme, loadedPlugins, loadedSettings.enabledPlugins);
   }, [enableLayoutHistory, saveCards]);
 
   useEffect(() => {
     let active = true;
     void (async () => {
-      await refreshWorkspace();
+      const workspace = await refreshWorkspace();
       if (!active) {
         return;
       }
@@ -471,7 +476,10 @@ export function useCardWorkspace({
             window.localStorage.getItem(STARTER_BENTO_VERSION_KEY) !== "1"
           ) {
             const vp = getViewportSizeRef.current();
-            if (vp.width >= 960 && cardsRef.current.length === 0) {
+            // 独立工作区无需任何卡片，空列表也是有效的用户选择。
+            if (workspace) {
+              window.localStorage.setItem(STARTER_BENTO_VERSION_KEY, "1");
+            } else if (vp.width >= 960 && cardsRef.current.length === 0) {
               setCards((prev) => {
                 const next = applyCompactStarterBento(prev, vp, true);
                 void saveCards(next);

@@ -23,7 +23,9 @@ import {
   Info,
   KeyRound,
   Link2,
+  Monitor,
   MoreHorizontal,
+  Palette,
   Pencil,
   RefreshCw,
   Scissors,
@@ -137,6 +139,10 @@ function renderCustomActionIcon(
       return <Trash2 className="w-3.5 h-3.5" />;
     case "check-square":
       return <CheckSquare className="w-3.5 h-3.5" />;
+    case "monitor":
+      return <Monitor className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />;
+    case "palette":
+      return <Palette className="w-3.5 h-3.5 text-[var(--td-text-muted)]" />;
     default:
       return <ChevronRight className="w-3.5 h-3.5" />;
   }
@@ -410,11 +416,29 @@ export function DeckContextMenuHost() {
         }),
       );
 
-      const primaryItems = customItems.filter((item) => !item.danger);
-      const dangerItems = customItems.filter((item) => item.danger);
-      const sections = [primaryItems, dangerItems].filter(
-        (group) => group.length > 0,
-      );
+      const defaultItems: MenuCommandDescriptor[] = [];
+      const namedGroups = new Map<string, MenuCommandDescriptor[]>();
+      const dangerItems: MenuCommandDescriptor[] = [];
+      request.actions.forEach((action, index) => {
+        const descriptor = customItems[index];
+        if (action.danger) {
+          dangerItems.push(descriptor);
+        } else if (action.group) {
+          const bucket = namedGroups.get(action.group);
+          if (bucket) {
+            bucket.push(descriptor);
+          } else {
+            namedGroups.set(action.group, [descriptor]);
+          }
+        } else {
+          defaultItems.push(descriptor);
+        }
+      });
+      const sections = [
+        defaultItems,
+        ...namedGroups.values(),
+        dangerItems,
+      ].filter((group) => group.length > 0);
 
       return {
         headerMeta: {

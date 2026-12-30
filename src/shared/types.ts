@@ -511,6 +511,8 @@ export interface WorkspaceLayoutContribution {
   entry?: string;
   variants?: WorkspaceLayoutVariant[];
   defaultVariant?: string;
+  /** 本工作区布局接管/取代的既有非敏感卡片类型（如 desktop-organizer） */
+  replaces?: string[];
 }
 
 export interface PluginContributions {

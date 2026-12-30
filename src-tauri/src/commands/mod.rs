@@ -722,6 +722,7 @@ mod storage;
 mod sync;
 mod window_privacy;
 mod workspace;
+mod workspace_layout;
 
 #[cfg(test)]
 mod tests;
@@ -741,3 +742,4 @@ pub use storage::*;
 pub use sync::*;
 pub use window_privacy::*;
 pub use workspace::*;
+pub use workspace_layout::*;
